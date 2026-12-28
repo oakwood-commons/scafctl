@@ -1,0 +1,17 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: read-file-example
+  version: 1.0.0
+
+spec:
+  resolvers:
+    config:
+      type: any
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: config.yaml
+              parse: auto

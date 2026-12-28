@@ -5,7 +5,7 @@ weight: 75
 
 # Message Provider Tutorial
 
-This tutorial covers using the **message** provider for rich terminal output during solution execution — styled messages with icons, colors, and dynamic interpolation via `tmpl:`/`expr:` ValueRefs.
+This tutorial covers using the **message** provider for rich terminal output during solution execution -- styled messages with icons, colors, and dynamic interpolation via `tmpl:`/`expr:` ValueRefs.
 
 ## Overview
 
@@ -29,10 +29,19 @@ flowchart LR
 
 ## Quick Start
 
+> [!TIP]
+> **Skip manual copy-pasting:** Materialize all ready-to-run lab files (`message-basics.yaml`, `message-types.yaml`, `message-style.yaml`, `message-labels.yaml`, `message-template.yaml`, `message-cel.yaml`, `message-stderr.yaml`, `message-newline.yaml`, and `workflow-messages.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=providers/message-provider
+> cd scafctl-tutorials/providers/message-provider
+> ~~~
+
 ### Step 1: Create the Solution File
 
-Create a file called `message-basics.yaml`:
+Create a file called `message-basics.yaml` (or use the one materialized above):
 
+<!-- tutorial-file: providers/message-provider/message-basics.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -50,6 +59,7 @@ spec:
               message: "Hello from the message provider!"
               type: info
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: Run It
 
@@ -63,17 +73,18 @@ The message provider outputs the styled message to the terminal and returns the 
 
 Each type has a default icon and color:
 
-| Type | Icon | Color |
-|------|------|-------|
-| `success` | ✅ | Green |
-| `warning` | ⚠️ | Yellow |
-| `error` | ❌ | Red |
-| `info` | 💡 | Cyan |
-| `debug` | 🐛 | Magenta |
-| `plain` | — | None |
+| Type | Color | Default Behavior |
+|------|-------|------------------|
+| `success` | Green | Completion status prefix |
+| `warning` | Yellow | Non-fatal warning prefix |
+| `error` | Red | Failure prefix |
+| `info` | Cyan | Informational prefix |
+| `debug` | Magenta | Debug prefix |
+| `plain` | None | Unstyled plain text |
 
-Create a file called `message-types.yaml` and add the following:
+Create a file called `message-types.yaml` (included in the lab folder):
 
+<!-- tutorial-file: providers/message-provider/message-types.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -99,7 +110,45 @@ spec:
             inputs:
               message: "3 deprecation warnings found"
               type: warning
+
+    step3:
+      dependsOn: [step2]
+      resolve:
+        with:
+          - provider: message
+            inputs:
+              message: "Failed to connect to backup service"
+              type: error
+              destination: stderr
+
+    step4:
+      dependsOn: [step3]
+      resolve:
+        with:
+          - provider: message
+            inputs:
+              message: "Processing 42 items in batch mode"
+              type: info
+
+    step5:
+      dependsOn: [step4]
+      resolve:
+        with:
+          - provider: message
+            inputs:
+              message: "Cache hit ratio: 0.95"
+              type: debug
+
+    step6:
+      dependsOn: [step5]
+      resolve:
+        with:
+          - provider: message
+            inputs:
+              message: "--- Process complete ---"
+              type: plain
 ```
+<!-- /tutorial-file -->
 
 Run it:
 
@@ -107,21 +156,23 @@ Run it:
 scafctl run resolver -f ./message-types.yaml
 ```
 
-You should see the styled messages followed by a table with resolver output data:
+You should see the styled messages (including `error` routed to `stderr`) followed by a tree showing resolver output data:
 
+```text
+Build succeeded
+3 deprecation warnings found
+Processing 42 items in batch mode
+Cache hit ratio: 0.95
+--- Process complete ---
 ```
-✅ Build succeeded
-⚠️  3 deprecation warnings found
-```
-
-> **▶ Try it:** Run [examples/providers/message-types.yaml](../../examples/providers/message-types.yaml) to see all types.
 
 ## Custom Styling
 
-Customize the appearance with the `style` object. Style fields **merge on top of** the `type` defaults — only the fields you specify are overridden, and the rest are inherited from the type.
+Customize the appearance with the `style` object. Style fields **merge on top of** the `type` defaults -- only the fields you specify are overridden, and the rest are inherited from the type.
 
-Create a file called `message-style.yaml`:
+Create a file called `message-style.yaml` (use `\U0001F680` / `\U0001F4E6` escapes or ASCII symbols such as `>` / `*` for portable YAML):
 
+<!-- tutorial-file: providers/message-provider/message-style.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -131,7 +182,7 @@ metadata:
 
 spec:
   resolvers:
-    deploy-start:
+    deployStart:
       resolve:
         with:
           - provider: message
@@ -139,31 +190,27 @@ spec:
               message: "Starting deployment pipeline"
               type: success
               style:
-                icon: "🚀"  # override icon; color and bold inherited from success
-```
+                icon: "\U0001F680"
 
-For fully custom styling (no type base), use `type: plain`:
-
-```yaml
-apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: message-custom
-  version: 1.0.0
-
-spec:
-  resolvers:
-    custom:
+    customBanner:
+      dependsOn: [deployStart]
       resolve:
         with:
           - provider: message
             inputs:
-              message: "Starting deployment pipeline"
+              message: "Installing dependencies"
               type: plain
               style:
                 color: "#FF5733"
                 bold: true
-                icon: "🚀"
+                icon: "\U0001F4E6"
+```
+<!-- /tutorial-file -->
+
+Run it:
+
+```shell
+scafctl run resolver -f ./message-style.yaml
 ```
 
 ### Style Options
@@ -173,16 +220,15 @@ spec:
 | `color` | string | ANSI color name (`green`, `red`) or hex (`#FF5733`) |
 | `bold` | bool | Bold text |
 | `italic` | bool | Italic text |
-| `icon` | string | Emoji or character prefix (`🚀`, `📦`, `→`) |
+| `icon` | string | Character or Unicode icon prefix (`>`, `*`, `\U0001F680`) |
 
-When `style` is set and `--no-color` is **not** active, style fields merge on top of the type's defaults. Only the fields you specify are overridden — unset fields keep their type defaults. Set `icon: ""` to explicitly disable the type's default icon.
-
-> **▶ Try it:** Run [examples/providers/message-custom-style.yaml](../../examples/providers/message-custom-style.yaml).
+When `style` is set and `--no-color` is **not** active, style fields merge on top of the type's defaults. Only the fields you specify are overridden -- unset fields keep their type defaults. Set `icon: ""` to explicitly disable the type's default icon.
 
 ## Labels
 
-Add contextual prefix labels to messages with the `label` field. Labels are rendered as dimmed `[label]` text between the icon and the message:
+Add contextual prefix labels to messages with the `label` field. Labels are rendered as dimmed `[label]` text between the icon and the message (`message-labels.yaml` in the lab folder):
 
+<!-- tutorial-file: providers/message-provider/message-labels.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -201,8 +247,11 @@ spec:
               type: info
               label: "step 1/3"
 ```
+<!-- /tutorial-file -->
 
-Output: `💡 [step 1/3] Installing dependencies`
+Run it (`scafctl run resolver -f ./message-labels.yaml`):
+
+Output: `[step 1/3] Installing dependencies` (preceded by the default `info` icon).
 
 Labels support `tmpl:` and `expr:` ValueRef for dynamic content:
 
@@ -213,12 +262,13 @@ label:
 
 ## Dynamic Messages
 
-The message provider accepts a plain `message` string. For dynamic interpolation, use the framework's standard `tmpl:` or `expr:` ValueRef on the `message` input. This is the same mechanism available to all providers, and the framework automatically detects resolver dependencies — no `dependsOn` needed.
+The message provider accepts a plain `message` string. For dynamic interpolation, use the framework's standard `tmpl:` or `expr:` ValueRef on the `message` input. This is the same mechanism available to all providers, and the framework automatically detects resolver dependencies -- no `dependsOn` needed.
 
 ### Go Templates via `tmpl:`
 
 Create a file called `message-template.yaml`:
 
+<!-- tutorial-file: providers/message-provider/message-template.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -237,7 +287,7 @@ spec:
                 appName: my-service
                 version: 2.0.0
 
-    deploy-msg:
+    deployMsg:
       resolve:
         with:
           - provider: message
@@ -246,8 +296,9 @@ spec:
                 tmpl: "Deploying {{ .config.appName }} v{{ .config.version }}"
               type: info
 ```
+<!-- /tutorial-file -->
 
-Output: `💡 Deploying my-service v2.0.0`
+Output: `Deploying my-service v2.0.0` (with the `info` icon).
 
 > **Note:** Go templates access resolver data directly with `{{ .resolverName }}`. In CEL expressions, use the `_` prefix: `_.resolverName` (dot notation) or `_["resolver-name"]` (bracket notation, required for hyphenated names).
 
@@ -255,6 +306,7 @@ Output: `💡 Deploying my-service v2.0.0`
 
 Create a file called `message-cel.yaml`:
 
+<!-- tutorial-file: providers/message-provider/message-cel.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -280,10 +332,9 @@ spec:
                 expr: "'Processed ' + string(size(_.items)) + ' items successfully'"
               type: success
 ```
+<!-- /tutorial-file -->
 
-Output: `✅ Processed 5 items successfully`
-
-> **▶ Try it:** Run [examples/providers/message-dynamic.yaml](../../examples/providers/message-dynamic.yaml).
+Output: `Processed 5 items successfully` (with the `success` icon).
 
 ## Quiet Mode
 
@@ -301,6 +352,7 @@ scafctl run resolver -f ./message-basics.yaml --quiet
 
 Direct messages to `stdout` (default) or `stderr`. Create a file called `message-stderr.yaml`:
 
+<!-- tutorial-file: providers/message-provider/message-stderr.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -310,7 +362,7 @@ metadata:
 
 spec:
   resolvers:
-    error-log:
+    errorLog:
       resolve:
         with:
           - provider: message
@@ -319,13 +371,15 @@ spec:
               type: error
               destination: stderr
 ```
+<!-- /tutorial-file -->
 
 ## Newline Control
 
 The `newline` field (default: `true`) appends a trailing newline to the rendered output, so the terminal writer does a single `fmt.Fprint` unconditionally.
 
-Create a file called `message-newline.yaml`:
+Create a file called `message-newline.yaml` (using `dependsOn` so `Status: READY` prints on one line in deterministic order):
 
+<!-- tutorial-file: providers/message-provider/message-newline.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -335,7 +389,7 @@ metadata:
 
 spec:
   resolvers:
-    inline:
+    statusPrefix:
       resolve:
         with:
           - provider: message
@@ -343,13 +397,20 @@ spec:
               message: "Status: "
               type: plain
               newline: false
+
+    statusValue:
+      dependsOn: [statusPrefix]
+      resolve:
+        with:
           - provider: message
             inputs:
               message: "READY"
+              type: plain
               style:
                 color: green
                 bold: true
 ```
+<!-- /tutorial-file -->
 
 ## Output Data
 
@@ -364,23 +425,119 @@ The message provider returns its rendered text in the output, making it accessib
 
 ## Dry-Run Support
 
-With `--dry-run`, the message provider does not write to the terminal. Instead, it returns a description of what would happen:
+With `--dry-run`, the message provider does not write to the terminal. Instead, it returns a description of what would happen (`--dry-run` works with `run provider` and `run solution`):
 
 ```shell
-scafctl run resolver -f ./solution.yaml --dry-run -o json
+scafctl run provider message --input message="Hello from the message provider!" --input type=info --dry-run -o json
 ```
 
 Output includes:
 ```json
 {
-  "success": true,
-  "message": "[dry-run] Would output info message to stdout: Deploying my-service"
+  "data": {
+    "message": "[dry-run] Would output info message to stdout: Hello from the message provider!",
+    "success": true
+  },
+  "dryRun": true
 }
 ```
 
+You can also preview a solution workflow's message actions with `scafctl run solution -f ./workflow-messages.yaml --dry-run -o json`.
+
 ## Complete Example
 
-See [examples/solutions/message-demo/solution.yaml](../../examples/solutions/message-demo/solution.yaml) for a complete solution workflow using the message provider with actions, resolvers, and templates.
+The `workflow-messages.yaml` lab file demonstrates a complete solution workflow using the `message` provider with parameters, resolvers, templates, and chained actions:
+
+<!-- tutorial-file: providers/message-provider/workflow-messages.yaml -->
+```yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: message-workflow-demo
+  version: 1.0.0
+
+spec:
+  resolvers:
+    environment:
+      description: Target deployment environment
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: environment
+              default: staging
+
+    config:
+      description: Application configuration
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                appName: demo-service
+                version: 3.1.0
+                port: 8080
+
+  workflow:
+    actions:
+      startBanner:
+        description: Display deployment start banner
+        provider: message
+        inputs:
+          message:
+            tmpl: "Starting deployment of {{ .config.appName }} v{{ .config.version }} to {{ .environment }}"
+          label: "step 1/4"
+          style:
+            icon: "\U0001F680"
+            color: cyan
+
+      validateEnv:
+        description: Validate environment and show status
+        dependsOn: [startBanner]
+        provider: message
+        inputs:
+          message:
+            expr: |
+              _.environment in ['staging', 'production']
+                ? 'Environment validated: ' + _.environment
+                : 'Invalid environment: ' + _.environment
+          label: "step 2/4"
+          type:
+            expr: |
+              _.environment in ['staging', 'production']
+                ? 'success'
+                : 'error'
+
+      showConfig:
+        description: Display deployment configuration
+        dependsOn: [validateEnv]
+        provider: message
+        inputs:
+          message:
+            tmpl: "Deploying {{ .config.appName }} on port {{ .config.port }}"
+          label: "step 3/4"
+          style:
+            color: "#87CEEB"
+            icon: "\U0001F4E6"
+
+      deployComplete:
+        description: Show deployment completion
+        dependsOn: [showConfig]
+        provider: message
+        inputs:
+          message:
+            tmpl: "Deployment of {{ .config.appName }} to {{ .environment }} completed successfully"
+          label: "step 4/4"
+          type: success
+```
+<!-- /tutorial-file -->
+
+Run it:
+
+```shell
+scafctl run solution -f ./workflow-messages.yaml -r environment=production
+```
 
 ## CLI Reference
 
@@ -397,7 +554,7 @@ scafctl run provider message --input message="Hello" --dry-run
 
 ## Shell Eval / Piping
 
-Solutions that produce shell-eval output work cleanly with `run solution` — action
+Solutions that produce shell-eval output work cleanly with `run solution` -- action
 output is never prefixed with labels, so it's always pipe-safe:
 
 ```bash

@@ -1,0 +1,36 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: scan-configs
+  version: 1.0.0
+
+spec:
+  resolvers:
+    configs:
+      type: any
+      resolve:
+        with:
+          - provider: directory
+            inputs:
+              operation: list
+              path: ./config
+              recursive: true
+              filterGlob: "*.yaml"
+              includeContent: true
+              checksum: sha256
+
+    configSummary:
+      type: any
+      dependsOn: [configs]
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: |
+                {
+                  "count": _.configs.fileCount,
+                  "files": _.configs.entries.map(e, {
+                    "name": e.name,
+                    "sha256": e.checksum
+                  })
+                }

@@ -1,0 +1,30 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: clean-bundle-plugins-demo
+  version: 1.0.0
+
+bundle:
+  plugins:
+    # Official: optional normally, required under --strict to pin constraints
+    - name: exec
+      kind: provider
+      version: ">=0.7.0"
+    # Do NOT add built-in providers such as cel, static, file, or http.
+
+spec:
+  resolvers:
+    greeting:
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "'hello from builtin cel'.upperAscii()"
+
+    scriptOutput:
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: echo
+              args: ["hello"]

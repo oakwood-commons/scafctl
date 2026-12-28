@@ -1,0 +1,21 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: builtin-in-bundle-plugins-demo
+  version: 1.0.0
+
+# BAD: cel is a built-in provider -- do not declare it here.
+bundle:
+  plugins:
+    - name: cel
+      kind: provider
+      version: "1.0.0"
+
+spec:
+  resolvers:
+    greeting:
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "'hello world'"

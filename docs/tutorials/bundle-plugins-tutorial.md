@@ -45,13 +45,22 @@ tutorial for details on how plugin resolution works.
 
 ## The Problem: Built-in Provider in bundle.plugins
 
-A common mistake is declaring a built-in provider in `bundle.plugins`:
+> [!TIP]
+> **Skip manual copy-pasting:** Materialize the ready-to-run lab files (`builtin-in-bundle-plugins.yaml` and `clean-bundle-plugins.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=providers/bundle-plugins
+> cd scafctl-tutorials/providers/bundle-plugins
+> ~~~
 
-~~~yaml
+A common mistake is declaring a built-in provider in `bundle.plugins` (`builtin-in-bundle-plugins.yaml` in the lab folder):
+
+<!-- tutorial-file: providers/bundle-plugins/builtin-in-bundle-plugins.yaml -->
+```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
-  name: my-solution
+  name: builtin-in-bundle-plugins-demo
   version: 1.0.0
 
 # BAD: cel is a built-in provider -- do not declare it here.
@@ -69,7 +78,8 @@ spec:
           - provider: cel
             inputs:
               expression: "'hello world'"
-~~~
+```
+<!-- /tutorial-file -->
 
 This is **unnecessary and misleading**. The `cel` provider is already compiled
 into the binary and does not need to be fetched. Declaring it:
@@ -86,7 +96,7 @@ the solution still works -- but the declaration is noise.
 scafctl's linter catches this mistake automatically:
 
 ~~~shell
-scafctl validate -f ./solution.yaml
+scafctl validate -f ./builtin-in-bundle-plugins.yaml
 ~~~
 
 Output:
@@ -242,56 +252,57 @@ and leaves `solution.lock` untouched when every dependency is already up to date
 
 When a solution uses both built-in and external providers, only declare the
 external ones. Official providers can be declared to pin a version; any other
-external provider must be declared:
+external provider must be declared (`clean-bundle-plugins.yaml` in the lab folder):
 
-~~~yaml
+<!-- tutorial-file: providers/bundle-plugins/clean-bundle-plugins.yaml -->
+```yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: clean-bundle-plugins-demo
+  version: 1.0.0
+
 bundle:
   plugins:
-    # Official: optional, declared here to constrain the version
+    # Official: optional normally, required under --strict to pin constraints
     - name: exec
       kind: provider
-      version: "^1.0.0"
-    # Non-official: required; no source, so it resolves through the catalog chain
-    - name: team-provider
-      kind: provider
-      version: "^2.0.0"
-    # Do NOT add: cel, static, file, http, etc.
+      version: ">=0.7.0"
+    # Do NOT add built-in providers such as cel, static, file, or http.
 
 spec:
   resolvers:
-    timestamp:
+    greeting:
       resolve:
         with:
-          # Built-in -- no plugin declaration needed
           - provider: cel
             inputs:
-              expression: "now()"
-    script-output:
+              expression: "'hello from builtin cel'.upperAscii()"
+
+    scriptOutput:
       resolve:
         with:
-          # Official -- declared above only to pin the version
           - provider: exec
             inputs:
               command: echo
               args: ["hello"]
-    team-output:
-      resolve:
-        with:
-          # Non-official -- must be declared in bundle.plugins
-          - provider: team-provider
-~~~
+```
+<!-- /tutorial-file -->
 
 ## Example Solution
 
-A complete example demonstrating the lint warning is available at
-[examples/plugins/builtin-in-bundle-plugins.yaml](https://github.com/oakwood-commons/scafctl/blob/main/examples/plugins/builtin-in-bundle-plugins.yaml).
+Run the materialized lab files to compare the lint warning and strict-clean behavior side by side (also archived in [examples/plugins/builtin-in-bundle-plugins.yaml](https://github.com/oakwood-commons/scafctl/blob/main/examples/plugins/builtin-in-bundle-plugins.yaml)):
 
 ~~~shell
 # See the lint warning
-scafctl validate -f ./examples/plugins/builtin-in-bundle-plugins.yaml
+scafctl validate -f ./builtin-in-bundle-plugins.yaml
 
 # Run resolvers (succeeds -- builtin entries are silently skipped)
-scafctl run resolver -f ./examples/plugins/builtin-in-bundle-plugins.yaml -o json
+scafctl run resolver -f ./builtin-in-bundle-plugins.yaml -o json
+
+# Validate and run the clean strict-ready solution
+scafctl validate --strict -f ./clean-bundle-plugins.yaml
+scafctl run resolver -f ./clean-bundle-plugins.yaml -o json
 ~~~
 
 ## Summary

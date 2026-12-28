@@ -1,0 +1,16 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: create-dirs
+  version: 1.0.0
+
+spec:
+  workflow:
+    defaultOutputDir: ./output
+    actions:
+      setupOutput:
+        provider: directory
+        inputs:
+          operation: mkdir
+          path: reports/2026
+          createDirs: true

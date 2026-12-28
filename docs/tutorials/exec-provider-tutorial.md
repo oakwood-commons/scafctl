@@ -34,10 +34,10 @@ This tutorial walks you through using the `exec` provider to run shell commands 
 
 The exec provider uses an **embedded POSIX shell** (powered by [mvdan.cc/sh](https://github.com/mvdan/sh)) as its default execution engine. This means:
 
-- **No external shell required** — commands run in a pure-Go shell interpreter
-- **Cross-platform** — the same command works on Linux, macOS, and Windows
-- **Shell features by default** — pipes, redirections, variable expansion, command substitution, conditionals, and loops all work out of the box
-- **Go-native coreutils on Windows** — common commands like `cat`, `cp`, `mkdir`, `rm`, `ls` are provided as Go builtins, so they work on Windows without requiring WSL or Git Bash
+- **No external shell required** -- commands run in a pure-Go shell interpreter
+- **Cross-platform** -- the same command works on Linux, macOS, and Windows
+- **Shell features by default** -- pipes, redirections, variable expansion, command substitution, conditionals, and loops all work out of the box
+- **Go-native coreutils on Windows** -- common commands like `cat`, `cp`, `mkdir`, `rm`, `ls` are provided as Go builtins, so they work on Windows without requiring WSL or Git Bash
 
 You can optionally switch to an **external shell** (bash, pwsh, cmd) when you need platform-specific features.
 
@@ -47,8 +47,17 @@ You can optionally switch to an **external shell** (bash, pwsh, cmd) when you ne
 
 ## Running Simple Commands
 
-The simplest usage is a single command. Create a file called `simple-exec.yaml`:
+> [!TIP]
+> **Skip manual copy-pasting:** Materialize the ready-to-run lab files (`simple-exec.yaml`, `shell-features.yaml`, and `error-handling.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=providers/exec-provider
+> cd scafctl-tutorials/providers/exec-provider
+> ~~~
 
+The simplest usage is a single command. Create a file called `simple-exec.yaml` (or use the one materialized above):
+
+<!-- tutorial-file: providers/exec-provider/simple-exec.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -57,7 +66,6 @@ metadata:
   version: 1.0.0
 
 spec:
-  resolvers: {}
   workflow:
     actions:
       hello:
@@ -65,6 +73,7 @@ spec:
         inputs:
           command: "echo 'Hello, World!'"
 ```
+<!-- /tutorial-file -->
 
 Run it:
 
@@ -116,7 +125,7 @@ actions:
 Unlike traditional exec implementations that require a special flag for shell features, the embedded shell handles all POSIX syntax by default.
 
 > [!TIP]
-> **Note:** The YAML snippets in the remaining sections show only the `actions:` block. To run them, place each snippet inside a complete solution file with `apiVersion`, `kind`, `metadata`, `spec.resolvers: {}`, and `spec.workflow` sections — like the `simple-exec.yaml` example above.
+> **Note:** The YAML snippets in the remaining sections show only the `actions:` block. To run them, place each snippet inside a complete solution file with `apiVersion`, `kind`, `metadata`, and `spec.workflow` sections -- like `simple-exec.yaml` above -- or run the bundled `shell-features.yaml` lab file directly.
 
 ```yaml
 actions:
@@ -228,7 +237,7 @@ The command has access to both the custom variables (`APP_NAME`, `REGION`) and t
 ```yaml
 spec:
   resolvers:
-    deploy-env:
+    deployEnv:
       type: string
       resolve:
         with:
@@ -244,7 +253,65 @@ spec:
           command: "echo Deploying to $ENVIRONMENT"
           env:
             ENVIRONMENT:
-              expr: "_.deploy_env"
+              expr: "_.deployEnv"
+```
+
+The materialized `shell-features.yaml` lab file combines `spec.workflow.env`, `args`, `stdin`, `timeout`, and resolved environment values in one runnable workflow:
+
+<!-- tutorial-file: providers/exec-provider/shell-features.yaml -->
+```yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: exec-shell-features
+  version: 1.0.0
+
+spec:
+  resolvers:
+    deployEnv:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "production"
+
+  workflow:
+    env:
+      APP_NAME: "my-service"
+    actions:
+      pipeline:
+        provider: exec
+        inputs:
+          command: "echo 'hello world' | tr a-z A-Z"
+
+      safeArgs:
+        provider: exec
+        dependsOn: [pipeline]
+        inputs:
+          command: echo
+          args:
+            - "Hello"
+            - "World"
+            - "literal: $HOME ; echo safe"
+
+      withEnvAndStdin:
+        provider: exec
+        dependsOn: [safeArgs]
+        inputs:
+          command: "echo Deploying $APP_NAME to $ENVIRONMENT && tr a-z A-Z"
+          stdin: "ready\n"
+          env:
+            ENVIRONMENT:
+              expr: "_.deployEnv"
+          timeout: 10
+```
+<!-- /tutorial-file -->
+
+Run it:
+
+```shell
+scafctl run solution -f shell-features.yaml
 ```
 
 ### Shared Workflow Environment (`spec.workflow.env`)
@@ -352,7 +419,7 @@ The `shell` field controls which interpreter runs your command:
 
 ### Default: Embedded Shell (`auto`)
 
-The default is the embedded POSIX shell. You never need to specify `shell: auto` — it's the default:
+The default is the embedded POSIX shell. You never need to specify `shell: auto` -- it's the default:
 
 ```yaml
 actions:
@@ -449,7 +516,7 @@ The embedded shell provides Go-native implementations of common coreutils on Win
 
 ```yaml
 actions:
-  # File operations — work on Linux, macOS, AND Windows
+  # File operations -- work on Linux, macOS, AND Windows
   setup:
     provider: exec
     inputs:
@@ -479,25 +546,41 @@ The `failOnError` input controls whether a non-zero exit code returns an error t
 - **Actions (`action` capability)**: `failOnError` defaults to `true` (fail-fast). A non-zero exit code fails the action immediately unless you set `failOnError: false`.
 - **Resolvers (`from` and `transform` capabilities)**: `failOnError` defaults to `false` so single-step resolvers can inspect `exitCode` and `stderr`.
 
-To inspect non-zero exit codes in downstream workflow actions without aborting the workflow, set `failOnError: false` and check `exitCode` or `success` via `__actions` in downstream expressions or `when` conditions (note: action `retry` / `retryIf` requires an error return, so keep the default `failOnError: true` when using `retry` and inspect `__error` in `retryIf`, pairing with `continueOnError: true` if exhausted retries should not abort the workflow):
+To inspect non-zero exit codes in downstream workflow actions without aborting the workflow, set `failOnError: false` and check `exitCode` or `success` via `__actions` in downstream expressions or `when` conditions (note: action `retry` / `retryIf` requires an error return, so keep the default `failOnError: true` when using `retry` and inspect `__error` in `retryIf`, pairing with `continueOnError: true` if exhausted retries should not abort the workflow). See `error-handling.yaml` in the lab folder:
 
+<!-- tutorial-file: providers/exec-provider/error-handling.yaml -->
 ```yaml
-actions:
-  might-fail:
-    provider: exec
-    inputs:
-      command: "false"
-      failOnError: false
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: exec-error-handling
+  version: 1.0.0
 
-  check-result:
-    provider: exec
-    dependsOn: [might-fail]
-    inputs:
-      command:
-        expr: |
-          __actions['might-fail'].results.success
-            ? "'echo Command succeeded'"
-            : "'echo Command failed with exit code ' + string(__actions['might-fail'].results.exitCode)"
+spec:
+  workflow:
+    actions:
+      mightFail:
+        provider: exec
+        inputs:
+          command: "false"
+          failOnError: false
+
+      checkResult:
+        provider: exec
+        dependsOn: [mightFail]
+        inputs:
+          command:
+            expr: >-
+              __actions.mightFail.results.success
+                ? "echo Command succeeded"
+                : "echo Command failed with exit code " + string(__actions.mightFail.results.exitCode)
+```
+<!-- /tutorial-file -->
+
+Run it:
+
+```shell
+scafctl run solution -f error-handling.yaml
 ```
 
 ### Resolver Fallback Chains
@@ -619,19 +702,25 @@ actions:
 
 ## Example Files
 
-Complete runnable examples are available in the `examples/exec/` directory:
+Runnable lab files are included in the `providers/exec-provider` track:
+
+- `simple-exec.yaml` -- Basic `exec` command action
+- `shell-features.yaml` -- Pipes, `args` quoting, workflow `env`, `stdin`, and timeouts
+- `error-handling.yaml` -- Inspecting non-zero exit codes with `failOnError: false`
+
+Additional reference examples are available in the repository:
 
 | Example | Description |
 |---------|-------------|
-| [simple.yaml](../../examples/exec/simple.yaml) | Basic commands, arguments, working directory |
-| [shell-features.yaml](../../examples/exec/shell-features.yaml) | Pipes, variables, conditionals, loops |
-| [shell-types.yaml](../../examples/exec/shell-types.yaml) | Using auto, bash, and PowerShell shells |
-| [environment-and-io.yaml](../../examples/exec/environment-and-io.yaml) | Environment variables, stdin, timeouts |
-| [cross-platform.yaml](../../examples/exec/cross-platform.yaml) | Patterns that work on all operating systems |
+| [simple.yaml](https://github.com/oakwood-commons/scafctl/blob/main/examples/exec/simple.yaml) | Basic commands, arguments, working directory |
+| [shell-features.yaml](https://github.com/oakwood-commons/scafctl/blob/main/examples/exec/shell-features.yaml) | Pipes, variables, conditionals, loops |
+| [shell-types.yaml](https://github.com/oakwood-commons/scafctl/blob/main/examples/exec/shell-types.yaml) | Using auto, bash, and PowerShell shells |
+| [environment-and-io.yaml](https://github.com/oakwood-commons/scafctl/blob/main/examples/exec/environment-and-io.yaml) | Environment variables, stdin, timeouts |
+| [cross-platform.yaml](https://github.com/oakwood-commons/scafctl/blob/main/examples/exec/cross-platform.yaml) | Patterns that work on all operating systems |
 
 ## Next Steps
 
-- [Directory Provider Tutorial](directory-provider-tutorial.md) — Listing, scanning, and managing directories
-- [Logging & Debugging Tutorial](logging-tutorial.md) — Control log verbosity, format, and output
-- [Provider Reference](provider-reference.md) — Complete provider documentation
-- [Actions Tutorial](actions-tutorial.md) — Use exec providers in workflows
+- [Directory Provider Tutorial](directory-provider-tutorial.md) -- Listing, scanning, and managing directories
+- [Logging & Debugging Tutorial](logging-tutorial.md) -- Control log verbosity, format, and output
+- [Provider Reference](provider-reference.md) -- Complete provider documentation
+- [Actions Tutorial](actions-tutorial.md) -- Use exec providers in workflows

@@ -35,8 +35,17 @@ This tutorial walks you through using the `hcl` provider to parse Terraform and 
 
 ## Parsing Inline HCL Content
 
-The simplest way to use the HCL provider is with inline content. Create a file called `parse-hcl.yaml`:
+> [!TIP]
+> **Skip manual copy-pasting:** Materialize the ready-to-run lab files (`main.tf`, `parse-hcl.yaml`, `audit-hcl.yaml`, `fmt-hcl.yaml`, `generate-hcl.yaml`, and `format-input.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=providers/hcl-provider
+> cd scafctl-tutorials/providers/hcl-provider
+> ~~~
 
+The simplest way to use the HCL provider is with inline content. Create a file called `parse-hcl.yaml` (or use the one materialized above):
+
+<!-- tutorial-file: providers/hcl-provider/parse-hcl.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -55,9 +64,10 @@ spec:
                 variable "region" {
                   type        = string
                   default     = "us-east-1"
-                  description = "AWS region"
+                  description = "Cloud region"
                 }
 ```
+<!-- /tutorial-file -->
 
 Run it:
 
@@ -83,7 +93,7 @@ Expected output:
     "variables": [
       {
         "default": "us-east-1",
-        "description": "AWS region",
+        "description": "Cloud region",
         "name": "region",
         "type": "string"
       }
@@ -92,13 +102,65 @@ Expected output:
 }
 ```
 
-All block types are represented in the output — empty arrays/maps for types not present in the input, and populated entries for those that are. The output key matches the resolver name (`config` in this case).
+All block types are represented in the output -- empty arrays/maps for types not present in the input, and populated entries for those that are. The output key matches the resolver name (`config` in this case).
 
 ---
 
 ## Parsing HCL Files
 
-Instead of inline content, you can point the provider at a `.tf` file:
+Instead of inline content, you can point the provider at a `.tf` file (`main.tf` in the lab folder):
+
+<!-- tutorial-file: providers/hcl-provider/main.tf -->
+```hcl
+terraform {
+  required_version = ">= 1.5.0"
+
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 5.0"
+    }
+  }
+
+  backend "s3" {
+    bucket = "my-state-bucket"
+    key    = "state.tfstate"
+    region = "us-east-1"
+  }
+}
+
+variable "region" {
+  type        = string
+  default     = "us-east-1"
+  description = "Cloud region"
+}
+
+variable "environment" {
+  type    = string
+  default = "dev"
+}
+
+module "vpc" {
+  source  = "terraform-aws-modules/vpc/aws"
+  version = "5.0.0"
+  name    = "main-vpc"
+  cidr    = "10.0.0.0/16"
+}
+
+resource "aws_instance" "web" {
+  ami           = "ami-12345678"
+  instance_type = "t3.micro"
+
+  tags = {
+    Name = "web-server"
+  }
+}
+
+output "web_instance_id" {
+  value = aws_instance.web.id
+}
+```
+<!-- /tutorial-file -->
 
 ```yaml
 spec:
@@ -123,7 +185,7 @@ The HCL provider can process multiple files at once. This is useful for real Ter
 
 ### Parse Multiple Files
 
-Use the `paths` input to specify an array of files. Parse results are **merged** — arrays are concatenated and maps are merged:
+Use the `paths` input to specify an array of files. Parse results are **merged** -- arrays are concatenated and maps are merged:
 
 ```yaml
 spec:
@@ -200,7 +262,7 @@ Validate output with multiple files:
 
 ### Source Selection Rules
 
-Exactly one of `content`, `path`, `paths`, or `dir` must be provided — they are mutually exclusive. For the `generate` operation, use `blocks` instead.
+Exactly one of `content`, `path`, `paths`, or `dir` must be provided -- they are mutually exclusive. For the `generate` operation, use `blocks` instead.
 
 ---
 
@@ -331,7 +393,7 @@ Expected output for the `resources` array:
 Each resource includes:
 - `type`: The resource type (e.g., `"aws_instance"`)
 - `name`: The resource name (e.g., `"web"`)
-- `attributes`: A map of attribute key-value pairs — nested maps like `tags` are preserved
+- `attributes`: A map of attribute key-value pairs -- nested maps like `tags` are preserved
 - `blocks`: An array of sub-blocks (e.g., `ebs_block_device`, `lifecycle`) each with their own `type` and `attributes`
 
 ---
@@ -439,7 +501,48 @@ The terraform block contains:
 
 ## Combining with CEL Expressions
 
-The real power comes from combining the HCL provider with CEL expressions to query and transform the parsed data:
+The real power comes from combining the HCL provider with CEL expressions to query and transform the parsed data (`audit-hcl.yaml` in the lab folder runs this against `./main.tf`):
+
+<!-- tutorial-file: providers/hcl-provider/audit-hcl.yaml -->
+```yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: audit-hcl-demo
+  version: 1.0.0
+
+spec:
+  resolvers:
+    config:
+      resolve:
+        with:
+          - provider: hcl
+            inputs:
+              path: ./main.tf
+
+    audit:
+      description: Audit summary of the parsed Terraform configuration
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: |
+                {
+                  "variableNames": _.config.variables.map(v, v.name),
+                  "resourceTypes": _.config.resources.map(r, r.type),
+                  "moduleCount": size(_.config.modules),
+                  "hasBackend": has(_.config.terraform.backend)
+                }
+```
+<!-- /tutorial-file -->
+
+Run it:
+
+```shell
+scafctl run resolver -f audit-hcl.yaml -o json
+```
+
+You can also inspect individual fields with dedicated CEL resolvers:
 
 ```yaml
 spec:
@@ -458,7 +561,7 @@ spec:
           - provider: cel
             inputs:
               expression: |
-                resolvers.config.variables.map(v, v.name)
+                _.config.variables.map(v, v.name)
 
     resourceTypes:
       description: Get unique resource types
@@ -467,7 +570,7 @@ spec:
           - provider: cel
             inputs:
               expression: |
-                resolvers.config.resources.map(r, r.type)
+                _.config.resources.map(r, r.type)
 
     hasS3Backend:
       description: Check if using S3 backend
@@ -476,8 +579,8 @@ spec:
           - provider: cel
             inputs:
               expression: |
-                has(resolvers.config.terraform.backend) &&
-                resolvers.config.terraform.backend.type == "s3"
+                has(_.config.terraform.backend) &&
+                _.config.terraform.backend.type == "s3"
 ```
 
 ---
@@ -495,12 +598,13 @@ spec:
           - provider: file
             inputs:
               operation: read
-              path: ./variables.tf
+              path: ./main.tf
       transform:
         with:
           - provider: hcl
             inputs:
-              content: "{{ .resolvers.tfData.content }}"
+              content:
+                expr: "__self.content"
 ```
 
 ---
@@ -516,9 +620,9 @@ For example, given:
 
 ```hcl
 resource "aws_instance" "web" {
-  ami           = "ami-12345678"     # literal string → "ami-12345678"
-  instance_type = var.instance_type  # reference → "var.instance_type"
-  count         = var.enabled ? 1 : 0  # conditional → "var.enabled ? 1 : 0"
+  ami           = "ami-12345678"       # literal string -> "ami-12345678"
+  instance_type = var.instance_type    # reference -> "var.instance_type"
+  count         = var.enabled ? 1 : 0  # conditional -> "var.enabled ? 1 : 0"
 }
 ```
 
@@ -536,7 +640,7 @@ The `attributes` for this resource will be:
 - `instance_type` is a variable reference, so it's returned as the raw source text `"var.instance_type"`
 - `count` is a conditional expression, so it's returned as `"var.enabled ? 1 : 0"`
 
-This means you always get the value — either evaluated or as source text — without errors from unresolved references.
+This means you always get the value -- either evaluated or as source text -- without errors from unresolved references.
 
 ---
 
@@ -562,10 +666,10 @@ spec:
             inputs:
               expression: |
                 {
-                  "variable_count": size(resolvers.config.variables),
-                  "resource_count": size(resolvers.config.resources),
-                  "module_count": size(resolvers.config.modules),
-                  "has_backend": has(resolvers.config.terraform.backend)
+                  "variable_count": size(_.config.variables),
+                  "resource_count": size(_.config.resources),
+                  "module_count": size(_.config.modules),
+                  "has_backend": has(_.config.terraform.backend)
                 }
 ```
 
@@ -579,14 +683,14 @@ spec:
         with:
           - provider: hcl
             inputs:
-              path: ./versions.tf
+              path: ./main.tf
 
     providerVersions:
       resolve:
         with:
           - provider: cel
             inputs:
-              expression: resolvers.config.terraform.required_providers
+              expression: _.config.terraform.required_providers
 ```
 
 ---
@@ -602,6 +706,9 @@ The `format` operation canonically formats HCL content using the same rules as `
 
 ### Format Inline Content
 
+Create `fmt-hcl.yaml` (included in the lab folder):
+
+<!-- tutorial-file: providers/hcl-provider/fmt-hcl.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -623,19 +730,21 @@ spec:
                 default="us-east-1"
                 }
 ```
+<!-- /tutorial-file -->
+
+Run it:
+
+```shell
+scafctl run resolver -f fmt-hcl.yaml -o json
+```
 
 Output:
 
 ```json
 {
-  "data": {
+  "result": {
     "changed": true,
     "formatted": "variable \"region\" {\n  type    = string\n  default = \"us-east-1\"\n}\n"
-  },
-  "metadata": {
-    "bytes": 52,
-    "filename": "input.tf",
-    "operation": "format"
   }
 }
 ```
@@ -675,8 +784,8 @@ spec:
           - provider: cel
             inputs:
               expression: |
-                resolvers.fmt.changed
-                  ? "main.tf needs formatting — run terraform fmt"
+                _.fmt.changed
+                  ? "main.tf needs formatting -- run terraform fmt"
                   : "main.tf is correctly formatted"
 ```
 
@@ -782,11 +891,15 @@ spec:
           - provider: hcl
             inputs:
               operation: validate
-              dir: ./terraform
-      expression: |
-        result.valid
-          ? "All files are syntactically correct"
-          : "Found " + string(result.error_count) + " syntax errors"
+              dir: .
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: |
+                __self.valid
+                  ? "All files are syntactically correct"
+                  : "Found " + string(__self.error_count) + " syntax errors"
 ```
 
 ---
@@ -883,7 +996,66 @@ spec:
           - provider: hcl
             inputs:
               operation: generate
-              blocks: "{{ .resolvers.original | toJson }}"
+              blocks:
+                rslvr: original
+```
+
+See `generate-hcl.yaml` in the lab folder for a complete solution generating both native HCL and Terraform JSON (`.tf.json`):
+
+<!-- tutorial-file: providers/hcl-provider/generate-hcl.yaml -->
+```yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: generate-hcl-demo
+  version: 1.0.0
+
+spec:
+  resolvers:
+    generatedHcl:
+      resolve:
+        with:
+          - provider: hcl
+            inputs:
+              operation: generate
+              blocks:
+                variables:
+                  - name: region
+                    type: string
+                    default: us-east-1
+                    description: "Cloud region"
+                resources:
+                  - type: aws_instance
+                    name: web
+                    attributes:
+                      ami: ami-12345
+                      instance_type: t3.micro
+
+    generatedJson:
+      resolve:
+        with:
+          - provider: hcl
+            inputs:
+              operation: generate
+              output_format: json
+              blocks:
+                variables:
+                  - name: region
+                    type: string
+                    default: us-east-1
+                resources:
+                  - type: aws_instance
+                    name: web
+                    attributes:
+                      ami: ami-12345
+                      instance_type: t3.micro
+```
+<!-- /tutorial-file -->
+
+Run it:
+
+```shell
+scafctl run resolver -f generate-hcl.yaml -o json
 ```
 
 ### Generating Terraform JSON (`.tf.json`)
@@ -977,17 +1149,30 @@ scafctl run provider hcl operation=validate path=./main.tf -o json
 scafctl run provider hcl operation=validate dir=./terraform -o json
 ```
 
+Create `format-input.yaml` (included in the lab folder) to pass provider inputs via `--input`:
+
+<!-- tutorial-file: providers/hcl-provider/format-input.yaml -->
+```yaml
+operation: format
+content: |
+  variable "region" {
+  type=string
+  default="us-east-1"
+  }
+```
+<!-- /tutorial-file -->
+
 {{< shell-toggle >}}
 {{< shell-pane "bash" >}}
 ```bash
-# Use a pre-built example input file
-scafctl run provider hcl --input @examples/providers/hcl-format.yaml -o json
+# Use the materialized provider input file
+scafctl run provider hcl --input @format-input.yaml -o json
 ```
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
 ```powershell
 # Wrap @file in single quotes to avoid splatting operator
-scafctl run provider hcl --input '@examples/providers/hcl-format.yaml' -o json
+scafctl run provider hcl --input '@format-input.yaml' -o json
 ```
 {{< /shell-pane >}}
 {{< /shell-toggle >}}

@@ -1,0 +1,61 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: message-types
+  version: 1.0.0
+
+spec:
+  resolvers:
+    step1:
+      resolve:
+        with:
+          - provider: message
+            inputs:
+              message: "Build succeeded"
+              type: success
+
+    step2:
+      dependsOn: [step1]
+      resolve:
+        with:
+          - provider: message
+            inputs:
+              message: "3 deprecation warnings found"
+              type: warning
+
+    step3:
+      dependsOn: [step2]
+      resolve:
+        with:
+          - provider: message
+            inputs:
+              message: "Failed to connect to backup service"
+              type: error
+              destination: stderr
+
+    step4:
+      dependsOn: [step3]
+      resolve:
+        with:
+          - provider: message
+            inputs:
+              message: "Processing 42 items in batch mode"
+              type: info
+
+    step5:
+      dependsOn: [step4]
+      resolve:
+        with:
+          - provider: message
+            inputs:
+              message: "Cache hit ratio: 0.95"
+              type: debug
+
+    step6:
+      dependsOn: [step5]
+      resolve:
+        with:
+          - provider: message
+            inputs:
+              message: "--- Process complete ---"
+              type: plain

@@ -1,0 +1,24 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: exec-error-handling
+  version: 1.0.0
+
+spec:
+  workflow:
+    actions:
+      mightFail:
+        provider: exec
+        inputs:
+          command: "false"
+          failOnError: false
+
+      checkResult:
+        provider: exec
+        dependsOn: [mightFail]
+        inputs:
+          command:
+            expr: >-
+              __actions.mightFail.results.success
+                ? "echo Command succeeded"
+                : "echo Command failed with exit code " + string(__actions.mightFail.results.exitCode)

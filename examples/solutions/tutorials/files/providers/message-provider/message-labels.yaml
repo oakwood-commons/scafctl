@@ -1,0 +1,16 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: message-labels
+  version: 1.0.0
+
+spec:
+  resolvers:
+    step1:
+      resolve:
+        with:
+          - provider: message
+            inputs:
+              message: "Installing dependencies"
+              type: info
+              label: "step 1/3"

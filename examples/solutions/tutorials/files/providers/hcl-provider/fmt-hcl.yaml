@@ -1,0 +1,19 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: fmt-demo
+  version: 1.0.0
+
+spec:
+  resolvers:
+    result:
+      resolve:
+        with:
+          - provider: hcl
+            inputs:
+              operation: format
+              content: |
+                variable "region" {
+                type=string
+                default="us-east-1"
+                }

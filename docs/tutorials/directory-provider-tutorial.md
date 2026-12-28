@@ -30,8 +30,17 @@ This tutorial walks you through using the `directory` provider to list, scan, cr
 
 ## Listing Directory Contents
 
-The simplest use of the directory provider is listing files and directories in a given path. Create a file called `list-dir.yaml`:
+> [!TIP]
+> **Skip manual copy-pasting:** Materialize the ready-to-run lab files (`list-dir.yaml`, `scan-configs.yaml`, `create-dirs.yaml`, and sample `config/*.yaml` fixtures) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=providers/directory-provider
+> cd scafctl-tutorials/providers/directory-provider
+> ~~~
 
+The simplest use of the directory provider is listing files and directories in a given path. Create a file called `list-dir.yaml` (or use the one materialized above):
+
+<!-- tutorial-file: providers/directory-provider/list-dir.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -41,7 +50,7 @@ metadata:
 
 spec:
   resolvers:
-    project-files:
+    projectFiles:
       type: any
       resolve:
         with:
@@ -50,6 +59,7 @@ spec:
               operation: list
               path: .
 ```
+<!-- /tutorial-file -->
 
 Run it:
 
@@ -61,7 +71,7 @@ Output (entries will vary based on your directory contents):
 
 ```json
 {
-  "project-files": {
+  "projectFiles": {
     "basePath": "/path/to/current/dir",
     "dirCount": 1,
     "entries": [
@@ -70,16 +80,16 @@ Output (entries will vary based on your directory contents):
         "extension": ".yaml",
         "isDir": false,
         "modTime": "2026-01-01T00:00:00Z",
-        "mode": "0644",
+        "mode": "0600",
         "name": "list-dir.yaml",
         "path": "list-dir.yaml",
-        "size": 250,
+        "size": 278,
         "type": "file"
       }
     ],
-    "fileCount": 1,
-    "totalCount": 2,
-    "totalSize": 250
+    "fileCount": 4,
+    "totalCount": 5,
+    "totalSize": 2156
   }
 }
 ```
@@ -108,7 +118,7 @@ The output also provides summary fields: `totalCount`, `fileCount`, `dirCount`, 
 Enable `recursive: true` to traverse subdirectories. Control the depth with `maxDepth` (default: 10, maximum: 50).
 
 > [!TIP]
-> **Note:** The YAML snippets in the remaining sections show only the `spec:` or `workflow:` portion. To run them, place each snippet inside a complete solution file with `apiVersion`, `kind`, and `metadata` sections — like the `list-dir.yaml` example above.
+> **Note:** The YAML snippets in the remaining sections show only the `spec:` or `workflow:` portion. To run them, place each snippet inside a complete solution file with `apiVersion`, `kind`, and `metadata` sections -- like the `list-dir.yaml` example above.
 
 ```yaml
 spec:
@@ -152,10 +162,10 @@ spec:
 ```
 
 Common glob patterns:
-- `*.go` — all Go files
-- `*.yaml` — all YAML files
-- `test_*` — files starting with `test_`
-- `*.{json,yaml}` — JSON and YAML files (if your shell expands it)
+- `*.go` -- all Go files
+- `*.yaml` -- all YAML files
+- `test_*` -- files starting with `test_`
+- `*.{json,yaml}` -- JSON and YAML files (if your shell expands it)
 
 ### Regex Filtering
 
@@ -241,8 +251,9 @@ Each entry will include `checksum` and `checksumAlgorithm` fields.
 
 ## Creating Directories
 
-Use the `mkdir` operation to create directories. Set `createDirs: true` to create the full path (like `mkdir -p`). Create a file called `create-dirs.yaml`:
+Use the `mkdir` operation to create directories. Set `createDirs: true` to create the full path (like `mkdir -p`). Create a file called `create-dirs.yaml` (included in the lab folder with `defaultOutputDir: ./output`):
 
+<!-- tutorial-file: providers/directory-provider/create-dirs.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -251,16 +262,17 @@ metadata:
   version: 1.0.0
 
 spec:
-  resolvers: {}
   workflow:
+    defaultOutputDir: ./output
     actions:
-      setup-output:
+      setupOutput:
         provider: directory
         inputs:
           operation: mkdir
-          path: ./output/reports/2026
+          path: reports/2026
           createDirs: true
 ```
+<!-- /tutorial-file -->
 
 Run it:
 
@@ -322,7 +334,7 @@ Both `path` (source) and `destination` are required. The source must be an exist
 All mutating operations (`mkdir`, `rmdir`, `copy`) support dry-run mode. Use `--dry-run` to see what would happen without making changes:
 
 ```shell
-scafctl run solution -f solution.yaml --dry-run
+scafctl run solution -f create-dirs.yaml --dry-run
 ```
 
 In dry-run mode, the provider returns the intended operation details without modifying the filesystem. The `list` operation runs normally since it is read-only.
@@ -333,9 +345,16 @@ In dry-run mode, the provider returns the intended operation details without mod
 
 ### Find and Process Config Files
 
-Use the directory provider to discover config files, then process them with other providers:
+Use the directory provider to discover config files, compute SHA-256 checksums, and summarize them with CEL (`scan-configs.yaml` in the lab folder scans the bundled `config/app.yaml` and `config/logging.yaml` files):
 
+<!-- tutorial-file: providers/directory-provider/scan-configs.yaml -->
 ```yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: scan-configs
+  version: 1.0.0
+
 spec:
   resolvers:
     configs:
@@ -349,8 +368,9 @@ spec:
               recursive: true
               filterGlob: "*.yaml"
               includeContent: true
+              checksum: sha256
 
-    config-count:
+    configSummary:
       type: any
       dependsOn: [configs]
       resolve:
@@ -360,8 +380,18 @@ spec:
               expression: |
                 {
                   "count": _.configs.fileCount,
-                  "names": _.configs.entries.map(e, e.name)
+                  "files": _.configs.entries.map(e, {
+                    "name": e.name,
+                    "sha256": e.checksum
+                  })
                 }
+```
+<!-- /tutorial-file -->
+
+Run it:
+
+```shell
+scafctl run resolver -f scan-configs.yaml -o json
 ```
 
 ### Verify File Integrity
@@ -439,7 +469,7 @@ workflow:
 
 ## Next Steps
 
-- [Logging & Debugging Tutorial](logging-tutorial.md) — Control log verbosity, format, and output
-- [Cache Tutorial](cache-tutorial.md) — Manage cached data and reclaim disk space
-- [Provider Reference](provider-reference.md) — Complete directory provider input/output schema
-- [Resolver Tutorial](resolver-tutorial.md) — Combining providers with dependencies and transforms
+- [Logging & Debugging Tutorial](logging-tutorial.md) -- Control log verbosity, format, and output
+- [Cache Tutorial](cache-tutorial.md) -- Manage cached data and reclaim disk space
+- [Provider Reference](provider-reference.md) -- Complete directory provider input/output schema
+- [Resolver Tutorial](resolver-tutorial.md) -- Combining providers with dependencies and transforms

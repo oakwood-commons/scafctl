@@ -1,0 +1,30 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: write-tree-example
+  version: 1.0.0
+
+spec:
+  workflow:
+    defaultOutputDir: ./output
+    actions:
+      writeProject:
+        provider: file
+        inputs:
+          operation: write-tree
+          basePath: .
+          onConflict: skip-unchanged
+          entries:
+            - path: src/main.go
+              content: "package main\n\nfunc main() {}\n"
+            - path: .gitignore
+              content: "dist/\nbuild/\n.env\n"
+              onConflict: append
+              dedupe: true
+            - path: LICENSE
+              content: "Apache-2.0\n"
+              onConflict: skip
+            - path: generated/config.json
+              content: "{\n  \"version\": \"1.0.0\"\n}\n"
+              onConflict: overwrite
+              backup: true

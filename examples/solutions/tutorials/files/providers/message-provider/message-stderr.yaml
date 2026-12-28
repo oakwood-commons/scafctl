@@ -1,0 +1,16 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: message-stderr
+  version: 1.0.0
+
+spec:
+  resolvers:
+    errorLog:
+      resolve:
+        with:
+          - provider: message
+            inputs:
+              message: "Connection failed: timeout after 30s"
+              type: error
+              destination: stderr
