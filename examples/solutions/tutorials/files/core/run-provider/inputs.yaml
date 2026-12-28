@@ -1,0 +1,5 @@
+url: https://httpbin.org/post
+method: POST
+body: '{"message": "hello"}'
+headers:
+  Content-Type: application/json

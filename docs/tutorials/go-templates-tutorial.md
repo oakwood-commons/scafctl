@@ -45,8 +45,8 @@ This tutorial walks you through using Go templates in scafctl to generate struct
 
 scafctl supports Go templates in two ways:
 
-1. **`go-template` provider** — Render templates in resolvers and actions
-2. **`tmpl` field** — Use Go template syntax in provider inputs (alternative to `expr`)
+1. **`go-template` provider** -- Render templates in resolvers and actions
+2. **`tmpl` field** -- Use Go template syntax in provider inputs (alternative to `expr`)
 
 ```mermaid
 flowchart LR
@@ -54,19 +54,28 @@ flowchart LR
 ```
 
 **When to use Go templates vs CEL:**
-- **Go templates** — Multi-line text generation, file rendering, structured output
-- **CEL expressions** — Data transformation, conditionals, single-value computation
+- **Go templates** -- Multi-line text generation, file rendering, structured output
+- **CEL expressions** -- Data transformation, conditionals, single-value computation
 
 ---
 
 ## Your First Template
 
+> [!TIP]
+> **Skip manual copy-pasting:** Materialize all ready-to-run Go template lab files plus an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/go-templates
+> cd scafctl-tutorials/core/go-templates
+> ~~~
+
 Let's start by rendering a simple greeting with the `go-template` provider.
 
 ### Step 1: Create the Solution File
 
-Create a file called `template-basics.yaml`:
+Create a file called `template-basics.yaml` (or use the one materialized above):
 
+<!-- tutorial-file: core/go-templates/template-basics.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -94,6 +103,7 @@ spec:
               name: "greeting"
               template: "Hello, {{ .name }}!"
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: Run It
 
@@ -112,7 +122,7 @@ Hello, World!
 - The `name` resolver produced the value `"World"`.
 - The `greeting` resolver used the `go-template` provider to render a template.
 - Inside the template, `{{ .name }}` pulled in the resolved value of `name`.
-- All resolver values are available at the template root — access them with `{{ .resolverName }}`.
+- All resolver values are available at the template root -- access them with `{{ .resolverName }}`.
 - The `-e _.greeting` flag filters the output to just the `greeting` resolver, and `-o yaml` renders it cleanly.
 
 > [!NOTE]
@@ -122,12 +132,13 @@ Hello, World!
 
 ## Using Conditionals
 
-Templates can branch based on data values using `{{ if }}`, `{{ else if }}`, and `{{ else }}`. In this tutorial you'll use a `parameter` provider so you can change the environment from the command line and see how the output adapts — without editing the file each time.
+Templates can branch based on data values using `{{ if }}`, `{{ else if }}`, and `{{ else }}`. In this tutorial you'll use a `parameter` provider so you can change the environment from the command line and see how the output adapts -- without editing the file each time.
 
 ### Step 1: Create the Solution File
 
 Create a file called `template-conditionals.yaml`:
 
+<!-- tutorial-file: core/go-templates/template-conditionals.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -144,9 +155,7 @@ spec:
           - provider: parameter
             inputs:
               key: env
-          - provider: static
-            inputs:
-              value: "development"
+              default: "development"
 
     app_name:
       type: string
@@ -187,12 +196,13 @@ spec:
                   memory: "512Mi"
                 {{ end }}
 ```
+<!-- /tutorial-file -->
 
-The `environment` resolver tries the `parameter` provider first (looking for a `-r env=<value>` flag). If no parameter is supplied, it falls back to the `static` provider and defaults to `"development"`.
+The `environment` resolver reads the `env` parameter (passed via `-r env=<value>`) and defaults to `"development"` when no parameter is supplied.
 
 ### Step 2: Run with the Default Environment
 
-Run without passing any parameters — the environment defaults to `development`:
+Run without passing any parameters -- the environment defaults to `development`:
 
 ```shell
 scafctl run resolver -f template-conditionals.yaml -e _.deployment_config -o yaml
@@ -258,7 +268,7 @@ resources:
   memory: "4Gi"
 ```
 
-The `{{ if eq .environment "production" }}` branch is now active — more replicas, stricter logging, and larger resource limits.
+The `{{ if eq .environment "production" }}` branch is now active -- more replicas, stricter logging, and larger resource limits.
 
 ### What You Learned
 
@@ -279,6 +289,7 @@ Use `{{ range }}` to loop over arrays. Inside the loop, `.` refers to the curren
 
 Create a file called `template-loops.yaml`:
 
+<!-- tutorial-file: core/go-templates/template-loops.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -321,6 +332,7 @@ spec:
                 {{ end }}
                 Total services: {{ len .services }}
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: Run It
 
@@ -343,7 +355,7 @@ Service Status Report
 Total services: 3
 ```
 
-Notice the extra blank lines — we'll fix that in the [Controlling Whitespace](#controlling-whitespace) section.
+Notice the extra blank lines -- we'll fix that in the [Controlling Whitespace](#controlling-whitespace) section.
 
 ### Step 4: Add an Index
 
@@ -391,6 +403,7 @@ Use `{{ range $key, $value := .map }}` to iterate over key-value pairs.
 
 Create a file called `template-maps.yaml`:
 
+<!-- tutorial-file: core/go-templates/template-maps.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -427,6 +440,7 @@ spec:
                 {{ $feature }}: {{ if $enabled }}ON{{ else }}OFF{{ end }}
                 {{ end }}
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: Run It
 
@@ -461,12 +475,13 @@ enable_tracing: ON
 
 ## Controlling Whitespace
 
-You may have noticed extra blank lines in the previous examples. Go templates preserve all whitespace literally — including newlines around `{{ }}` tags. Use `{{-` and `-}}` to trim adjacent whitespace.
+You may have noticed extra blank lines in the previous examples. Go templates preserve all whitespace literally -- including newlines around `{{ }}` tags. Use `{{-` and `-}}` to trim adjacent whitespace.
 
 ### Step 1: Create the Solution File
 
 Create a file called `template-whitespace.yaml`:
 
+<!-- tutorial-file: core/go-templates/template-whitespace.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -518,6 +533,7 @@ spec:
                   - {{ .name }}
                 {{- end }}
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: Run It
 
@@ -560,7 +576,7 @@ services:
 
 - `{{-` trims all whitespace (including newlines) **before** the tag.
 - `-}}` trims all whitespace **after** the tag.
-- Use trimming judiciously — over-trimming can collapse lines you want to keep separate.
+- Use trimming judiciously -- over-trimming can collapse lines you want to keep separate.
 - A good rule of thumb: use `{{-` on `range` and `end` tags that sit on their own line.
 
 ---
@@ -573,6 +589,7 @@ For larger templates, store them in separate files and load them at runtime with
 
 Create the file `templates/config.yaml.tmpl`:
 
+<!-- tutorial-file: core/go-templates/templates/config.yaml.tmpl -->
 ```gotmpl
 # Generated Configuration
 # Application: {{ .app_name }}
@@ -601,11 +618,13 @@ features:
   {{ $key }}: {{ $value }}
 {{- end }}
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: Create the Solution File
 
 Create `template-from-file.yaml`:
 
+<!-- tutorial-file: core/go-templates/template-from-file.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -694,25 +713,29 @@ spec:
               missingKey: "error"
 
   workflow:
+    defaultOutputDir: ./output
     actions:
       write-config:
-        description: Write rendered config to filesystem
+        description: Write rendered config to output directory
         provider: file
         inputs:
           operation: "write"
-          path: "/tmp/scafctl-demo/config.yaml"
+          path: "config.yaml"
           content:
             expr: "_.rendered_config"
           createDirs: true
 
-      verify-output:
-        description: Show the generated file
-        provider: exec
+      summary:
+        description: Report where the rendered config was written
+        provider: message
         dependsOn:
           - write-config
         inputs:
-          command: "cat /tmp/scafctl-demo/config.yaml"
+          type: success
+          message:
+            expr: '"Generated config.yaml in " + __outputDir'
 ```
+<!-- /tutorial-file -->
 
 ### Step 3: Run It
 
@@ -722,9 +745,18 @@ scafctl run solution -f template-from-file.yaml
 
 ### Step 4: Verify the Output
 
-```shell
-cat /tmp/scafctl-demo/config.yaml
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+```bash
+cat ./output/config.yaml
 ```
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+```powershell
+Get-Content ./output/config.yaml
+```
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 You should see:
 
@@ -756,25 +788,26 @@ features:
 1. The `template_content` resolver used `provider: file` with `operation: "read"` to load the `.tmpl` file. The result is an object with a `content` field containing the file text.
 2. The `rendered_config` resolver passed `template: expr: "_.template_content.content"` to the `go-template` provider, which evaluates the CEL expression to get the raw template string.
 3. All other resolvers (`app_name`, `environment`, `server`, etc.) are automatically available as `{{ .resolverName }}` inside the template.
-4. Setting `missingKey: "error"` ensures the render fails if any referenced variable is missing — catching typos early.
-5. The workflow action wrote the rendered output to disk.
+4. Setting `missingKey: "error"` ensures the render fails if any referenced variable is missing -- catching typos early.
+5. With `defaultOutputDir: ./output`, the workflow action wrote `config.yaml` into `./output/config.yaml` without scattering files in the current directory.
 
 > [!NOTE]
-> **Tip:** See [template-render.yaml](../../examples/actions/template-render.yaml) for a more comprehensive file-based template example with timestamps and dynamic output paths.
+> **Tip:** Fetch the extended file-based template example anytime with `scafctl get examples actions/template-render.yaml`.
 
 ---
 
 ## Handling Missing Keys
 
-By default, templates silently render `<no value>` when you reference a nested key that doesn't exist in the data. This can lead to broken output that's hard to debug. The `missingKey` option controls this behavior — and setting it to `"error"` is the best way to catch mistakes early.
+By default, templates silently render `<no value>` when you reference a nested key that doesn't exist in the data. This can lead to broken output that's hard to debug. The `missingKey` option controls this behavior -- and setting it to `"error"` is the best way to catch mistakes early.
 
 > [!NOTE]
-> **Note:** The `missingKey` option applies to keys missing *within* the data passed to the template (e.g., a map field that doesn't exist). It does not apply to missing resolvers — scafctl validates resolver references at build time and will reject the solution if a referenced resolver doesn't exist.
+> **Note:** The `missingKey` option applies to keys missing *within* the data passed to the template (e.g., a map field that doesn't exist). It does not apply to missing resolvers -- scafctl validates resolver references at build time and will reject the solution if a referenced resolver doesn't exist.
 
 ### Step 1: Create the Solution File
 
-Create a file called `template-missing-keys.yaml`. The `app` resolver is a map with `name` but no `owner` field — the template references `{{ .app.owner }}` to trigger the missing key behavior:
+Create a file called `template-missing-keys.yaml`. The `app` resolver is a map with `name` but no `owner` field -- the template references `{{ .app.owner }}` to trigger the missing key behavior:
 
+<!-- tutorial-file: core/go-templates/template-missing-keys.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -794,7 +827,7 @@ spec:
                 name: "my-app"
                 # Note: no "owner" field here
 
-    # Default mode — missing keys are silently ignored
+    # Explicit default mode -- missing keys render as <no value>
     silent_mode:
       type: string
       dependsOn: [app]
@@ -803,9 +836,10 @@ spec:
           - provider: go-template
             inputs:
               name: "silent-mode"
+              missingKey: "default"
               template: "App: {{ .app.name }}, Owner: {{ .app.owner }}"
 
-    # Error mode — missing keys cause a failure
+    # Error mode -- missing keys cause a failure
     strict_mode:
       type: string
       dependsOn: [app]
@@ -817,13 +851,14 @@ spec:
               missingKey: "error"
               template: "App: {{ .app.name }}, Owner: {{ .app.owner }}"
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: See the Silent Default
 
-First, comment out or remove the `strict_mode` resolver (it will cause a failure, which we'll explore in the next step). Then run:
+Run only the `silent_mode` resolver first:
 
 ```shell
-scafctl run resolver -f template-missing-keys.yaml -e _.silent_mode -o yaml
+scafctl run resolver silent_mode -f template-missing-keys.yaml -e _.silent_mode -o yaml
 ```
 
 Output:
@@ -836,10 +871,10 @@ The template rendered successfully, but the missing `owner` key silently became 
 
 ### Step 3: See the Error Mode
 
-Now add back the `strict_mode` resolver and run:
+Now run the `strict_mode` resolver:
 
 ```shell
-scafctl run resolver -f template-missing-keys.yaml -e _.strict_mode -o yaml
+scafctl run resolver strict_mode -f template-missing-keys.yaml -e _.strict_mode -o yaml
 ```
 
 This time the command **fails** with an error telling you exactly which key is missing. Instead of silently producing broken output, `missingKey: "error"` catches the problem immediately.
@@ -863,7 +898,7 @@ Add the `owner` field to the `app` resolver's value:
 Re-run and both resolvers now succeed:
 
 ```shell
-scafctl run resolver -f template-missing-keys.yaml -e _.strict_mode -o yaml
+scafctl run resolver strict_mode -f template-missing-keys.yaml -e _.strict_mode -o yaml
 ```
 
 ```yaml
@@ -878,7 +913,7 @@ App: my-app, Owner: platform-team
 | `zero` | Missing keys silently render as the zero value | Lenient templates |
 | `error` | Missing keys cause a failure | Production use (recommended) |
 
-- Without `missingKey: "error"`, a typo like `{{ .app.ownr }}` would silently produce `<no value>` instead of failing — making bugs hard to find.
+- Without `missingKey: "error"`, a typo like `{{ .app.ownr }}` would silently produce `<no value>` instead of failing -- making bugs hard to find.
 - Always use `missingKey: "error"` in production templates to catch issues early.
 
 ---
@@ -891,6 +926,7 @@ Sometimes you need extra values in a template without creating separate resolver
 
 Create a file called `template-extra-data.yaml`:
 
+<!-- tutorial-file: core/go-templates/template-extra-data.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -934,6 +970,7 @@ spec:
                 branch: "main"
                 maintainer: "platform-team"
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: Run It
 
@@ -960,12 +997,13 @@ Maintainer: platform-team
 
 ## Using Custom Delimiters
 
-When generating files that already contain `{{` and `}}` — such as Helm charts, Jinja templates, or GitHub Actions workflows — you need to change the template delimiters so scafctl doesn't try to evaluate the literal braces.
+When generating files that already contain `{{` and `}}` -- such as Helm charts, Jinja templates, or GitHub Actions workflows -- you need to change the template delimiters so scafctl doesn't try to evaluate the literal braces.
 
 ### Step 1: Create the Solution File
 
 Create a file called `template-delimiters.yaml`:
 
+<!-- tutorial-file: core/go-templates/template-delimiters.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -1011,6 +1049,7 @@ spec:
                   checksum/config: "{{ include \"mychart.checksum\" . }}"
                   version: "{{ .Chart.AppVersion }}"
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: Run It
 
@@ -1043,12 +1082,13 @@ Notice how `<% .image %>` and `<% .tag %>` were replaced with actual values, whi
 
 ## Using `tmpl` for Dynamic Inputs
 
-So far you've used the `go-template` provider to render multi-line text. But you can also use Go template syntax directly in any provider input with the `tmpl` field — as a more readable alternative to `expr` (CEL) for string interpolation.
+So far you've used the `go-template` provider to render multi-line text. But you can also use Go template syntax directly in any provider input with the `tmpl` field -- as a more readable alternative to `expr` (CEL) for string interpolation.
 
 ### Step 1: Create the Solution File
 
 Create a file called `template-tmpl-field.yaml`:
 
+<!-- tutorial-file: core/go-templates/template-tmpl-field.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -1076,7 +1116,7 @@ spec:
 
   workflow:
     actions:
-      # Using tmpl — clean string interpolation
+      # Using tmpl -- clean string interpolation
       deploy-tmpl:
         description: Deploy with tmpl
         provider: exec
@@ -1084,7 +1124,7 @@ spec:
           command:
             tmpl: "echo 'Deploying {{ .project }} to {{ .environment }}'"
 
-      # The equivalent using expr (CEL) — more verbose
+      # The equivalent using expr (CEL) -- more verbose
       deploy-expr:
         description: Deploy with expr
         provider: exec
@@ -1092,6 +1132,7 @@ spec:
           command:
             expr: "'echo Deploying ' + _.project + ' to ' + _.environment"
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: Run It
 
@@ -1128,6 +1169,7 @@ Combine `tmpl` with `forEach` to generate a different file for each item in a li
 
 Create a file called `template-foreach.yaml`:
 
+<!-- tutorial-file: core/go-templates/template-foreach.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -1163,6 +1205,7 @@ spec:
                   replicas: 4
 
   workflow:
+    defaultOutputDir: ./output
     actions:
       generate-configs:
         description: Generate a config file per service
@@ -1174,7 +1217,7 @@ spec:
         inputs:
           operation: "write"
           path:
-            tmpl: "/tmp/scafctl-demo/services/{{ .svc.name }}.yaml"
+            tmpl: "services/{{ .svc.name }}.yaml"
           content:
             tmpl: |
               # Auto-generated service config
@@ -1184,14 +1227,17 @@ spec:
               replicas: {{ .svc.replicas }}
           createDirs: true
 
-      verify-output:
-        description: Show all generated files
-        provider: exec
+      summary:
+        description: Report where service configs were generated
+        provider: message
         dependsOn:
           - generate-configs
         inputs:
-          command: "echo '--- Generated files ---' && ls /tmp/scafctl-demo/services/ && echo '--- api.yaml ---' && cat /tmp/scafctl-demo/services/api.yaml && echo '--- worker.yaml ---' && cat /tmp/scafctl-demo/services/worker.yaml && echo '--- gateway.yaml ---' && cat /tmp/scafctl-demo/services/gateway.yaml"
+          type: success
+          message:
+            expr: '"Generated service configs in " + __outputDir + "/services"'
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: Run It
 
@@ -1201,15 +1247,22 @@ scafctl run solution -f template-foreach.yaml
 
 ### Step 3: Verify the Output
 
-```shell
-ls /tmp/scafctl-demo/services/
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+```bash
+ls ./output/services/
+cat ./output/services/api.yaml
 ```
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+```powershell
+Get-ChildItem ./output/services/
+Get-Content ./output/services/api.yaml
+```
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 You'll see three files: `api.yaml`, `worker.yaml`, `gateway.yaml`. Each contains its own config:
-
-```shell
-cat /tmp/scafctl-demo/services/api.yaml
-```
 
 ```yaml
 # Auto-generated service config
@@ -1224,7 +1277,7 @@ replicas: 3
 - `forEach.in` defines the list to iterate over (here, via a CEL expression).
 - `forEach.item` names the iteration variable (here, `svc`).
 - Inside `tmpl`, the iteration variable is accessed as `{{ .svc.name }}`.
-- Both `path` and `content` can use `tmpl` — making it easy to generate unique filenames and content per item.
+- Both `path` and `content` can use `tmpl` -- making it easy to generate unique filenames and content per item.
 - Other resolvers (like `team`) remain accessible alongside the iteration variable.
 
 ---
@@ -1238,23 +1291,34 @@ structure.
 
 The pattern uses three providers in sequence:
 
-1. **`directory`** — reads all template files and their content
-2. **`go-template` (render-tree)** — batch-renders every template
-3. **`file` (write-tree)** — writes the rendered files preserving structure
+1. **`directory`** -- reads all template files and their content
+2. **`go-template` (render-tree)** -- batch-renders every template
+3. **`file` (write-tree)** -- writes the rendered files preserving structure
 
 ### Step 1: Create Template Files
 
-Create a `templates/` directory with `.tpl` files:
+Create a `render-tree/` directory with `.tmpl` files:
 
+```text
+render-tree/
+|-- README.md.tmpl
+`-- k8s/
+    `-- deployment.yaml.tmpl
 ```
-templates/
-├── README.md.tpl
-└── k8s/
-    └── deployment.yaml.tpl
+
+`render-tree/README.md.tmpl`:
+
+<!-- tutorial-file: core/go-templates/render-tree/README.md.tmpl -->
+```markdown
+# {{ .appName }}
+
+Configured with {{ .replicas }} replica(s).
 ```
+<!-- /tutorial-file -->
 
-`templates/k8s/deployment.yaml.tpl`:
+`render-tree/k8s/deployment.yaml.tmpl`:
 
+<!-- tutorial-file: core/go-templates/render-tree/k8s/deployment.yaml.tmpl -->
 ```yaml
 apiVersion: apps/v1
 kind: Deployment
@@ -1263,9 +1327,13 @@ metadata:
 spec:
   replicas: {{ .replicas }}
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: Create the Solution
 
+Create `render-tree-demo.yaml`:
+
+<!-- tutorial-file: core/go-templates/render-tree-demo.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -1292,9 +1360,9 @@ spec:
           - provider: directory
             inputs:
               operation: list
-              path: ./templates
+              path: ./render-tree
               recursive: true
-              filterGlob: "*.tpl"
+              filterGlob: "*.tmpl"
               includeContent: true
 
     rendered:
@@ -1310,27 +1378,29 @@ spec:
                 rslvr: vars
 
   workflow:
+    defaultOutputDir: ./output
     actions:
       write-output:
         provider: file
         inputs:
           operation: write-tree
-          basePath: ./output
+          basePath: .
           entries:
             rslvr: rendered
           outputPath: >-
             {{ if .__fileDir }}{{ .__fileDir }}/{{ end }}{{ .__fileStem }}
 ```
+<!-- /tutorial-file -->
 
 ### Step 3: Run It
 
 ```shell
-scafctl run solution -f solution.yaml
+scafctl run solution -f render-tree-demo.yaml
 ```
 
 Result:
-- `templates/k8s/deployment.yaml.tpl` → `output/k8s/deployment.yaml` (rendered, `.tpl` stripped)
-- `templates/README.md.tpl` → `output/README.md`
+- `render-tree/k8s/deployment.yaml.tmpl` -> `output/k8s/deployment.yaml` (rendered, `.tmpl` stripped)
+- `render-tree/README.md.tmpl` -> `output/README.md`
 
 ### What You Learned
 
@@ -1348,13 +1418,14 @@ For a complete walkthrough with advanced patterns, see the
 
 ## Putting It All Together: README Generator
 
-This final tutorial combines everything you've learned — conditionals, loops, maps, whitespace control, extra data, and file output — into a realistic README generator.
+This final tutorial combines everything you've learned -- conditionals, loops, maps, whitespace control, extra data, and file output -- into a realistic README generator.
 
 ### Step 1: Create the Solution File
 
 Create a file called `template-readme-generator.yaml`:
 
-```yaml
+<!-- tutorial-file: core/go-templates/template-readme-generator.yaml -->
+~~~yaml
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -1425,7 +1496,7 @@ spec:
                 | Feature | Status |
                 |---------|--------|
                 {{- range $item := .features }}
-                | {{ $item.title }} | {{ if $item.enabled }}✅ Enabled{{ else }}❌ Disabled{{ end }} |
+                | {{ $item.title }} | {{ if $item.enabled }}[x] Enabled{{ else }}[ ] Disabled{{ end }} |
                 {{- end }}
 
                 ## Contributors
@@ -1451,25 +1522,30 @@ spec:
                 generator_version: "1.0.0"
 
   workflow:
+    defaultOutputDir: ./output
     actions:
       write-readme:
-        description: Write generated README to disk
+        description: Write generated README to output directory
         provider: file
         inputs:
           operation: "write"
-          path: "/tmp/scafctl-demo/README.md"
+          path: "README.md"
+          onConflict: overwrite
           content:
             expr: "_.readme_content"
           createDirs: true
 
-      show-readme:
-        description: Display the generated README
-        provider: exec
+      summary:
+        description: Report where the generated README was written
+        provider: message
         dependsOn:
           - write-readme
         inputs:
-          command: "cat /tmp/scafctl-demo/README.md"
-```
+          type: success
+          message:
+            expr: '"Generated README.md in " + __outputDir'
+~~~
+<!-- /tutorial-file -->
 
 ### Step 2: Run It
 
@@ -1479,9 +1555,18 @@ scafctl run solution -f template-readme-generator.yaml
 
 ### Step 3: View the Result
 
-```shell
-cat /tmp/scafctl-demo/README.md
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+```bash
+cat ./output/README.md
 ```
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+```powershell
+Get-Content ./output/README.md
+```
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 Output:
 
@@ -1494,10 +1579,10 @@ A Go project.
 
 | Feature | Status |
 |---------|--------|
-| REST API | ✅ Enabled |
-| GraphQL | ❌ Disabled |
-| WebSocket | ✅ Enabled |
-| gRPC | ✅ Enabled |
+| REST API | [x] Enabled |
+| GraphQL | [ ] Disabled |
+| WebSocket | [x] Enabled |
+| gRPC | [x] Enabled |
 
 ## Contributors
 - Alice
@@ -1527,12 +1612,13 @@ go run .
 
 ## Using Sprig Functions
 
-scafctl includes [Sprig v3](https://masterminds.github.io/sprig/) — a library of 100+ utility functions for Go templates. These are available automatically in all `go-template` provider invocations.
+scafctl includes [Sprig v3](https://masterminds.github.io/sprig/) -- a library of 100+ utility functions for Go templates. These are available automatically in all `go-template` provider invocations.
 
 ### Step 1: Create the Solution File
 
 Create a file called `template-sprig.yaml`:
 
+<!-- tutorial-file: core/go-templates/template-sprig.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -1577,6 +1663,7 @@ spec:
               template: |
                 {{ "my-app-service" | camelcase }}
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: Run It
 
@@ -1612,10 +1699,10 @@ MyAppService
 
 ### What You Learned
 
-- **Sprig is built in** — All Sprig v3 functions work in `go-template` templates with no extra configuration.
-- **Piping** — Use `|` to chain functions: `{{ "text" | upper | trunc 5 }}`.
-- **`dict` and `merge`** — Create and merge maps for configuration defaults.
-- **String helpers** — `camelcase`, `snakecase`, `kebabcase`, `title`, `upper`, `lower`, `trim`, `replace`, and many more.
+- **Sprig is built in** -- All Sprig v3 functions work in `go-template` templates with no extra configuration.
+- **Piping** -- Use `|` to chain functions: `{{ "text" | upper | trunc 5 }}`.
+- **`dict` and `merge`** -- Create and merge maps for configuration defaults.
+- **String helpers** -- `camelcase`, `snakecase`, `kebabcase`, `title`, `upper`, `lower`, `trim`, `replace`, and many more.
 
 > [!NOTE]
 > **Tip:** See the [Sprig documentation](https://masterminds.github.io/sprig/) for the full list of available functions grouped by category: strings, math, dates, lists, dicts, crypto, encoding, and more.
@@ -1630,6 +1717,7 @@ scafctl provides a custom `toHcl` function that converts Go data structures into
 
 Create a file called `template-tohcl.yaml`:
 
+<!-- tutorial-file: core/go-templates/template-tohcl.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -1666,6 +1754,7 @@ spec:
                   {{ toHcl .config | indent 2 }}
                 }
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: Run It
 
@@ -1769,6 +1858,7 @@ scafctl provides custom `toYaml`, `fromYaml`, `mustToYaml`, and `mustFromYaml` f
 
 Create a file called `template-yaml.yaml`:
 
+<!-- tutorial-file: core/go-templates/template-yaml.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -1815,6 +1905,7 @@ spec:
                 {{- $parsed := fromYaml "name: myapp\nport: 8080" -}}
                 name={{ $parsed.name }}, port={{ $parsed.port }}
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: Run It
 
@@ -1843,10 +1934,10 @@ tags:
 
 ### What You Learned
 
-- **`toYaml`** — Encodes any Go value (maps, lists, structs, primitives) as YAML.
-- **`fromYaml`** — Parses a YAML string back into a map for field access.
-- **Round-trips** — Combine `toYaml` and `fromYaml` for data transformation pipelines.
-- **`must*` variants** — Exist for Helm naming convention compatibility; behavior is identical in Go templates.
+- **`toYaml`** -- Encodes any Go value (maps, lists, structs, primitives) as YAML.
+- **`fromYaml`** -- Parses a YAML string back into a map for field access.
+- **Round-trips** -- Combine `toYaml` and `fromYaml` for data transformation pipelines.
+- **`must*` variants** -- Exist for Helm naming convention compatibility; behavior is identical in Go templates.
 
 ---
 
@@ -1854,12 +1945,21 @@ tags:
 
 scafctl provides two functions for converting arbitrary strings into DNS-safe labels (RFC 1123):
 
-- **`slugify`** — Converts a string to lowercase, replaces non-alphanumeric characters with hyphens, collapses consecutive hyphens, and trims leading/trailing hyphens. Max 63 characters.
-- **`toDnsString`** — Alias for `slugify` with the same behavior. Use whichever name reads better in your template.
+- **`slugify`** -- Converts a string to lowercase, replaces non-alphanumeric characters with hyphens, collapses consecutive hyphens, and trims leading/trailing hyphens. Max 63 characters.
+- **`toDnsString`** -- Alias for `slugify` with the same behavior. Use whichever name reads better in your template.
 
 ### Example
 
+Create `slugify-demo.yaml`:
+
+<!-- tutorial-file: core/go-templates/slugify-demo.yaml -->
 ```yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: slugify-demo
+  version: 1.0.0
+
 spec:
   resolvers:
     projectName:
@@ -1880,6 +1980,7 @@ spec:
               template: '{{ slugify .projectName }}'
               name: slugify-demo
 ```
+<!-- /tutorial-file -->
 
 ```shell
 scafctl run resolver -f slugify-demo.yaml -e _.dnsLabel
@@ -1900,7 +2001,7 @@ scafctl run resolver -f slugify-demo.yaml -e _.dnsLabel
 
 Two collection functions let you filter and project lists of maps without CEL:
 
-- **`where key value list`** — Returns items where `item[key] == value`
+- **`where key value list`** -- Returns items where `item[key] == value`
 - **`selectField key list`** -- Returns a list of `item[key]` values (like SQL SELECT). Also accepts a single map, returning a one-element list (empty if the key is absent), and supports dotted key paths.
 
 ### Filtering with where
@@ -2051,7 +2152,7 @@ spec:
 
 - Use `cel` when you need list filtering, mapping, or aggregation that would be verbose in Go templates
 - Use pure Go template for text formatting, conditionals, and simple iteration
-- The `cel` function returns a string — use it for interpolation, not for complex data structures
+- The `cel` function returns a string -- use it for interpolation, not for complex data structures
 
 ---
 
@@ -2059,9 +2160,9 @@ spec:
 
 When a Go template fails at execution time, scafctl provides **diagnostic hints** to help you identify the root cause quickly. Instead of raw Go stack traces, you get:
 
-- **What went wrong** — a plain-language explanation of the error category
-- **Data context** — the Go type and available top-level keys of the template data
-- **Actionable fix** — what to check or change
+- **What went wrong** -- a plain-language explanation of the error category
+- **Data context** -- the Go type and available top-level keys of the template data
+- **Actionable fix** -- what to check or change
 
 ### Common Error Categories
 
@@ -2136,6 +2237,7 @@ Each function has:
   body cannot call author functions. Functions must be acyclic (enforced when
   the solution is loaded).
 
+<!-- tutorial-file: core/go-templates/author-functions-demo.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -2171,11 +2273,11 @@ spec:
               name: greeting
               template: '{{ shout "world" }}'
 ```
+<!-- /tutorial-file -->
 
 Running this resolves `greeting` to `HELLO WORLD! (WORLD)`.
 
-Run `scafctl explain function` for the full field reference. A complete,
-runnable example lives in `examples/resolvers/author-functions.yaml`.
+Run `scafctl explain function` for the full field reference. Fetch a broader runnable showcase anytime with `scafctl get examples resolvers/author-functions.yaml`.
 
 ---
 
@@ -2218,7 +2320,7 @@ spec:
 
 ## Discovering Available Functions
 
-scafctl provides tools to explore all available Go template functions — both Sprig and custom.
+scafctl provides tools to explore all available Go template functions -- both Sprig and custom.
 
 ### Using the CLI
 
@@ -2324,7 +2426,7 @@ transform:
             end: "/*scafctl:ignore:end*/"
 ```
 
-The markers themselves are preserved in the output. The content between them — including Go template-like syntax, interpolations, and special characters — passes through unchanged.
+The markers themselves are preserved in the output. The content between them -- including Go template-like syntax, interpolations, and special characters -- passes through unchanged.
 
 > [!NOTE]
 > **Custom start/end markers are preserved** in the output (unlike the built-in fence, which strips its markers). Choose markers that are valid comments in the target file format.
@@ -2371,7 +2473,7 @@ transform:
           - line: "# scafctl:ignore"
 ```
 
-Append the marker as an inline comment on any line that should be ignored. Only those lines are protected — the rest of the template renders normally.
+Append the marker as an inline comment on any line that should be ignored. Only those lines are protected -- the rest of the template renders normally.
 
 > [!NOTE]
 > **Note:** `line`, `start`/`end`, and `token` are mutually exclusive within a single entry. Different entries can use different modes.
@@ -2390,10 +2492,10 @@ ignoredBlocks:
 
 ### Use Cases
 
-- **Terraform/OpenTofu** — Preserve `${var.name}` interpolations
-- **Helm** — Preserve Helm `{{ .Values.x }}` while processing outer scafctl templates
-- **PromQL** — Preserve `rate(metric{label="x"}[5m])` in monitoring configs
-- **Pre-existing templates** — Mix scafctl template logic with other template engines in the same file
+- **Terraform/OpenTofu** -- Preserve `${var.name}` interpolations
+- **Helm** -- Preserve Helm `{{ .Values.x }}` while processing outer scafctl templates
+- **PromQL** -- Preserve `rate(metric{label="x"}[5m])` in monitoring configs
+- **Pre-existing templates** -- Mix scafctl template logic with other template engines in the same file
 
 ---
 
@@ -2405,7 +2507,7 @@ scafctl includes a built-in **LRU cache for compiled Go templates** that avoids 
 
 - Each template's content + configuration (delimiters, missingKey, functions) is hashed with SHA-256
 - Compiled templates are stored in a bounded LRU cache
-- Identical templates share cache entries — even across different resolvers
+- Identical templates share cache entries -- even across different resolvers
 - The cache is thread-safe and returns clones so concurrent evaluations are safe
 
 ### Configuration
@@ -2442,7 +2544,7 @@ fmt.Printf("Cache: %d/%d entries, %.1f%% hit rate\n",
 - Repeated `run resolver` invocations during development
 - Actions that render multiple files from templates in a loop
 
-The cache is transparent — no solution YAML changes are required. It's enabled by default.
+The cache is transparent -- no solution YAML changes are required. It's enabled by default.
 
 ---
 
@@ -2452,28 +2554,31 @@ For a quick reference of all `go-template` provider inputs:
 
 | Field | Type | Required | Description |
 |-------|------|:--------:|-------------|
-| `template` | string | ✅ | The Go template string (max 65536 chars) |
-| `name` | string | ✅ | Template name (max 255 chars) |
-| `missingKey` | string | ❌ | How to handle missing keys: `default`, `zero`, `error` |
-| `leftDelim` | string | ❌ | Custom left delimiter (default: `{{`) |
-| `rightDelim` | string | ❌ | Custom right delimiter (default: `}}`) |
-| `data` | any | ❌ | Additional data merged into template context |
-| `ignoredBlocks` | array | ❌ | Blocks to pass through literally. Each entry: `{ start, end }` markers OR `{ line }` marker |
+| `template` | string | Yes | The Go template string (max 65536 chars) |
+| `name` | string | Yes | Template name (max 255 chars) |
+| `missingKey` | string | No | How to handle missing keys: `default`, `zero`, `error` |
+| `leftDelim` | string | No | Custom left delimiter (default: `{{`) |
+| `rightDelim` | string | No | Custom right delimiter (default: `}}`) |
+| `data` | any | No | Additional data merged into template context |
+| `ignoredBlocks` | array | No | Blocks to pass through literally. Each entry: `{ start, end }` markers OR `{ line }` marker |
 
 ---
 
 ## Examples
 
+Run the lab files in `scafctl-tutorials/core/go-templates/`, or fetch additional embedded examples via `scafctl get examples`:
+
 | Example | Description | Run |
 |---------|-------------|-----|
-| [template-render.yaml](../../examples/actions/template-render.yaml) | File-based template rendering | `scafctl run solution -f examples/actions/template-render.yaml` |
-| [go-template-inline.yaml](../../examples/actions/go-template-inline.yaml) | Inline template with loops and conditionals | `scafctl run solution -f examples/actions/go-template-inline.yaml` |
+| `template-from-file.yaml` | File-based template rendering | `scafctl run solution -f template-from-file.yaml` |
+| `template-readme-generator.yaml` | Inline template with loops and conditionals | `scafctl run solution -f template-readme-generator.yaml` |
+| `render-tree-demo.yaml` | Batch directory rendering with `render-tree` | `scafctl run solution -f render-tree-demo.yaml` |
 
 ## Next Steps
 
-- [Catalog Tutorial](catalog-tutorial.md) — Store and manage solutions in your local catalog
-- [Snapshots Tutorial](snapshots-tutorial.md) — Capture and compare execution snapshots
-- [Actions Tutorial](actions-tutorial.md) — Use templates in action workflows
-- [Provider Reference](provider-reference.md) — Full `go-template` provider documentation
-- [Sprig Functions Reference](https://masterminds.github.io/sprig/) — Complete Sprig v3 function documentation
-- [MCP Server Tutorial](mcp-server-tutorial.md) — Use `list_go_template_functions` via AI agents
+- [Catalog Tutorial](catalog-tutorial.md) -- Store and manage solutions in your local catalog
+- [Snapshots Tutorial](snapshots-tutorial.md) -- Capture and compare execution snapshots
+- [Actions Tutorial](actions-tutorial.md) -- Use templates in action workflows
+- [Provider Reference](provider-reference.md) -- Full `go-template` provider documentation
+- [Sprig Functions Reference](https://masterminds.github.io/sprig/) -- Complete Sprig v3 function documentation
+- [MCP Server Tutorial](mcp-server-tutorial.md) -- Use `list_go_template_functions` via AI agents

@@ -1,0 +1,31 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: calls-actions
+  version: 1.0.0
+
+spec:
+  calls:
+    announce:
+      provider: static
+      args:
+        stage:
+          type: string
+          required: true
+      inputs:
+        value:
+          tmpl: 'reached stage: {{ .args.stage }}'
+
+  workflow:
+    actions:
+      build:
+        call: announce
+        args:
+          stage: build
+
+      deploy:
+        dependsOn:
+          - build
+        call: announce
+        args:
+          stage: deploy

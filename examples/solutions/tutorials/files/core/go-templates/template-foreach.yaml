@@ -1,0 +1,65 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: template-foreach
+  version: 1.0.0
+
+spec:
+  resolvers:
+    team:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "platform"
+
+    services:
+      type: array
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                - name: api
+                  port: 8080
+                  replicas: 3
+                - name: worker
+                  port: 9090
+                  replicas: 2
+                - name: gateway
+                  port: 443
+                  replicas: 4
+
+  workflow:
+    defaultOutputDir: ./output
+    actions:
+      generate-configs:
+        description: Generate a config file per service
+        provider: file
+        forEach:
+          in:
+            expr: "_.services"
+          item: svc
+        inputs:
+          operation: "write"
+          path:
+            tmpl: "services/{{ .svc.name }}.yaml"
+          content:
+            tmpl: |
+              # Auto-generated service config
+              # Team: {{ .team }}
+              name: {{ .svc.name }}
+              port: {{ .svc.port }}
+              replicas: {{ .svc.replicas }}
+          createDirs: true
+
+      summary:
+        description: Report where service configs were generated
+        provider: message
+        dependsOn:
+          - generate-configs
+        inputs:
+          type: success
+          message:
+            expr: '"Generated service configs in " + __outputDir + "/services"'

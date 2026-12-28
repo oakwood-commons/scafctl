@@ -11,10 +11,10 @@ This tutorial covers using CEL (Common Expression Language) expressions in scafc
 
 CEL is used throughout scafctl for dynamic evaluation:
 
-- **Resolver transforms** — Compute derived values from other resolvers
-- **Action inputs** — Build dynamic commands and configurations
-- **Conditions** — Conditionally skip actions with `when`
-- **forEach** — Generate iteration lists dynamically
+- **Resolver transforms** -- Compute derived values from other resolvers
+- **Action inputs** -- Build dynamic commands and configurations
+- **Conditions** -- Conditionally skip actions with `when`
+- **forEach** -- Generate iteration lists dynamically
 
 ```mermaid
 flowchart LR
@@ -23,15 +23,21 @@ flowchart LR
 
 **Key principle:** In CEL expressions, all resolved values are available under the `_` namespace (e.g., `_.appName`, `_.config.port`).
 
-> [!NOTE]
-> **Hands-on:** Every section in this tutorial links to a runnable example file. Look for the **▶ Try it** callouts to run the examples yourself.
+> [!TIP]
+> **Skip manual copy-pasting:** Materialize all runnable CEL lab files (`cel-hello.yaml`, `cel-refs.yaml`, `cel-hyphenated.yaml`, `cel-basics.yaml`, `cel-builtins.yaml`, `cel-common-patterns.yaml`, `cel-extensions.yaml`, and `cel-transforms.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/cel
+> cd scafctl-tutorials/core/cel
+> ~~~
 
 ## Quick Start
 
 ### 1. Basic Expressions
 
-Create a file called `cel-basics.yaml`:
+Create a file called `cel-hello.yaml` (or use the one materialized above):
 
+<!-- tutorial-file: core/cel/cel-hello.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -49,11 +55,12 @@ spec:
             inputs:
               expression: "'Hello, World!'"
 ```
+<!-- /tutorial-file -->
 
 Run it:
 
 ```shell
-scafctl run resolver -f cel-basics.yaml -o json
+scafctl run resolver -f cel-hello.yaml -o json
 ```
 
 Output:
@@ -67,11 +74,11 @@ Output:
 > [!NOTE]
 > **Tip**: `run resolver -o json` outputs only resolver values by default. Pass `--show-execution` to include `__execution` metadata (phases, timing, provider info). See the [Run Resolver Tutorial](run-resolver-tutorial.md) for details.
 
-{{% details "▶ Try it" %}}
-The complete example with more expressions is at [cel-basics.yaml](../../examples/resolvers/cel-basics.yaml)
+{{% details "Try it" %}}
+The complete showcase with more expressions is in `cel-basics.yaml` in the `core/cel` lab folder:
 
 ```shell
-scafctl run resolver -f examples/resolvers/cel-basics.yaml -o json
+scafctl run resolver -f cel-basics.yaml -o json
 ```
 {{% /details %}}
 
@@ -88,6 +95,7 @@ expression: '{"key": "value"}'
 
 Use `_` to access other resolver values. Create a file called `cel-refs.yaml`:
 
+<!-- tutorial-file: core/cel/cel-refs.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -122,6 +130,7 @@ spec:
             inputs:
               expression: "_.firstName + ' ' + _.lastName"
 ```
+<!-- /tutorial-file -->
 
 Run it:
 
@@ -139,9 +148,12 @@ Output:
 }
 ```
 
-{{% details "▶ Try it" %}}
-This example is also in [cel-basics.yaml](../../examples/resolvers/cel-basics.yaml) — it includes operators, string operations, list comprehensions, and more.
+{{% details "Try it" %}}
+`cel-basics.yaml` in the `core/cel` lab folder expands on this with operators, string operations, list comprehensions, and more:
 
+```shell
+scafctl run resolver -f cel-basics.yaml -o json
+```
 {{% /details %}}
 
 #### Bracket Notation for Hyphenated Names
@@ -152,9 +164,16 @@ CEL supports two syntaxes for accessing resolver values:
 - **Bracket notation:** `_["resolver-name"]` -- works for all names, required for hyphens
 
 Hyphens in resolver names conflict with the CEL minus operator, so dot notation
-(`_.api-endpoint`) will not work. Use bracket notation instead:
+(`_.api-endpoint`) will not work. Use bracket notation instead (`cel-hyphenated.yaml`):
 
+<!-- tutorial-file: core/cel/cel-hyphenated.yaml -->
 ~~~yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: cel-hyphenated
+  version: 1.0.0
+
 spec:
   resolvers:
     api-endpoint:
@@ -175,6 +194,7 @@ spec:
               # Bracket notation required for hyphenated names
               expression: '_["api-endpoint"] + "/v1/users"'
 ~~~
+<!-- /tutorial-file -->
 
 Both notations can be mixed in a single expression:
 
@@ -202,7 +222,7 @@ workflow:
 
 | Variable | Available In | Description |
 |----------|-------------|-------------|
-| `_` | Everywhere | Root data — all resolved values |
+| `_` | Everywhere | Root data -- all resolved values |
 | `__self` | Transform/validate phases | Current value being processed |
 | `__item` | forEach loops | Current iteration item |
 | `__index` | forEach loops | Current iteration index (0-based) |
@@ -313,11 +333,11 @@ size("hello")                         // 5
 "Hello %s, you are %d".format(["Alice", 30])  // "Hello Alice, you are 30"
 ```
 
-{{% details "▶ Try it" %}}
-All the operators, string, list, and map operations above are runnable in [cel-builtins.yaml](../../examples/resolvers/cel-builtins.yaml)
+{{% details "Try it" %}}
+All the operators, string, list, and map operations above are runnable in `cel-builtins.yaml` (in the `core/cel` lab folder):
 
 ```shell
-scafctl run resolver -f examples/resolvers/cel-builtins.yaml -o json
+scafctl run resolver -f cel-builtins.yaml -o json
 ```
 {{% /details %}}
 
@@ -327,11 +347,11 @@ scafctl run resolver -f examples/resolvers/cel-builtins.yaml -o json
 
 scafctl extends CEL with project-specific functions for arrays, maps, strings, regex, filepath, GUID, sorting, time, marshalling, and debugging.
 
-{{% details "▶ Try it" %}}
-All custom extension functions are demonstrated in a single runnable file — [cel-extensions.yaml](../../examples/resolvers/cel-extensions.yaml)
+{{% details "Try it" %}}
+All custom extension functions are demonstrated in `cel-extensions.yaml` (in the `core/cel` lab folder):
 
 ```shell
-scafctl run resolver -f examples/resolvers/cel-extensions.yaml -o json
+scafctl run resolver -f cel-extensions.yaml -o json
 ```
 {{% /details %}}
 
@@ -342,15 +362,15 @@ Functions for manipulating string arrays.
 ```cel
 // Append a string to a list
 arrays.strings.add(["apple", "banana"], "cherry")
-// → ["apple", "banana", "cherry"]
+// -> ["apple", "banana", "cherry"]
 
 // Chain additions
 arrays.strings.add(arrays.strings.add(["a"], "b"), "c")
-// → ["a", "b", "c"]
+// -> ["a", "b", "c"]
 
 // Deduplicate a list (preserves first occurrence order)
 arrays.strings.unique(["apple", "banana", "apple", "cherry", "banana"])
-// → ["apple", "banana", "cherry"]
+// -> ["apple", "banana", "cherry"]
 ```
 
 **Use in a resolver:**
@@ -376,27 +396,27 @@ Functions for creating and transforming maps.
 ```cel
 // Add or overwrite a key
 map.add({"name": "John"}, "age", 30)
-// → {"name": "John", "age": 30}
+// -> {"name": "John", "age": 30}
 
 // Add only if key doesn't exist (safe default)
 map.addIfMissing({"name": "John"}, "name", "Jane")
-// → {"name": "John"}  — original value preserved
+// -> {"name": "John"}  -- original value preserved
 
 // Add and error if key already exists (strict mode)
 map.addFailIfExists({"name": "John"}, "name", "Jane")
-// → ERROR: key 'name' already exists
+// -> ERROR: key 'name' already exists
 
 // Select specific keys
 map.select({"name": "John", "age": 30, "city": "NYC"}, ["name", "city"])
-// → {"name": "John", "city": "NYC"}
+// -> {"name": "John", "city": "NYC"}
 
 // Remove specific keys
 map.omit({"name": "John", "age": 30, "password": "secret"}, ["password"])
-// → {"name": "John", "age": 30}
+// -> {"name": "John", "age": 30}
 
 // Merge two maps (second map wins on conflicts)
 map.merge({"name": "John", "age": 30}, {"age": 31, "city": "NYC"})
-// → {"name": "John", "age": 31, "city": "NYC"}
+// -> {"name": "John", "age": 31, "city": "NYC"}
 
 // Chain operations
 map.omit(
@@ -405,7 +425,7 @@ map.omit(
 )
 ```
 
-**`map.merge` in a resolver — overlay environment-specific config:**
+**`map.merge` in a resolver -- overlay environment-specific config:**
 
 ```yaml
 config:
@@ -418,7 +438,7 @@ config:
           expression: "map.merge(_.defaults, _.envOverrides)"
 ```
 
-**`map.select` — extract only the fields you need:**
+**`map.select` -- extract only the fields you need:**
 
 ```yaml
 publicConfig:
@@ -437,30 +457,30 @@ publicConfig:
 Custom string manipulation functions.
 
 ```cel
-// Clean — lowercase and remove hyphens, underscores, spaces
+// Clean -- lowercase and remove hyphens, underscores, spaces
 strings.clean("My-String_Name Test")
-// → "mystringnametest"
+// -> "mystringnametest"
 
 strings.clean("HELLO-WORLD")
-// → "helloworld"
+// -> "helloworld"
 
-// Title — convert to title case
+// Title -- convert to title case
 strings.title("hello world")
-// → "Hello World"
+// -> "Hello World"
 
 strings.title("the quick brown fox")
-// → "The Quick Brown Fox"
+// -> "The Quick Brown Fox"
 
-// Slugify — DNS-safe label (RFC 1123): lowercase, [a-z0-9-] only,
+// Slugify -- DNS-safe label (RFC 1123): lowercase, [a-z0-9-] only,
 // collapsed hyphens, trimmed, truncated to 63 chars
 strings.slugify("My Org! (test)")
-// → "my-org-test"
+// -> "my-org-test"
 
 strings.slugify("My-GitHub_Org.Name")
-// → "my-github-org-name"
+// -> "my-github-org-name"
 ```
 
-**Use case — normalize identifiers:**
+**Use case -- normalize identifiers:**
 
 ```yaml
 normalizedName:
@@ -480,34 +500,34 @@ Regular expression functions using RE2 syntax.
 ```cel
 // Test if a string matches a pattern
 regex.match("^Hello", "Hello World")
-// → true
+// -> true
 
 regex.match("[0-9]+", "no digits")
-// → false
+// -> false
 
 // Replace all occurrences of a pattern
 regex.replace("abc123def456", "[0-9]+", "#")
-// → "abc#def#"
+// -> "abc#def#"
 
 regex.replace("hello world foo", "\\s+", "-")
-// → "hello-world-foo"
+// -> "hello-world-foo"
 
 // Find all matches
 regex.findAll("[0-9]+", "abc123def456")
-// → ["123", "456"]
+// -> ["123", "456"]
 
 regex.findAll("[a-zA-Z]+", "hello 123 world")
-// → ["hello", "world"]
+// -> ["hello", "world"]
 
 // Split a string by a pattern
 regex.split("\\s+", "hello   world   foo")
-// → ["hello", "world", "foo"]
+// -> ["hello", "world", "foo"]
 
 regex.split("[,;]+", "a,b;c,,d")
-// → ["a", "b", "c", "d"]
+// -> ["a", "b", "c", "d"]
 ```
 
-**Use case — validate and sanitize input:**
+**Use case -- validate and sanitize input:**
 
 ```yaml
 sanitizedName:
@@ -536,19 +556,19 @@ Functions for path manipulation and filesystem checks.
 ```cel
 // Get parent directory
 filepath.dir("/home/user/documents/file.txt")
-// → "/home/user/documents"
+// -> "/home/user/documents"
 
 // Normalize a path (resolve . and .., clean separators)
 filepath.normalize("/home//user/../user/./documents")
-// → "/home/user/documents"
+// -> "/home/user/documents"
 
 // Check if a path exists on disk
 filepath.exists("/etc/hosts")
-// → true
+// -> true
 
 // Join path segments
 filepath.join("/var", "log", "app", "errors.log")
-// → "/var/log/app/errors.log"
+// -> "/var/log/app/errors.log"
 
 // Combine in expressions
 filepath.exists(filepath.join(_.outputDir, "config.yaml"))
@@ -556,7 +576,7 @@ filepath.exists(filepath.join(_.outputDir, "config.yaml"))
   : "Config missing"
 ```
 
-**Use case — build output paths:**
+**Use case -- build output paths:**
 
 ```yaml
 outputPath:
@@ -576,18 +596,18 @@ Generate unique identifiers.
 ```cel
 // Generate a random UUID v4
 guid.new()
-// → "550e8400-e29b-41d4-a716-446655440000"
+// -> "550e8400-e29b-41d4-a716-446655440000"
 
 // With prefix
 "resource-" + guid.new()
-// → "resource-550e8400-e29b-41d4-a716-446655440000"
+// -> "resource-550e8400-e29b-41d4-a716-446655440000"
 
 // Generate multiple
 [guid.new(), guid.new(), guid.new()]
-// → three unique UUIDs
+// -> three unique UUIDs
 ```
 
-**Use case — unique deployment ID:**
+**Use case -- unique deployment ID:**
 
 ```yaml
 deploymentId:
@@ -609,19 +629,19 @@ sort.objects(
   [{"name": "Charlie", "age": 30}, {"name": "Alice", "age": 25}],
   "name"
 )
-// → [{"name": "Alice", ...}, {"name": "Charlie", ...}]
+// -> [{"name": "Alice", ...}, {"name": "Charlie", ...}]
 
 // Sort descending
 sort.objectsDescending(
   [{"id": 1}, {"id": 3}, {"id": 2}],
   "id"
 )
-// → [{"id": 3}, {"id": 2}, {"id": 1}]
+// -> [{"id": 3}, {"id": 2}, {"id": 1}]
 ```
 
 Items missing the sort property are placed at the end.
 
-**Use case — sort services by priority:**
+**Use case -- sort services by priority:**
 
 ```yaml
 orderedServices:
@@ -647,18 +667,18 @@ time.now() > timestamp("2026-01-01T00:00:00Z")
 
 // Format current time with Go layout
 time.nowFmt("2006-01-02")
-// → "2026-02-09"
+// -> "2026-02-09"
 
 time.nowFmt("2006-01-02T15:04:05Z")
-// → "2026-02-09T14:30:00Z"
+// -> "2026-02-09T14:30:00Z"
 
 time.nowFmt("January 2, 2006 at 3:04 PM")
-// → "February 9, 2026 at 2:30 PM"
+// -> "February 9, 2026 at 2:30 PM"
 ```
 
-**Go time format reference:** Go uses a reference time of `Mon Jan 2 15:04:05 MST 2006` — use these exact numbers as placeholders.
+**Go time format reference:** Go uses a reference time of `Mon Jan 2 15:04:05 MST 2006` -- use these exact numbers as placeholders.
 
-**Use case — add a generation timestamp:**
+**Use case -- add a generation timestamp:**
 
 ```yaml
 generatedAt:
@@ -677,11 +697,11 @@ Convert between data structures and serialized strings.
 ```cel
 // Serialize to compact JSON
 json.marshal({"name": "John", "age": 30})
-// → '{"age":30,"name":"John"}'
+// -> '{"age":30,"name":"John"}'
 
 // Serialize to pretty-printed JSON
 json.marshalPretty({"users": [{"name": "Alice"}, {"name": "Bob"}]})
-// → formatted JSON with 2-space indentation
+// -> formatted JSON with 2-space indentation
 
 // Parse JSON string into data
 json.unmarshal('{"user": {"name": "John"}}').user.name
@@ -705,14 +725,14 @@ frontmatter.format({"title": "Guide"}, "# Welcome\n")
 
 // Serialize to YAML
 yaml.marshal({"name": "John", "items": ["a", "b"]})
-// → "items:\n- a\n- b\nname: John\n"
+// -> "items:\n- a\n- b\nname: John\n"
 
 // Parse YAML string into data
 yaml.unmarshal("name: John\nage: 30")
-// → {"name": "John", "age": 30}
+// -> {"name": "John", "age": 30}
 ```
 
-**Use case — embed JSON in a config file:**
+**Use case -- embed JSON in a config file:**
 
 ```yaml
 configJson:
@@ -725,7 +745,7 @@ configJson:
           expression: "json.marshalPretty(_.config)"
 ```
 
-**Use case — parse an HTTP response:**
+**Use case -- parse an HTTP response:**
 
 ```yaml
 apiData:
@@ -767,7 +787,7 @@ debug.sleep(1000)        // sleep 1s, returns 1000
 debug.sleep(500, "Ready")  // sleep 500ms, returns "Ready"
 ```
 
-**Use case — inspect intermediate values:**
+**Use case -- inspect intermediate values:**
 
 ```yaml
 result:
@@ -882,11 +902,11 @@ cel.bind(base, _.host + ":" + string(_.port),
 )
 ```
 
-{{% details "▶ Try it" %}}
-Encoders, math, optionals, sets, and bindings are all runnable in [cel-builtins.yaml](../../examples/resolvers/cel-builtins.yaml)
+{{% details "Try it" %}}
+Encoders, math, optionals, sets, and bindings are all runnable in `cel-builtins.yaml` (in the `core/cel` lab folder):
 
 ```shell
-scafctl run resolver -f examples/resolvers/cel-builtins.yaml -o json
+scafctl run resolver -f cel-builtins.yaml -o json
 ```
 {{% /details %}}
 
@@ -894,11 +914,11 @@ scafctl run resolver -f examples/resolvers/cel-builtins.yaml -o json
 
 ## Common Patterns
 
-{{% details "▶ Try it" %}}
-All the patterns below are combined into one runnable file — [cel-common-patterns.yaml](../../examples/resolvers/cel-common-patterns.yaml)
+{{% details "Try it" %}}
+All the patterns below are combined into `cel-common-patterns.yaml` (in the `core/cel` lab folder):
 
 ```shell
-scafctl run resolver -f examples/resolvers/cel-common-patterns.yaml -o json
+scafctl run resolver -f cel-common-patterns.yaml -o json
 ```
 {{% /details %}}
 
@@ -1003,11 +1023,11 @@ deployments:
             })
 ```
 
-{{% details "▶ Try it" %}}
-For more data transformation patterns (filtering, aggregation, enrichment, serialization), see [cel-transforms.yaml](../../examples/resolvers/cel-transforms.yaml)
+{{% details "Try it" %}}
+For more data transformation patterns (filtering, aggregation, enrichment, serialization), run `cel-transforms.yaml` (in the `core/cel` lab folder):
 
 ```shell
-scafctl run resolver -f examples/resolvers/cel-transforms.yaml -o json
+scafctl run resolver -f cel-transforms.yaml -o json
 ```
 {{% /details %}}
 
@@ -1074,19 +1094,21 @@ scafctl run resolver -f examples/resolvers/cel-transforms.yaml -o json
 
 ## Examples
 
+Run any of these files directly inside `scafctl-tutorials/core/cel/` (or fetch them via `scafctl get examples`):
+
 | Example | Description | Run |
 |---------|-------------|-----|
-| [cel-basics.yaml](../../examples/resolvers/cel-basics.yaml) | Literals, resolver refs, operators, strings, lists | `scafctl run resolver -f examples/resolvers/cel-basics.yaml -o json` |
-| [cel-builtins.yaml](../../examples/resolvers/cel-builtins.yaml) | Math, encoders, sets, optionals, bindings, string/list ops | `scafctl run resolver -f examples/resolvers/cel-builtins.yaml -o json` |
-| [cel-common-patterns.yaml](../../examples/resolvers/cel-common-patterns.yaml) | Conditionals, map building, filtering, merging, resource generation | `scafctl run resolver -f examples/resolvers/cel-common-patterns.yaml -o json` |
-| [cel-extensions.yaml](../../examples/resolvers/cel-extensions.yaml) | All custom CEL extension functions (arrays, map, strings, etc.) | `scafctl run resolver -f examples/resolvers/cel-extensions.yaml -o json` |
-| [cel-transforms.yaml](../../examples/resolvers/cel-transforms.yaml) | Data transformation patterns (filter, aggregate, enrich) | `scafctl run resolver -f examples/resolvers/cel-transforms.yaml -o json` |
+| `cel-basics.yaml` | Literals, resolver refs, operators, strings, lists | `scafctl run resolver -f cel-basics.yaml -o json` |
+| `cel-builtins.yaml` | Math, encoders, sets, optionals, bindings, string/list ops | `scafctl run resolver -f cel-builtins.yaml -o json` |
+| `cel-common-patterns.yaml` | Conditionals, map building, filtering, merging, resource generation | `scafctl run resolver -f cel-common-patterns.yaml -o json` |
+| `cel-extensions.yaml` | All custom CEL extension functions (arrays, map, strings, etc.) | `scafctl run resolver -f cel-extensions.yaml -o json` |
+| `cel-transforms.yaml` | Data transformation patterns (filter, aggregate, enrich) | `scafctl run resolver -f cel-transforms.yaml -o json` |
 
 ## Next Steps
 
-- [Go Templates Tutorial](go-templates-tutorial.md) — When to use `tmpl` vs `expr`
+- [Go Templates Tutorial](go-templates-tutorial.md) -- When to use `tmpl` vs `expr`
 - [Reference-Data Lookups](reference-data-lookups.md) -- Query taxonomy datasets with `json.unmarshal` and `cel.bind`
-- [Catalog Tutorial](catalog-tutorial.md) — Store and manage solutions in your local catalog
-- [Resolver Tutorial](resolver-tutorial.md) — Use CEL in resolver pipelines
-- [Actions Tutorial](actions-tutorial.md) — Dynamic inputs with `expr`
-- [Provider Reference](provider-reference.md) — The `cel` provider
+- [Catalog Tutorial](catalog-tutorial.md) -- Store and manage solutions in your local catalog
+- [Resolver Tutorial](resolver-tutorial.md) -- Use CEL in resolver pipelines
+- [Actions Tutorial](actions-tutorial.md) -- Dynamic inputs with `expr`
+- [Provider Reference](provider-reference.md) -- The `cel` provider

@@ -1,0 +1,28 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: resolver-demo
+  version: 1.0.0
+spec:
+  resolvers:
+    environment:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: production
+    region:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: us-west-2
+    app_name:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: my-app

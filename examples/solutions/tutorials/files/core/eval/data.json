@@ -1,0 +1,7 @@
+{
+  "items": [
+    {"name": "item-a", "active": true},
+    {"name": "item-b", "active": false},
+    {"name": "item-c", "active": true}
+  ]
+}

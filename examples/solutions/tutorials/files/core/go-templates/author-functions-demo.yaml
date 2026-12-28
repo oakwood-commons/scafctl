@@ -1,0 +1,33 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: author-functions-demo
+spec:
+  functions:
+    # CEL-bodied helper: params exposed as _.args.<name>
+    greet:
+      description: "Uppercase a name and add a friendly prefix"
+      params:
+        - name: name
+          type: string
+          required: true
+      cel: '"HELLO " + _.args.name.upperAscii() + "!"'
+
+    # Template-bodied helper: calls the sibling greet function
+    shout:
+      description: "Compose greet with an exclamation"
+      params:
+        - name: who
+          type: string
+          required: true
+      template: '{{ greet .args.who }} ({{ .args.who | upper }})'
+
+  resolvers:
+    greeting:
+      type: string
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: greeting
+              template: '{{ shout "world" }}'

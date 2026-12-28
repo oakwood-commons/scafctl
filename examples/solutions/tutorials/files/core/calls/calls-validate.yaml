@@ -1,0 +1,34 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: calls-validate
+  version: 1.0.0
+
+spec:
+  calls:
+    nonEmpty:
+      provider: validation
+      args:
+        value:
+          type: string
+          required: true
+      inputs:
+        value:
+          expr: _.args.value
+        match: '^[a-z][a-z0-9-]*$'
+        message: 'value must be a non-empty lowercase token'
+
+  resolvers:
+    environment:
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "'production'"
+      validate:
+        with:
+          - call: nonEmpty
+            args:
+              value:
+                expr: __self          # the value under validation

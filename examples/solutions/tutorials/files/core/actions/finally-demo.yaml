@@ -1,0 +1,48 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: finally-demo
+  version: 1.0.0
+
+spec:
+  resolvers:
+    test_db:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: test_db_12345
+
+  workflow:
+    actions:
+      create-test-db:
+        provider: exec
+        inputs:
+          command:
+            expr: "'echo Creating test database: ' + _.test_db"
+
+      run-tests:
+        provider: exec
+        dependsOn: [create-test-db]
+        inputs:
+          command: "echo Running tests against test database..."
+
+      generate-reports:
+        provider: exec
+        dependsOn: [run-tests]
+        inputs:
+          command: "echo Generating test reports..."
+
+    finally:
+      cleanup-db:
+        provider: exec
+        inputs:
+          command:
+            expr: "'echo Dropping test database: ' + _.test_db"
+
+      notify:
+        provider: exec
+        dependsOn: [cleanup-db]
+        inputs:
+          command: "echo Workflow complete, cleanup finished"

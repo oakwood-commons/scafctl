@@ -1,0 +1,85 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: reference-data-lookup
+  displayName: Reference-Data Lookups
+  version: 1.0.0
+  description: >
+    Resolve values from curated reference data (a region/quota taxonomy) by
+    composing static, file, and cel providers.
+
+spec:
+  resolvers:
+    # The lookup key. Override with `-r region=<name>`.
+    region:
+      description: Region key to look up in the reference data
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: region
+              default: us-east
+
+    # ---------------------------------------------
+    # Pattern 1: Inline table (static) + keyed lookup
+    # ---------------------------------------------
+    regionTable:
+      description: Inline region taxonomy (name -> attributes)
+      type: any
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                us-east: { code: use1, quota: 40, tier: primary }
+                us-west: { code: usw2, quota: 30, tier: primary }
+                eu-west: { code: euw1, quota: 25, tier: secondary }
+                ap-south: { code: aps1, quota: 15, tier: secondary }
+
+    regionRecord:
+      description: The record for `region`, or a fallback if the key is absent
+      type: any
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >
+                _.region in _.regionTable
+                  ? _.regionTable[_.region]
+                  : {"code": "unknown", "quota": 0, "tier": "unknown"}
+
+    regionCode:
+      description: Short region code resolved from the inline table
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: _.regionRecord.code
+
+    # ---------------------------------------------
+    # Pattern 2: Local dataset file (file read with parse)
+    # ---------------------------------------------
+    regionsFile:
+      description: Parsed contents of the curated regions.json dataset
+      type: any
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: regions.json
+              parse: json
+
+    quota:
+      description: Quota for `region`, read from the on-disk dataset
+      type: number
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >
+                cel.bind(t, _.regionsFile.object,
+                  _.region in t ? t[_.region].quota : 0
+                )

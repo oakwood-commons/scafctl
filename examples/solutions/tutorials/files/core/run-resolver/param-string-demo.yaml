@@ -1,0 +1,31 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: param-string-demo
+  version: 1.0.0
+spec:
+  resolvers:
+    # Inferred: "00042" would become the number 42
+    billingId:
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: billingId
+    # Verbatim: stays the string "00042"
+    billingIdString:
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: billingId
+              type: string
+    # Opt-in list: "a,b,c" becomes ["a", "b", "c"]
+    regions:
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: regions
+              type: csv
+              default: us-east-1

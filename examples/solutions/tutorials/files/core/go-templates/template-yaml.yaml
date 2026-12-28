@@ -1,0 +1,44 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: template-yaml
+  version: 1.0.0
+
+spec:
+  resolvers:
+    config:
+      type: any
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                name: my-service
+                port: 8080
+                tags:
+                  env: production
+                  team: platform
+
+    yamlOutput:
+      description: Encode data as YAML
+      type: string
+      dependsOn: [config]
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: yaml-gen
+              template: |
+                {{ toYaml .config }}
+
+    roundTrip:
+      description: Parse YAML and access fields
+      type: string
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: yaml-roundtrip
+              template: |
+                {{- $parsed := fromYaml "name: myapp\nport: 8080" -}}
+                name={{ $parsed.name }}, port={{ $parsed.port }}

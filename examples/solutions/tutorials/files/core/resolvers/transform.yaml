@@ -1,0 +1,24 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: transform-example
+  version: 1.0.0
+
+spec:
+  resolvers:
+    raw_input:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: input
+              default: "  Hello World  "
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "__self.trim()"
+          - provider: cel
+            inputs:
+              expression: "__self.lowerAscii()"

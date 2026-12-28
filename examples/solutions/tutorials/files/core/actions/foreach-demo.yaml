@@ -1,0 +1,52 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: foreach-demo
+  version: 1.0.0
+
+spec:
+  resolvers:
+    targets:
+      type: array
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                - server1.example.com
+                - server2.example.com
+                - server3.example.com
+    version:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: v1.2.3
+
+  workflow:
+    actions:
+      build:
+        provider: exec
+        inputs:
+          command:
+            expr: "'echo Building version ' + _.version + '...'"
+
+      deploy:
+        provider: exec
+        dependsOn: [build]
+        forEach:
+          in:
+            expr: "_.targets"
+          concurrency: 2
+          continueOnError: true
+        inputs:
+          command:
+            expr: "'echo Deploying ' + _.version + ' to ' + __item"
+
+      verify:
+        provider: exec
+        dependsOn: [deploy]
+        inputs:
+          command:
+            expr: "'echo Verifying ' + string(size(_.targets)) + ' deployments...'"

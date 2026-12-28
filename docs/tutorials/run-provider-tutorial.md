@@ -5,7 +5,7 @@ weight: 26
 
 # Run Provider Tutorial
 
-This tutorial covers the `scafctl run provider` command — a tool for executing individual providers directly without a solution or resolver file. This is useful for testing, debugging, and exploring providers in isolation.
+This tutorial covers the `scafctl run provider` command -- a tool for executing individual providers directly without a solution or resolver file. This is useful for testing, debugging, and exploring providers in isolation.
 
 ## Prerequisites
 
@@ -141,8 +141,17 @@ For complex inputs, load them from a YAML or JSON file using the `@` prefix:
 
 ### Create an Input File
 
-Create `inputs.yaml`:
+> [!TIP]
+> **Skip manual copy-pasting:** Materialize the file-based fixtures (`inputs.yaml`, `greeting.txt`, and `request.json`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/run-provider
+> cd scafctl-tutorials/core/run-provider
+> ~~~
 
+Create `inputs.yaml` (or use the one materialized above):
+
+<!-- tutorial-file: core/run-provider/inputs.yaml -->
 ```yaml
 url: https://httpbin.org/post
 method: POST
@@ -150,6 +159,7 @@ body: '{"message": "hello"}'
 headers:
   Content-Type: application/json
 ```
+<!-- /tutorial-file -->
 
 ### Run with File Input
 
@@ -188,7 +198,19 @@ Get-Content inputs.yaml | scafctl run provider http '@-'
 
 ### Pipe Raw Content into a Single Input
 
-Use `key=@-` to read raw stdin into a specific input key, or `key=@file` to read a file's content:
+Use `key=@-` to read raw stdin into a specific input key, or `key=@file` to read a file's content (`greeting.txt` and `request.json` are included in the lab folder):
+
+<!-- tutorial-file: core/run-provider/greeting.txt -->
+```text
+Hello from file input!
+```
+<!-- /tutorial-file -->
+
+<!-- tutorial-file: core/run-provider/request.json -->
+```json
+{"service": "billing-api", "environment": "staging"}
+```
+<!-- /tutorial-file -->
 
 {{< shell-toggle >}}
 {{< shell-pane "bash" >}}
@@ -219,7 +241,7 @@ scafctl run provider http 'url=https://api.example.com' 'body=@request.json'
 {{< /shell-pane >}}
 {{< /shell-toggle >}}
 
-> **Note:** A single trailing newline is trimmed automatically. `key=@-` reads raw text — it does not parse YAML/JSON.
+> **Note:** A single trailing newline is trimmed automatically. `key=@-` reads raw text -- it does not parse YAML/JSON.
 
 Output:
 
@@ -265,7 +287,7 @@ key is close to a valid one (a likely typo), a suggestion is included:
 ```shell
 # Typo in key name
 scafctl run provider http urll=https://example.com
-# Error: provider "http" does not accept input "urll" — did you mean "url"? (valid inputs: acceptableStatusCodes, authProvider, autoParseJson, body, data, headers, hostname, method, operation, pagination, poll, retry, scope, timeout, url)
+# Error: provider "http" does not accept input "urll" -- did you mean "url"? (valid inputs: acceptableStatusCodes, authProvider, autoParseJson, body, data, headers, hostname, method, operation, pagination, poll, retry, scope, timeout, url)
 
 # Completely unknown key
 scafctl run provider http unknown=value
@@ -277,7 +299,7 @@ This validation also applies to resolver and solution parameters:
 ```shell
 # Typo in parameter name
 scafctl run resolver -f solution.yaml envrionment=prod
-# Error: solution does not accept input "envrionment" — did you mean "environment"? (valid inputs: environment, region)
+# Error: solution does not accept input "envrionment" -- did you mean "environment"? (valid inputs: environment, region)
 ```
 
 ---
@@ -488,7 +510,7 @@ Provider Inputs (http):
   url            string   (required)   The URL to request
 ```
 
-This works for any provider — just include the provider name before `--help`:
+This works for any provider -- just include the provider name before `--help`:
 
 ```shell
 scafctl run provider env --help
@@ -533,7 +555,7 @@ scafctl run provider file operation=read path=README.md
 ### List a Directory
 
 ```shell
-scafctl run provider directory operation=list path=./pkg
+scafctl run provider directory operation=list path=.
 ```
 
 ### Evaluate a CEL Expression
@@ -577,7 +599,7 @@ scafctl run provider secret operation=get name=my-secret --redact
 
 ## Next Steps
 
-- [Actions Tutorial](actions-tutorial.md) — Learn about workflows
-- [Provider Reference](provider-reference.md) — Full provider documentation
-- [Resolver Tutorial](resolver-tutorial.md) — Using providers within resolvers
-- [Provider Development](provider-development.md) — Creating custom providers
+- [Actions Tutorial](actions-tutorial.md) -- Learn about workflows
+- [Provider Reference](provider-reference.md) -- Full provider documentation
+- [Resolver Tutorial](resolver-tutorial.md) -- Using providers within resolvers
+- [Provider Development](provider-development.md) -- Creating custom providers

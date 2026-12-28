@@ -1,0 +1,50 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: config-builder
+  version: 1.0.0
+
+spec:
+  resolvers:
+    environment:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+              default: development
+
+    port:
+      type: int
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: port
+              default: 8080
+
+    base_url:
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: |
+                _.environment == 'production'
+                  ? 'https://api.example.com'
+                  : 'http://localhost:' + string(_.port)
+
+    config:
+      type: any
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: |
+                {
+                  'environment': _.environment,
+                  'port': _.port,
+                  'baseUrl': _.base_url,
+                  'debug': _.environment != 'production'
+                }

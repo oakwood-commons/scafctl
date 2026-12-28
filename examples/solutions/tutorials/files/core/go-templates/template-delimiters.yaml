@@ -1,0 +1,43 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: template-delimiters
+  version: 1.0.0
+
+spec:
+  resolvers:
+    image:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "nginx"
+
+    tag:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "1.25-alpine"
+
+    helm_values:
+      type: string
+      dependsOn: [image, tag]
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: "helm-values"
+              leftDelim: "<%"
+              rightDelim: "%>"
+              template: |
+                # Helm values.yaml
+                # The {{ and }} below are literal Helm template syntax
+                image:
+                  repository: <% .image %>
+                  tag: <% .tag %>
+                annotations:
+                  checksum/config: "{{ include \"mychart.checksum\" . }}"
+                  version: "{{ .Chart.AppVersion }}"

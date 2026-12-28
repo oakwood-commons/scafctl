@@ -1,0 +1,28 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: exclusive-demo
+  version: 1.0.0
+
+spec:
+  workflow:
+    actions:
+      updateDatabase:
+        provider: exec
+        exclusive:
+          - migrateDatabase   # Cannot run at the same time as migrateDatabase
+        inputs:
+          command: "echo 'Updating users table...'"
+
+      migrateDatabase:
+        provider: exec
+        inputs:
+          command: "echo 'Running migrations...'"
+
+      sendNotification:
+        provider: exec
+        dependsOn:
+          - updateDatabase
+          - migrateDatabase
+        inputs:
+          command: "echo 'Done -- notifying team'"

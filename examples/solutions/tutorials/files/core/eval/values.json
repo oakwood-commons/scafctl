@@ -1,0 +1,6 @@
+{
+  "service": "billing-api",
+  "environment": "staging",
+  "port": 8080,
+  "replicas": 3
+}

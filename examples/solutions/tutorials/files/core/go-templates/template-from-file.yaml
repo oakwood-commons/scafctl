@@ -1,0 +1,108 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: template-from-file
+  version: 1.0.0
+
+spec:
+  resolvers:
+    app_name:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "my-service"
+
+    environment:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "staging"
+
+    server:
+      type: any
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                host: "0.0.0.0"
+                port: 8080
+                tls_enabled: true
+
+    database:
+      type: any
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                host: "db.example.com"
+                port: 5432
+                name: "myservice_db"
+
+    features:
+      type: any
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                enable_metrics: true
+                enable_tracing: true
+                enable_cache: false
+
+    # Read the template from the filesystem
+    template_content:
+      type: any
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: "read"
+              path: "templates/config.yaml.tmpl"
+
+    # Render the template using all resolved data
+    rendered_config:
+      type: string
+      dependsOn:
+        - template_content
+        - app_name
+        - environment
+        - server
+        - database
+        - features
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: "config-yaml"
+              template:
+                expr: "_.template_content.content"
+              missingKey: "error"
+
+  workflow:
+    defaultOutputDir: ./output
+    actions:
+      write-config:
+        description: Write rendered config to output directory
+        provider: file
+        inputs:
+          operation: "write"
+          path: "config.yaml"
+          content:
+            expr: "_.rendered_config"
+          createDirs: true
+
+      summary:
+        description: Report where the rendered config was written
+        provider: message
+        dependsOn:
+          - write-config
+        inputs:
+          type: success
+          message:
+            expr: '"Generated config.yaml in " + __outputDir'

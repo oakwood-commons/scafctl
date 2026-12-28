@@ -12,6 +12,14 @@ This tutorial shows how to inject secrets (`scrt:`) and short-lived authenticati
 - `scafctl` installed and available in your `PATH`
 - A stored secret (`scafctl secrets set`) or an authenticated session (`scafctl auth login`)
 
+> [!TIP]
+> **Skip manual copy-pasting:** Materialize the ready-to-run lab files (`deploy-service.yaml`, `inputs.yaml`, and `sensitive-resolver.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/credentials
+> cd scafctl-tutorials/core/credentials
+> ~~~
+
 ## Why `scrt:` and `tkn:` ValueRefs?
 
 Previously, passing a secret or access token to a provider required defining an intermediate `sensitive: true` resolver with the `secret` provider (or relying on a specific provider's bespoke `autoAuth` support) and wiring `rslvr:` references into downstream actions.
@@ -82,8 +90,9 @@ scafctl explain tokenref
 
 ## Nested Credential Injection (`env`, `headers`, `spec.calls`)
 
-Credential `ValueRef` objects can be placed directly inside nested maps and slices without wrapping the outer map in a template or CEL expression:
+Credential `ValueRef` objects can be placed directly inside nested maps and slices without wrapping the outer map in a template or CEL expression (save as `deploy-service.yaml`, or use the one materialized above):
 
+<!-- tutorial-file: core/credentials/deploy-service.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -129,31 +138,49 @@ spec:
         args:
           body: '{"status":"migrated"}'
 ```
+<!-- /tutorial-file -->
 
 ### Ad-Hoc Provider Runs (`scafctl run provider`)
 
 You can also pass `scrt:` and `tkn:` references via `@inputs.yaml` (or `@inputs.json`) when testing providers directly:
 
-~~~bash
-scafctl secrets set api-token "my-test-secret-value"
-
-cat > inputs.yaml <<'EOF'
+<!-- tutorial-file: core/credentials/inputs.yaml -->
+```yaml
 url: https://httpbin.example.com/headers
 headers:
   X-API-Token:
     scrt: api-token
-EOF
+```
+<!-- /tutorial-file -->
 
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+~~~bash
+scafctl secrets set api-token "my-test-secret-value"
 scafctl run provider http @inputs.yaml --dry-run -o json
 ~~~
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+scafctl secrets set api-token "my-test-secret-value"
+scafctl run provider http '@inputs.yaml' --dry-run -o json
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ---
 
 ## Using Credentials in Resolvers
 
-When a resolver uses `scrt:` or `tkn:` in `resolve`, `transform`, or `validate` inputs -- for example to format a composite `Bearer <token>` header or connection string -- mark the resolver `sensitive: true`:
+When a resolver uses `scrt:` or `tkn:` in `resolve`, `transform`, or `validate` inputs -- for example to format a composite `Bearer <token>` header or connection string -- mark the resolver `sensitive: true` (`sensitive-resolver.yaml`):
 
+<!-- tutorial-file: core/credentials/sensitive-resolver.yaml -->
 ```yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: sensitive-resolver
+  version: 1.0.0
 spec:
   resolvers:
     auth_header:
@@ -170,10 +197,21 @@ spec:
           - provider: cel
             inputs:
               expression: '"Bearer " + __self'
+
+  workflow:
+    actions:
+      check-api:
+        provider: http
+        inputs:
+          url: https://api.example.com/user
+          headers:
+            Authorization:
+              rslvr: auth_header
 ```
+<!-- /tutorial-file -->
 
 - Resolvers marked `sensitive: true` retain their resolved string in memory so downstream steps can consume `_.auth_header`, and automatically register the derived value in the run-level redaction tracker.
-- Resolvers **not** marked `sensitive: true` have any tracked credential substrings scrubbed to `[REDACTED]` before their value is stored, and `scafctl validate` emits an `unmarked-sensitive-credential-resolver` warning.
+- Resolvers **not** marked `sensitive: true` have any tracked credential substrings scrubbed to `[REDACTED]` before their value is stored, and `scafctl validate` reports an `unmarked-sensitive-credential-resolver` error.
 
 ---
 
@@ -209,7 +247,7 @@ scafctl enforces defense-in-depth protections whenever `scrt:` or `tkn:` is used
 | Rule | Severity | What it checks |
 | ---- | -------- | -------------- |
 | `invalid-credential-ref` | `error` | Rejects empty/malformed `scrt:` names, reserved `<binary>.*` internal secret prefixes, empty `tkn.handler`, invalid `tkn.minValidFor` durations, and malformed nested `scrt:`/`tkn:` objects. |
-| `unmarked-sensitive-credential-resolver` | `warning` | Flags resolvers whose inputs contain `scrt:` or `tkn:` without `sensitive: true`. |
+| `unmarked-sensitive-credential-resolver` | `error` | Flags resolvers whose inputs contain `scrt:` or `tkn:` without `sensitive: true`. |
 
 Run `scafctl validate rules <rule>` for examples and remediation steps:
 

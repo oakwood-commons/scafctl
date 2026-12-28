@@ -41,9 +41,18 @@ keeps the data-loading strategy explicit and swappable.
 
 ## Pattern 1: Inline Table
 
-Embed the taxonomy directly in the solution with `static`. Best for small,
+> [!TIP]
+> **Skip manual copy-pasting:** Materialize the ready-to-run lab files (`inline-lookup.yaml`, `regions.json`, and `lookup.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/reference-data-lookups
+> cd scafctl-tutorials/core/reference-data-lookups
+> ~~~
+
+Embed the taxonomy directly in the solution with `static` (`inline-lookup.yaml`). Best for small,
 rarely-changing tables that should live with the solution.
 
+<!-- tutorial-file: core/reference-data-lookups/inline-lookup.yaml -->
 ~~~yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -61,9 +70,7 @@ spec:
           - provider: parameter
             inputs:
               key: region
-          - provider: static
-            inputs:
-              value: us-east
+              default: us-east
 
     regionTable:
       type: any
@@ -88,6 +95,7 @@ spec:
                   ? _.regionTable[_.region].code
                   : "unknown"
 ~~~
+<!-- /tutorial-file -->
 
 The DAG infers `regionCode`'s dependency on `region` and `regionTable` from the
 `_.` references -- no explicit `dependsOn` is needed.
@@ -100,13 +108,16 @@ separately from solution logic.
 
 Given `regions.json`:
 
+<!-- tutorial-file: core/reference-data-lookups/regions.json -->
 ~~~json
 {
-  "us-east": { "code": "use1", "quota": 40, "tier": "primary" },
-  "us-west": { "code": "usw2", "quota": 30, "tier": "primary" },
-  "eu-west": { "code": "euw1", "quota": 25, "tier": "secondary" }
+  "us-east": { "code": "use1", "displayName": "US East (N. Virginia)", "quota": 40, "tier": "primary" },
+  "us-west": { "code": "usw2", "displayName": "US West (Oregon)", "quota": 30, "tier": "primary" },
+  "eu-west": { "code": "euw1", "displayName": "EU West (Ireland)", "quota": 25, "tier": "secondary" },
+  "ap-south": { "code": "aps1", "displayName": "Asia Pacific (Mumbai)", "quota": 15, "tier": "secondary" }
 }
 ~~~
+<!-- /tutorial-file -->
 
 Read and parse it in one step, then query with CEL:
 
@@ -120,9 +131,7 @@ spec:
           - provider: parameter
             inputs:
               key: region
-          - provider: static
-            inputs:
-              value: us-east
+              default: us-east
 
     # `file` read with `parse: json` returns the parsed value in `.object`.
     regionsFile:
@@ -168,9 +177,7 @@ spec:
           - provider: parameter
             inputs:
               key: region
-          - provider: static
-            inputs:
-              value: us-east
+              default: us-east
 
     # `http` returns { success, statusCode, body, headers } -- do not set `type: string`.
     regionsResponse:
@@ -235,15 +242,104 @@ In every case the lookup half is the same: `json.unmarshal` (or
 
 ## Runnable Example
 
-A complete, runnable version covering the inline and local-file patterns lives
-at `examples/solutions/reference-data-lookup/`:
+A complete, runnable version covering the inline and local-file patterns (`lookup.yaml`) is included in the `core/reference-data-lookups` lab folder:
+
+<!-- tutorial-file: core/reference-data-lookups/lookup.yaml -->
+~~~yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: reference-data-lookup
+  displayName: Reference-Data Lookups
+  version: 1.0.0
+  description: >
+    Resolve values from curated reference data (a region/quota taxonomy) by
+    composing static, file, and cel providers.
+
+spec:
+  resolvers:
+    # The lookup key. Override with `-r region=<name>`.
+    region:
+      description: Region key to look up in the reference data
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: region
+              default: us-east
+
+    # ---------------------------------------------
+    # Pattern 1: Inline table (static) + keyed lookup
+    # ---------------------------------------------
+    regionTable:
+      description: Inline region taxonomy (name -> attributes)
+      type: any
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                us-east: { code: use1, quota: 40, tier: primary }
+                us-west: { code: usw2, quota: 30, tier: primary }
+                eu-west: { code: euw1, quota: 25, tier: secondary }
+                ap-south: { code: aps1, quota: 15, tier: secondary }
+
+    regionRecord:
+      description: The record for `region`, or a fallback if the key is absent
+      type: any
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >
+                _.region in _.regionTable
+                  ? _.regionTable[_.region]
+                  : {"code": "unknown", "quota": 0, "tier": "unknown"}
+
+    regionCode:
+      description: Short region code resolved from the inline table
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: _.regionRecord.code
+
+    # ---------------------------------------------
+    # Pattern 2: Local dataset file (file read with parse)
+    # ---------------------------------------------
+    regionsFile:
+      description: Parsed contents of the curated regions.json dataset
+      type: any
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: regions.json
+              parse: json
+
+    quota:
+      description: Quota for `region`, read from the on-disk dataset
+      type: number
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >
+                cel.bind(t, _.regionsFile.object,
+                  _.region in t ? t[_.region].quota : 0
+                )
+~~~
+<!-- /tutorial-file -->
 
 ~~~shell
 # Default key (us-east)
-scafctl run resolver -f examples/solutions/reference-data-lookup/solution.yaml -o json
+scafctl run resolver -f lookup.yaml -o json
 
 # Override the key
-scafctl run resolver -f examples/solutions/reference-data-lookup/solution.yaml -r region=eu-west -o json
+scafctl run resolver -f lookup.yaml -r region=eu-west -o json
 ~~~
 
 Selected output for the default key:

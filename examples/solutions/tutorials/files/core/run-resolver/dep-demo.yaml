@@ -1,0 +1,34 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: dep-demo
+  version: 1.0.0
+spec:
+  resolvers:
+    base_url:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: https://api.example.com
+    endpoint:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                rslvr: base_url
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "__self + '/v2/data'"
+    unrelated:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: not-needed

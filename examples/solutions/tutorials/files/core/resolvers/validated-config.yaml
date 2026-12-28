@@ -1,0 +1,22 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: validated-config
+  version: 1.0.0
+
+spec:
+  resolvers:
+    port:
+      type: int
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: port
+              default: 8080
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "__self >= 1024 && __self <= 65535"
+              message: "Port must be between 1024 and 65535"

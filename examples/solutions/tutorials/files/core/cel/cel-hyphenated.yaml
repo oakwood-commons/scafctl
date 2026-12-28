@@ -1,0 +1,25 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: cel-hyphenated
+  version: 1.0.0
+
+spec:
+  resolvers:
+    api-endpoint:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "https://api.example.com"
+
+    url:
+      type: string
+      dependsOn: [api-endpoint]
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              # Bracket notation required for hyphenated names
+              expression: '_["api-endpoint"] + "/v1/users"'

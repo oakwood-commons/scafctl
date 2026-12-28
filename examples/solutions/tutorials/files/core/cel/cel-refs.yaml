@@ -1,0 +1,32 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: cel-refs
+  version: 1.0.0
+
+spec:
+  resolvers:
+    firstName:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "Alice"
+
+    lastName:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "Smith"
+
+    fullName:
+      type: string
+      dependsOn: [firstName, lastName]
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "_.firstName + ' ' + _.lastName"

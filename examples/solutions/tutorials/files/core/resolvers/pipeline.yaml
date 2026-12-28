@@ -1,0 +1,55 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: data-pipeline
+  version: 1.0.0
+
+spec:
+  resolvers:
+    raw_data:
+      type: any
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                - id: 1
+                  name: "Alice"
+                  email: "alice@example.com"
+                  active: true
+                - id: 2
+                  name: "Bob"
+                  email: "bob@example.com"
+                  active: false
+                - id: 3
+                  name: "Charlie"
+                  email: "charlie@example.com"
+                  active: true
+                - id: 4
+                  name: "Diana"
+                  email: "diana@example.com"
+                  active: true
+
+    parsed_data:
+      type: any
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "_.raw_data"
+      transform:
+        with:
+          # Filter active users
+          - provider: cel
+            inputs:
+              expression: "__self.filter(u, u.active == true)"
+          # Select only needed fields
+          - provider: cel
+            inputs:
+              expression: "__self.map(u, {'id': u.id, 'name': u.name, 'email': u.email})"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "size(__self) > 0"
+              message: "No active users found"
