@@ -1,0 +1,28 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: message-newline
+  version: 1.0.0
+
+spec:
+  resolvers:
+    statusPrefix:
+      resolve:
+        with:
+          - provider: message
+            inputs:
+              message: "Status: "
+              type: plain
+              newline: false
+
+    statusValue:
+      dependsOn: [statusPrefix]
+      resolve:
+        with:
+          - provider: message
+            inputs:
+              message: "READY"
+              type: plain
+              style:
+                color: green
+                bold: true

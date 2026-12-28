@@ -1,0 +1,23 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: message-cel
+  version: 1.0.0
+
+spec:
+  resolvers:
+    items:
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: [a, b, c, d, e]
+
+    status:
+      resolve:
+        with:
+          - provider: message
+            inputs:
+              message:
+                expr: "'Processed ' + string(size(_.items)) + ' items successfully'"
+              type: success

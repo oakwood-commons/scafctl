@@ -13,17 +13,25 @@ The plugin auto-fetch flow:
 
 ```
 Solution references      Source lookup            Plugin cache         Provider
-provider / declares  →  resolves version     →   checks cache     →   registration
+provider / declares  ->  resolves version     ->  checks cache     ->  registration
 bundle.plugins          (source, official,       (cache hit/miss)     (gRPC plugin)
                         or catalog chain)
 ```
 
 1. **Declare** plugin dependencies in your solution's `bundle.plugins` section (optional for official providers referenced by short name)
-2. **Resolve** — scafctl looks up the plugin version in its bound catalog: the `source.registry` catalog, the local catalog for `source.built: true`, the `official` catalog for an official short name, or the catalog chain (local first, then remote OCI registries) for any other short name
-3. **Cache** — if the binary is already cached locally, it's reused; otherwise it's fetched and written to the cache
-4. **Load** — the cached binary is launched as a gRPC plugin and its providers are registered
+2. **Resolve** -- scafctl looks up the plugin version in its bound catalog: the `source.registry` catalog, the local catalog for `source.built: true`, the `official` catalog for an official short name, or the catalog chain (local first, then remote OCI registries) for any other short name
+3. **Cache** -- if the binary is already cached locally, it's reused; otherwise it's fetched and written to the cache
+4. **Load** -- the cached binary is launched as a gRPC plugin and its providers are registered
 
 ## Declaring Plugin Dependencies
+
+> [!TIP]
+> **Skip manual copy-pasting:** Materialize the ready-to-run lab files (`implicit-official.yaml` and `pinned-official.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=providers/plugin-auto-fetch
+> cd scafctl-tutorials/providers/plugin-auto-fetch
+> ~~~
 
 Add a `bundle.plugins` section to your solution:
 
@@ -33,6 +41,11 @@ kind: Solution
 metadata:
   name: my-solution
   version: 1.0.0
+bundle:
+  plugins:
+    - name: custom-provider
+      kind: provider
+      version: "^1.0.0"
 spec:
   resolvers:
     data:
@@ -41,11 +54,6 @@ spec:
           - provider: custom-provider
             inputs:
               query: "SELECT * FROM table"
-  bundle:
-    plugins:
-      - name: custom-provider
-        kind: provider
-        version: "^1.0.0"
 ```
 
 ### Fields
@@ -106,10 +114,10 @@ paste-ready `bundle.plugins` entry as the suggestion. Run
 
 Version constraints follow [semver](https://semver.org/) conventions:
 
-- `^1.5.0` — any 1.x.y where x ≥ 5
-- `~1.5.0` — any 1.5.x
-- `>=2.0.0` — 2.0.0 or higher
-- `1.2.3` — exact match
+- `^1.5.0` -- any 1.x.y where x >= 5
+- `~1.5.0` -- any 1.5.x
+- `>=2.0.0` -- 2.0.0 or higher
+- `1.2.3` -- exact match
 
 ## Searching Available Plugins
 
@@ -140,13 +148,13 @@ Use `scafctl plugins install` to download plugin binaries before running a solut
 
 ```shell
 # Install plugins for a solution
-scafctl plugins install -f solution.yaml
+scafctl plugins install -f pinned-official.yaml
 
 # Install for a specific platform (useful in CI)
-scafctl plugins install -f solution.yaml --platform linux/amd64
+scafctl plugins install -f pinned-official.yaml --platform linux/amd64
 
 # Use a custom cache directory
-scafctl plugins install -f solution.yaml --cache-dir /tmp/plugins
+scafctl plugins install -f pinned-official.yaml --cache-dir ./plugin-cache
 
 # Skip catalog resolution and subprocess probing when plugins are already cached
 scafctl plugins install --if-missing exec directory env entra github
@@ -303,7 +311,7 @@ For production CI/CD pipelines, combine signature enforcement with strict mode:
 
 ```shell
 # Enforce both explicit plugin declarations and valid signatures
-scafctl run solution -f solution.yaml --strict
+scafctl run resolver -f pinned-official.yaml --strict
 ```
 
 With `plugins.signatures.mode: "enforce"` in the CI config, this ensures all
@@ -315,8 +323,8 @@ A non-official provider short name (a `bundle.plugins` entry with no `source`)
 is resolved through a catalog chain that tries sources in order. Official short
 names are bound to the `official` catalog and never walk the chain. The chain:
 
-1. **Local catalog** — `$XDG_DATA_HOME/scafctl/catalog/`
-2. **Remote OCI catalogs** — configured in `~/.config/scafctl/config.yaml`
+1. **Local catalog** -- `$XDG_DATA_HOME/scafctl/catalog/`
+2. **Remote OCI catalogs** -- configured in `~/.config/scafctl/config.yaml`
 
 ### Configuring Remote Catalogs
 
@@ -477,17 +485,17 @@ strictly those pins are enforced.
 
 Downloaded binaries are stored in a content-addressed cache:
 
-```
+~~~text
 $XDG_CACHE_HOME/scafctl/plugins/
-└── custom-provider/
-    └── 1.5.3/
-        └── darwin-arm64/
-            └── custom-provider    # executable binary
-```
+`-- custom-provider/
+    `-- 1.5.3/
+        `-- darwin-arm64/
+            `-- custom-provider    # executable binary
+~~~
 
 ### Cache Structure
 
-- `<name>/<version>/<os>-<arch>/<name>` — platform-safe directory layout
+- `<name>/<version>/<os>-<arch>/<name>` -- platform-safe directory layout
 - Digest verification on cache reads (when lock file provides a digest)
 - Atomic writes (temp file + rename) prevent corruption
 - Cache is shared across all solutions
@@ -594,7 +602,7 @@ When fetching, scafctl:
 
 ```shell
 # Fetch for a different platform
-scafctl plugins install -f solution.yaml --platform linux/amd64
+scafctl plugins install -f pinned-official.yaml --platform linux/amd64
 ```
 
 This is useful for cross-platform CI where you build on one architecture but deploy on another.
@@ -604,7 +612,7 @@ This is useful for cross-platform CI where you build on one architecture but dep
 When you run a solution that declares plugin dependencies:
 
 ```shell
-scafctl run solution -f solution.yaml
+scafctl run resolver -f pinned-official.yaml -o json
 ```
 
 The prepare phase automatically:
@@ -643,11 +651,31 @@ how they are resolved.
 
 During solution execution -- `scafctl run solution`, `scafctl run resolver`, and
 `scafctl render solution` -- an official provider a solution references does
-**not** need a `bundle.plugins` entry. An undeclared official provider resolves
+**not** need a `bundle.plugins` entry (`implicit-official.yaml` in the lab folder). An undeclared official provider resolves
 from the `official` catalog at its default version; declare it (without a
 `source`) only to set a version constraint or defaults. Every other non-built-in
 provider must be declared; without a `source` it resolves through the catalog
 chain (see [Provider short names](#provider-short-names)).
+
+<!-- tutorial-file: providers/plugin-auto-fetch/implicit-official.yaml -->
+```yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: implicit-official-demo
+  version: 1.0.0
+
+spec:
+  resolvers:
+    greeting:
+      type: any
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: "echo 'Hello from auto-fetched official exec plugin'"
+```
+<!-- /tutorial-file -->
 
 ### `--strict` requires explicit declaration
 
@@ -665,25 +693,43 @@ The flag is available on the execution and gate commands:
 | `validate solution`, `lint` | `missing-provider` lint error, exit code `2` |
 | `package solution` (alias `build solution`) | The build fails before vendoring or storing anything |
 
-For example, a solution that references `exec` without declaring it fails with:
+For example, running `scafctl validate --strict -f implicit-official.yaml` fails with:
 
 ~~~text
-strict mode: official providers [exec] must be declared in bundle.plugins
+strict mode: official provider 'exec' must be declared in bundle.plugins
 ~~~
 
-Declaring the provider fixes it:
+Declaring the provider fixes it (`pinned-official.yaml` in the lab folder):
 
+<!-- tutorial-file: providers/plugin-auto-fetch/pinned-official.yaml -->
 ```yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: pinned-official-demo
+  version: 1.0.0
+
 bundle:
   plugins:
     - name: exec
       kind: provider
-      version: "^1.0.0"
-```
+      version: ">=0.7.0"
 
-Run `scafctl validate --strict` in CI to
+spec:
+  resolvers:
+    greeting:
+      type: any
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: "echo 'Hello from pinned official exec plugin'"
+```
+<!-- /tutorial-file -->
+
+Run `scafctl validate --strict -f pinned-official.yaml` in CI to
 catch undeclared official providers before a run does, and build with
-`scafctl package solution --strict` so a published artifact always pins every
+`scafctl package solution --strict -f pinned-official.yaml` so a published artifact always pins every
 external plugin it uses.
 
 ### `run provider <name>` auto-resolves
@@ -734,8 +780,7 @@ auto-resolution too, requiring every auth handler to be declared in
 
 ~~~shell
 # Also require official auth handlers to be declared explicitly
-scafctl run solution -f ./solution.yaml --strict
-scafctl run resolver -f ./solution.yaml --strict
+scafctl run resolver -f ./pinned-official.yaml --strict
 ~~~
 
 Use `--strict` in CI so that neither providers nor auth handlers rely on implicit
@@ -743,89 +788,28 @@ resolution.
 
 ## Example: End-to-End Workflow
 
-{{< shell-toggle >}}
-{{< shell-pane "bash" >}}
-```bash
-# 1. Develop your solution with plugin dependencies
-cat > solution.yaml << 'EOF'
-apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: data-pipeline
-  version: 1.0.0
-spec:
-  resolvers:
-    data:
-      resolve:
-        with:
-          - provider: my-db-provider
-            inputs:
-              connection: "postgres://localhost/db"
-  bundle:
-    plugins:
-      - name: my-db-provider
-        kind: provider
-        version: "^2.0.0"
-EOF
+Using `pinned-official.yaml` from the materialized `providers/plugin-auto-fetch` lab folder:
 
-# 2. Build to create a lock file (pins plugin versions)
-scafctl package solution -f solution.yaml --version 1.0.0
+```shell
+# 1. Validate strictly (ensures bundle.plugins pins official dependencies)
+scafctl validate --strict -f pinned-official.yaml
 
-# 3. Pre-fetch plugins (optional but recommended)
-scafctl plugins install -f solution.yaml
+# 2. Pre-fetch declared plugins into the local cache
+scafctl plugins install -f pinned-official.yaml
 
-# 4. Run the solution (plugins loaded from cache)
-scafctl run solution -f solution.yaml
+# 3. Run in strict mode (loads the cached plugin and verifies digest)
+scafctl run resolver -f pinned-official.yaml --strict -o json
 
-# 5. Check what's cached
+# 4. Inspect cached plugins
 scafctl plugins list
 ```
-{{< /shell-pane >}}
-{{< shell-pane "powershell" >}}
-```powershell
-# 1. Develop your solution with plugin dependencies
-@'
-apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: data-pipeline
-  version: 1.0.0
-spec:
-  resolvers:
-    data:
-      resolve:
-        with:
-          - provider: my-db-provider
-            inputs:
-              connection: "postgres://localhost/db"
-  bundle:
-    plugins:
-      - name: my-db-provider
-        kind: provider
-        version: "^2.0.0"
-'@ | Set-Content solution.yaml
-
-# 2. Build to create a lock file (pins plugin versions)
-scafctl package solution -f solution.yaml --version 1.0.0
-
-# 3. Pre-fetch plugins (optional but recommended)
-scafctl plugins install -f solution.yaml
-
-# 4. Run the solution (plugins loaded from cache)
-scafctl run solution -f solution.yaml
-
-# 5. Check what's cached
-scafctl plugins list
-```
-{{< /shell-pane >}}
-{{< /shell-toggle >}}
 
 ## Troubleshooting
 
 ### Catalog unreachable or offline environment
 
 ~~~text
-✗ plugin exec (provider): resolving version: ... catalog "official" unreachable: ...
+[error] plugin exec (provider): resolving version: ... catalog "official" unreachable: ...
     Hint: run 'scafctl plugins install' while online or pre-populate the plugin cache for offline environments
 ~~~
 
@@ -863,7 +847,7 @@ If a cached binary seems corrupt:
 rm -rf ~/.cache/scafctl/plugins/<plugin-name>/<version>/
 
 # Re-fetch
-scafctl plugins install -f solution.yaml
+scafctl plugins install -f pinned-official.yaml
 ```
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
@@ -872,7 +856,7 @@ scafctl plugins install -f solution.yaml
 Remove-Item -Recurse -Force "$env:LOCALAPPDATA\scafctl\plugins\<plugin-name>\<version>\"
 
 # Re-fetch
-scafctl plugins install -f solution.yaml
+scafctl plugins install -f pinned-official.yaml
 ```
 {{< /shell-pane >}}
 {{< /shell-toggle >}}

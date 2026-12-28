@@ -1,0 +1,25 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: message-template
+  version: 1.0.0
+
+spec:
+  resolvers:
+    config:
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                appName: my-service
+                version: 2.0.0
+
+    deployMsg:
+      resolve:
+        with:
+          - provider: message
+            inputs:
+              message:
+                tmpl: "Deploying {{ .config.appName }} v{{ .config.version }}"
+              type: info

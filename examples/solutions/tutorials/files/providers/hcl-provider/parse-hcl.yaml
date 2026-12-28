@@ -1,0 +1,19 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: parse-hcl-demo
+  version: 1.0.0
+
+spec:
+  resolvers:
+    config:
+      resolve:
+        with:
+          - provider: hcl
+            inputs:
+              content: |
+                variable "region" {
+                  type        = string
+                  default     = "us-east-1"
+                  description = "Cloud region"
+                }

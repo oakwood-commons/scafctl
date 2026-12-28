@@ -1,0 +1,15 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: message-basics
+  version: 1.0.0
+
+spec:
+  resolvers:
+    hello:
+      resolve:
+        with:
+          - provider: message
+            inputs:
+              message: "Hello from the message provider!"
+              type: info

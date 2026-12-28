@@ -1,0 +1,30 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: message-style
+  version: 1.0.0
+
+spec:
+  resolvers:
+    deployStart:
+      resolve:
+        with:
+          - provider: message
+            inputs:
+              message: "Starting deployment pipeline"
+              type: success
+              style:
+                icon: "\U0001F680"
+
+    customBanner:
+      dependsOn: [deployStart]
+      resolve:
+        with:
+          - provider: message
+            inputs:
+              message: "Installing dependencies"
+              type: plain
+              style:
+                color: "#FF5733"
+                bold: true
+                icon: "\U0001F4E6"

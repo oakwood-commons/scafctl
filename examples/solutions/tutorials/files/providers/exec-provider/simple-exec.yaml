@@ -1,0 +1,13 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: simple-exec
+  version: 1.0.0
+
+spec:
+  workflow:
+    actions:
+      hello:
+        provider: exec
+        inputs:
+          command: "echo 'Hello, World!'"

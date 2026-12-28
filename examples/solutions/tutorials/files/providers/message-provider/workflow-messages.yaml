@@ -1,0 +1,80 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: message-workflow-demo
+  version: 1.0.0
+
+spec:
+  resolvers:
+    environment:
+      description: Target deployment environment
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: environment
+              default: staging
+
+    config:
+      description: Application configuration
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                appName: demo-service
+                version: 3.1.0
+                port: 8080
+
+  workflow:
+    actions:
+      startBanner:
+        description: Display deployment start banner
+        provider: message
+        inputs:
+          message:
+            tmpl: "Starting deployment of {{ .config.appName }} v{{ .config.version }} to {{ .environment }}"
+          label: "step 1/4"
+          style:
+            icon: "\U0001F680"
+            color: cyan
+
+      validateEnv:
+        description: Validate environment and show status
+        dependsOn: [startBanner]
+        provider: message
+        inputs:
+          message:
+            expr: |
+              _.environment in ['staging', 'production']
+                ? 'Environment validated: ' + _.environment
+                : 'Invalid environment: ' + _.environment
+          label: "step 2/4"
+          type:
+            expr: |
+              _.environment in ['staging', 'production']
+                ? 'success'
+                : 'error'
+
+      showConfig:
+        description: Display deployment configuration
+        dependsOn: [validateEnv]
+        provider: message
+        inputs:
+          message:
+            tmpl: "Deploying {{ .config.appName }} on port {{ .config.port }}"
+          label: "step 3/4"
+          style:
+            color: "#87CEEB"
+            icon: "\U0001F4E6"
+
+      deployComplete:
+        description: Show deployment completion
+        dependsOn: [showConfig]
+        provider: message
+        inputs:
+          message:
+            tmpl: "Deployment of {{ .config.appName }} to {{ .environment }} completed successfully"
+          label: "step 4/4"
+          type: success

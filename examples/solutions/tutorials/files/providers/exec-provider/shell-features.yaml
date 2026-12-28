@@ -1,0 +1,45 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: exec-shell-features
+  version: 1.0.0
+
+spec:
+  resolvers:
+    deployEnv:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "production"
+
+  workflow:
+    env:
+      APP_NAME: "my-service"
+    actions:
+      pipeline:
+        provider: exec
+        inputs:
+          command: "echo 'hello world' | tr a-z A-Z"
+
+      safeArgs:
+        provider: exec
+        dependsOn: [pipeline]
+        inputs:
+          command: echo
+          args:
+            - "Hello"
+            - "World"
+            - "literal: $HOME ; echo safe"
+
+      withEnvAndStdin:
+        provider: exec
+        dependsOn: [safeArgs]
+        inputs:
+          command: "echo Deploying $APP_NAME to $ENVIRONMENT && tr a-z A-Z"
+          stdin: "ready\n"
+          env:
+            ENVIRONMENT:
+              expr: "_.deployEnv"
+          timeout: 10

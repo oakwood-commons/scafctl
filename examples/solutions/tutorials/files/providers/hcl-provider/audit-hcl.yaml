@@ -1,0 +1,28 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: audit-hcl-demo
+  version: 1.0.0
+
+spec:
+  resolvers:
+    config:
+      resolve:
+        with:
+          - provider: hcl
+            inputs:
+              path: ./main.tf
+
+    audit:
+      description: Audit summary of the parsed Terraform configuration
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: |
+                {
+                  "variableNames": _.config.variables.map(v, v.name),
+                  "resourceTypes": _.config.resources.map(r, r.type),
+                  "moduleCount": size(_.config.modules),
+                  "hasBackend": has(_.config.terraform.backend)
+                }
