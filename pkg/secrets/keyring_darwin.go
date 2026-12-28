@@ -11,14 +11,16 @@ import (
 	"os/exec"
 )
 
-var defaultDarwinKeychainOps = darwinKeychainOps{
-	homeDir: os.UserHomeDir,
-	stat:    os.Lstat,
-	defaultKeychain: func(ctx context.Context) ([]byte, error) {
-		return exec.CommandContext(ctx, darwinSecurityBin, "default-keychain", "-d", "user").CombinedOutput()
-	},
+func defaultDarwinKeychainOps() darwinKeychainOps {
+	return darwinKeychainOps{
+		homeDir: os.UserHomeDir,
+		stat:    os.Lstat,
+		defaultKeychain: func(ctx context.Context) ([]byte, error) {
+			return exec.CommandContext(ctx, darwinSecurityBin, "default-keychain", "-d", "user").CombinedOutput()
+		},
+	}
 }
 
 func defaultOSKeyringPreflight(op string) error {
-	return checkDarwinKeychainAvailable(op, defaultDarwinKeychainOps)
+	return checkDarwinKeychainAvailable(op, defaultDarwinKeychainOps())
 }

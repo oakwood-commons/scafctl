@@ -1419,27 +1419,57 @@ func TestOSKeyring_WithOps(t *testing.T) {
 
 		home := t.TempDir()
 		t.Setenv("HOME", home)
-		if runtime.GOOS == "darwin" {
-			kcDir := filepath.Join(home, "Library", "Keychains")
-			require.NoError(t, os.MkdirAll(kcDir, 0o700))
-			loginDB := filepath.Join(kcDir, "login.keychain-db")
-			require.NoError(t, os.WriteFile(loginDB, []byte{}, 0o600))
-			stubDarwinDefaultKeychainForTest(t, loginDB)
-		}
+		kcDir := filepath.Join(home, "Library", "Keychains")
+		require.NoError(t, os.MkdirAll(kcDir, 0o700))
+		loginDB := filepath.Join(kcDir, "login.keychain-db")
+		require.NoError(t, os.WriteFile(loginDB, []byte{}, 0o600))
 
 		var nilKR *OSKeyring
-		assert.NoError(t, nilKR.Set(KeyringService, KeyringMasterKeyAccount, "nil-val"))
+		require.NoError(t, keyring.Set(KeyringService, KeyringMasterKeyAccount, "nil-val"))
 		gotNil, err := nilKR.Get(KeyringService, KeyringMasterKeyAccount)
 		require.NoError(t, err)
 		assert.Equal(t, "nil-val", gotNil)
 		assert.NoError(t, nilKR.Delete(KeyringService, KeyringMasterKeyAccount))
+		_, err = nilKR.Get(KeyringService, KeyringMasterKeyAccount)
+		assert.ErrorIs(t, err, ErrKeyNotFound)
 
 		var zero OSKeyring
-		require.NoError(t, zero.Set(KeyringService, KeyringMasterKeyAccount, "zero-val"))
+		require.NoError(t, keyring.Set(KeyringService, KeyringMasterKeyAccount, "zero-val"))
 		got, err := zero.Get(KeyringService, KeyringMasterKeyAccount)
 		require.NoError(t, err)
 		assert.Equal(t, "zero-val", got)
 		require.NoError(t, zero.Delete(KeyringService, KeyringMasterKeyAccount))
+		_, err = zero.Get(KeyringService, KeyringMasterKeyAccount)
+		assert.ErrorIs(t, err, ErrKeyNotFound)
+
+		t.Setenv("HOME", "")
+		if runtime.GOOS == "darwin" {
+			assert.ErrorIs(t, nilKR.Set(KeyringService, KeyringMasterKeyAccount, "nil-val"), ErrKeyringUnavailable)
+			assert.ErrorIs(t, zero.Set(KeyringService, KeyringMasterKeyAccount, "zero-val"), ErrKeyringUnavailable)
+		} else {
+			require.NoError(t, nilKR.Set(KeyringService, KeyringMasterKeyAccount, "nil-val"))
+			require.NoError(t, zero.Set(KeyringService, KeyringMasterKeyAccount, "zero-val"))
+		}
+
+		// Instance-injected Darwin preflight ops exercise Set/Get/Delete with default mock keyring ops.
+		injected := &OSKeyring{
+			ops: &osKeyringOps{
+				preflight: func(op string) error {
+					return checkDarwinKeychainAvailable(op, darwinKeychainOps{
+						homeDir: func() (string, error) { return home, nil },
+						stat:    os.Lstat,
+						defaultKeychain: func(context.Context) ([]byte, error) {
+							return []byte("    \"" + loginDB + "\"\n"), nil
+						},
+					})
+				},
+			},
+		}
+		require.NoError(t, injected.Set(KeyringService, KeyringMasterKeyAccount, "injected-val"))
+		gotInjected, err := injected.Get(KeyringService, KeyringMasterKeyAccount)
+		require.NoError(t, err)
+		assert.Equal(t, "injected-val", gotInjected)
+		require.NoError(t, injected.Delete(KeyringService, KeyringMasterKeyAccount))
 	})
 
 	if runtime.GOOS == "darwin" {
