@@ -5,7 +5,7 @@ weight: 70
 
 # REST API Server Tutorial
 
-This tutorial walks you through starting scafctl's REST API server and interacting with its endpoints. The API mirrors all major CLI features — solutions, providers, catalogs, schemas, eval, config, and more — over HTTP with OpenAPI documentation.
+This tutorial walks you through starting scafctl's REST API server and interacting with its endpoints. The API mirrors all major CLI features -- solutions, providers, catalogs, schemas, eval, config, and more -- over HTTP with OpenAPI documentation.
 
 ## Prerequisites
 
@@ -13,6 +13,14 @@ This tutorial walks you through starting scafctl's REST API server and interacti
 - curl or any HTTP client for testing
 
 ## Quick Start
+
+> [!TIP]
+> **Ready-made lab files:** Materialize `api-server-config.yaml` and `demo-solution.yaml` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=operations/serve
+> cd scafctl-tutorials/operations/serve
+> ~~~
 
 ### Start the Server
 
@@ -25,7 +33,7 @@ The server starts on `http://localhost:8080` by default.
 ### Verify It Works
 
 ```bash
-# Root endpoint — lists available API links
+# Root endpoint -- lists available API links
 curl http://localhost:8080/
 
 # Health check
@@ -58,9 +66,11 @@ scafctl serve --enable-tls --tls-cert cert.pem --tls-key key.pem
 
 ### Configuration File
 
-The API server can be fully configured via the scafctl config file:
+The API server can be configured via `api-server-config.yaml` in the `operations/serve` lab folder (or in your `~/.config/scafctl/config.yaml`):
 
+<!-- tutorial-file: operations/serve/api-server-config.yaml -->
 ```yaml
+version: 1
 apiServer:
   host: "127.0.0.1"   # use 0.0.0.0 to expose publicly
   port: 8080
@@ -69,7 +79,7 @@ apiServer:
   requestTimeout: "60s"
   idleTimeout: "60s"          # keep-alive idle timeout
   maxHeaderBytes: 1048576     # 1MB request header cap
-  maxRequestSize: 10485760  # 10MB
+  maxRequestSize: 10485760    # 10MB
 
   # DNS-rebinding protection: permitted Host header values.
   # An EMPTY list accepts any Host. Set this when exposing the server.
@@ -77,6 +87,8 @@ apiServer:
   # bare apex -- list that separately). Applies to /v1/* only --
   # /health and /metrics stay exempt so k8s probes keep working.
   allowedHosts:
+    - "localhost"
+    - "127.0.0.1"
     - "api.example.com"
 
   compression:
@@ -109,32 +121,102 @@ apiServer:
     includePII: false
     trustProxy: false
 ```
+<!-- /tutorial-file -->
+
+Validate the config and start the server with it:
+
+```shell
+scafctl config validate api-server-config.yaml
+scafctl serve --config api-server-config.yaml
+```
 
 ## API Endpoints
 
 ### Solutions
+
+By default, `scafctl serve` loads solutions from configured catalogs and URLs rather than arbitrary local filesystem paths. First package the lab's `demo-solution.yaml` into your local catalog:
+
+<!-- tutorial-file: operations/serve/demo-solution.yaml -->
+```yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: demo-solution
+  version: 1.0.0
+  description: Sample solution for exercising REST API lint, render, and dryrun endpoints
+
+spec:
+  resolvers:
+    name:
+      type: string
+      description: Name to greet
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: name
+              default: World
+
+    greeting:
+      type: string
+      description: Computed greeting message
+      dependsOn:
+        - name
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: '"Hello, " + _.name + "!"'
+
+  workflow:
+    actions:
+      greet:
+        provider: message
+        description: Display the computed greeting
+        inputs:
+          message:
+            expr: "_.greeting"
+          type: success
+
+  testing:
+    cases:
+      render-greeting:
+        description: Verify greeting resolver renders parameter input
+        command: [run, resolver]
+        args: ["-o", "json", "-r", "name=API"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.greeting == "Hello, API!"
+```
+<!-- /tutorial-file -->
+
+```shell
+scafctl package solution -f demo-solution.yaml
+```
+
+Then query the solution endpoints using the catalog reference `demo-solution@1.0.0`:
 
 ```bash
 # List available solutions
 curl http://localhost:8080/v1/solutions
 
 # List with CEL filter
-curl 'http://localhost:8080/v1/solutions?filter=item.name.startsWith("my-")'
+curl 'http://localhost:8080/v1/solutions?filter=item.name.startsWith("demo-")'
 
 # Lint a solution
 curl -X POST http://localhost:8080/v1/solutions/lint \
   -H "Content-Type: application/json" \
-  -d '{"path": "./my-solution"}'
+  -d '{"path": "demo-solution@1.0.0"}'
 
 # Render a solution
 curl -X POST http://localhost:8080/v1/solutions/render \
   -H "Content-Type: application/json" \
-  -d '{"path": "./my-solution", "inputs": {"name": "test"}}'
+  -d '{"path": "demo-solution@1.0.0", "params": {"name": "test"}}'
 
 # Run a solution (dry-run)
 curl -X POST http://localhost:8080/v1/solutions/dryrun \
   -H "Content-Type: application/json" \
-  -d '{"path": "./my-solution", "inputs": {"name": "test"}}'
+  -d '{"path": "demo-solution@1.0.0", "verbose": true}'
 ```
 
 ### Providers

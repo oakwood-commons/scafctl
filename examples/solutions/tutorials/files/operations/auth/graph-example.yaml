@@ -1,0 +1,18 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: graph-example
+  version: 1.0.0
+
+spec:
+  resolvers:
+    me:
+      type: object
+      resolve:
+        with:
+          - provider: http
+            inputs:
+              url: "https://graph.microsoft.com/v1.0/me"
+              method: GET
+              authProvider: entra
+              scope: "https://graph.microsoft.com/.default"

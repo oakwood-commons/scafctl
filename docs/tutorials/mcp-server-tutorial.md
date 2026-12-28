@@ -5,7 +5,7 @@ weight: 65
 
 # MCP Server Tutorial
 
-This tutorial walks you through setting up scafctl's Model Context Protocol (MCP) server so that AI agents — GitHub Copilot, Claude, Cursor, Windsurf, and others — can discover and invoke scafctl tools programmatically.
+This tutorial walks you through setting up scafctl's Model Context Protocol (MCP) server so that AI agents -- GitHub Copilot, Claude, Cursor, Windsurf, and others -- can discover and invoke scafctl tools programmatically.
 
 ## Prerequisites
 
@@ -16,21 +16,29 @@ This tutorial walks you through setting up scafctl's Model Context Protocol (MCP
 
 The MCP server is a **local process** that translates between the AI agent's JSON-RPC protocol and scafctl's Go library functions. When an AI agent decides to use a tool (e.g., "lint this solution"), it sends a structured request to the MCP server, which calls the same code that the CLI commands use and returns structured JSON results.
 
-Most tools exposed by the MCP server are **read-only** — they inspect, validate, evaluate, and list. A few tools (`preview_resolvers`, `run_solution_tests`, `render_solution`) execute solution code which may have side effects depending on the providers used (e.g., exec, http).
+Most tools exposed by the MCP server are **read-only** -- they inspect, validate, evaluate, and list. A few tools (`preview_resolvers`, `run_solution_tests`, `render_solution`) execute solution code which may have side effects depending on the providers used (e.g., exec, http).
 
 ```
 AI Agent (Copilot, Claude, etc.)
-    │
-    │  JSON-RPC 2.0 over stdio
-    ▼
+    |
+    |  JSON-RPC 2.0 over stdio
+    v
 scafctl mcp serve
-    │
-    │  Direct Go function calls
-    ▼
+    |
+    |  Direct Go function calls
+    v
 scafctl libraries (solution, provider, CEL, catalog, auth)
 ```
 
 ## 1. Getting Started
+
+> [!TIP]
+> **Ready-made lab files:** Materialize editor MCP configs (`vscode-mcp.json`, `claude-desktop-config.json`, `cursor-mcp.json`, `windsurf-mcp.json`) and the sample `solution.yaml` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=operations/mcp-server
+> cd scafctl-tutorials/operations/mcp-server
+> ~~~
 
 ### Verify the MCP Server
 
@@ -94,8 +102,9 @@ The server listens on stdin/stdout for JSON-RPC 2.0 messages. Press `Ctrl+C` to 
 
 ### Option A: Project-Level Configuration (Recommended)
 
-Create `.vscode/mcp.json` in your project root:
+Create `.vscode/mcp.json` in your project root (or copy `vscode-mcp.json` from `operations/mcp-server`):
 
+<!-- tutorial-file: operations/mcp-server/vscode-mcp.json -->
 ```json
 {
   "servers": {
@@ -107,10 +116,11 @@ Create `.vscode/mcp.json` in your project root:
   }
 }
 ```
+<!-- /tutorial-file -->
 
 ### Option B: User-Level Configuration
 
-Add to your VS Code `settings.json` (`Cmd+Shift+P` → "Preferences: Open User Settings (JSON)"):
+Add to your VS Code `settings.json` (`Cmd+Shift+P` -> "Preferences: Open User Settings (JSON)"):
 
 ```json
 {
@@ -128,18 +138,19 @@ Add to your VS Code `settings.json` (`Cmd+Shift+P` → "Preferences: Open User S
 
 ### Verify in VS Code
 
-1. Reload the VS Code window (`Cmd+Shift+P` → "Developer: Reload Window")
+1. Reload the VS Code window (`Cmd+Shift+P` -> "Developer: Reload Window")
 2. Open the Copilot chat panel
 3. The scafctl tools should appear in the tool picker (click the tool icon in the chat input)
 4. Try asking Copilot: *"List my available providers"*
 
 ## 3. Claude Desktop Setup
 
-Add to your Claude Desktop configuration file:
+Add to your Claude Desktop configuration file (same contents as `claude-desktop-config.json`):
 
 - **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
 - **Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
 
+<!-- tutorial-file: operations/mcp-server/claude-desktop-config.json -->
 ```json
 {
   "mcpServers": {
@@ -150,13 +161,15 @@ Add to your Claude Desktop configuration file:
   }
 }
 ```
+<!-- /tutorial-file -->
 
 Restart Claude Desktop. The scafctl tools will appear in the tool menu (hammer icon).
 
 ## 4. Cursor Setup
 
-Create `.cursor/mcp.json` in your project root:
+Create `.cursor/mcp.json` in your project root (or copy `cursor-mcp.json`):
 
+<!-- tutorial-file: operations/mcp-server/cursor-mcp.json -->
 ```json
 {
   "mcpServers": {
@@ -167,13 +180,15 @@ Create `.cursor/mcp.json` in your project root:
   }
 }
 ```
+<!-- /tutorial-file -->
 
 Restart Cursor. The tools will be available in the AI chat.
 
 ## 5. Windsurf Setup
 
-Create `.windsurf/mcp.json` in your project root:
+Create `.windsurf/mcp.json` in your project root (or copy `windsurf-mcp.json`):
 
+<!-- tutorial-file: operations/mcp-server/windsurf-mcp.json -->
 ```json
 {
   "mcpServers": {
@@ -184,6 +199,7 @@ Create `.windsurf/mcp.json` in your project root:
   }
 }
 ```
+<!-- /tutorial-file -->
 
 Restart Windsurf to pick up the configuration.
 
@@ -191,25 +207,14 @@ Restart Windsurf to pick up the configuration.
 
 Once connected, your AI agent can use scafctl tools through natural conversation. This section walks through each tool with a concrete example you can follow along with.
 
-### Setup: Create a Sample Solution
+### Setup: Use the Sample Solution
 
-Most examples below reference a solution file. Create `mcp-demo/solution.yaml` in your project:
+Most examples below reference `solution.yaml` from the materialized `operations/mcp-server` lab folder (`scafctl run solution tutorials track=operations/mcp-server`):
 
-```bash
-mkdir -p mcp-demo
-```
+> [!IMPORTANT]
+> **MCP working directory:** An editor-launched MCP server uses the editor's open workspace root as its working directory -- running `cd scafctl-tutorials/operations/mcp-server` in a terminal does not move it. Because the examples below pass a relative `"solution.yaml"` path (`inspect_solution`, `lint_solution`, `render_solution`, `package_solution`, `run_solution`), open `./scafctl-tutorials/operations/mcp-server` as your editor workspace (with `.vscode/mcp.json`, `.cursor/mcp.json`, or `.windsurf/mcp.json` inside that folder), or pass the lab folder's absolute path as the `cwd` parameter on tool calls (see [Working Directory (`cwd`) Parameter](#working-directory-cwd-parameter)). Without one of those, relative `"solution.yaml"` calls target the wrong file or fail to load.
 
-You can copy the pre-built example or create it from scratch:
-
-```bash
-# Option A: Copy the example file
-cp examples/mcp/tutorial-solution.yaml mcp-demo/solution.yaml
-
-# Option B: Create it manually (paste the YAML below)
-```
-
-Paste this into `mcp-demo/solution.yaml`:
-
+<!-- tutorial-file: operations/mcp-server/solution.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -235,9 +240,7 @@ spec:
           - provider: parameter
             inputs:
               key: username
-          - provider: static
-            inputs:
-              value: World
+              default: World
       validate:
         with:
           - provider: validation
@@ -253,9 +256,7 @@ spec:
           - provider: parameter
             inputs:
               key: style
-          - provider: static
-            inputs:
-              value: friendly
+              default: friendly
       transform:
         with:
           - provider: cel
@@ -271,9 +272,6 @@ spec:
     message:
       description: Composed greeting message
       type: string
-      dependsOn:
-        - username
-        - style
       resolve:
         with:
           - provider: cel
@@ -304,7 +302,26 @@ spec:
               rslvr: username
             style:
               rslvr: style
+
+  testing:
+    cases:
+      greet-default:
+        description: Verify default greeting resolvers resolve cleanly
+        command: [run, resolver]
+        args: ["-o", "json"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.message == "Hello, World! Welcome!"
+
+      greet-formal:
+        description: Verify formal greeting style transformation and message composition
+        command: [run, resolver]
+        args: ["-o", "json", "-r", "username=Alice", "-r", "style=FORMAL"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.message == "Good day, Alice."
 ```
+<!-- /tutorial-file -->
 
 ### List Available Providers
 
@@ -315,7 +332,7 @@ No files needed -- this tool lists both built-in and official providers.
 
 The AI calls `list_providers` and returns something like:
 
-```
+~~~
 Here are the available solution providers:
 
 | Name        | Source   | Category    | Capabilities       |
@@ -346,18 +363,18 @@ Here are the available solution providers:
 22 providers available (11 built-in, 11 official). Use `get_provider_schema`
 with a specific provider name to see its full input schema and examples.
 Official providers are auto-fetched from the OCI catalog on first use.
-```
+~~~
 
 ### Inspect a Solution
 
-Uses the `mcp-demo/solution.yaml` file created above.
+Uses the `solution.yaml` file in the `operations/mcp-server` lab folder.
 
 > [!NOTE]
 > **You:** "Explain what the greeting-service solution does"
 
-The AI calls `inspect_solution` with `path: "mcp-demo/solution.yaml"` and returns something like:
+The AI calls `inspect_solution` with `path: "solution.yaml"` and returns something like:
 
-```
+~~~
 ## greeting-service v1.0.0
 
 **Description:** A simple greeting service that demonstrates resolvers,
@@ -370,11 +387,11 @@ validation, and actions.
 
 | Resolver | Type   | Description                  | Providers              |
 |----------|--------|------------------------------|------------------------|
-| username | string | Name of the person to greet  | parameter → static     |
-| style    | string | Greeting style               | parameter → static     |
+| username | string | Name of the person to greet  | parameter              |
+| style    | string | Greeting style               | parameter              |
 | message  | string | Composed greeting message    | cel                    |
 
-- `message` depends on: username, style
+- `message` depends on: username, style (inferred from CEL)
 - `username` validates via regex: `^[A-Za-z ]{1,50}$`
 - `style` validates via CEL: `__self in ["friendly", "formal", "casual"]`
 
@@ -384,34 +401,34 @@ validation, and actions.
 |--------|----------|----------------------------------|------------|
 | greet  | exec     | Print the greeting to the console|            |
 | log    | static   | Log the greeting event           | greet      |
-```
+~~~
 
 ### Validate a Solution
 
-Uses the `mcp-demo/solution.yaml` file created above.
+Uses the `solution.yaml` file in the `operations/mcp-server` lab folder.
 
 > [!NOTE]
-> **You:** "Validate my mcp-demo/solution.yaml file"
+> **You:** "Validate my solution.yaml file"
 
-The AI calls `lint_solution` with `file: "mcp-demo/solution.yaml"` and returns something like:
+The AI calls `lint_solution` with `file: "solution.yaml"` and returns something like:
 
 ```
-✅ Validation passed — no errors or warnings found in mcp-demo/solution.yaml.
+[ok] Validation passed -- no errors or warnings found in solution.yaml.
 
 The solution "greeting-service" (v1.0.0) is well-formed with 3 resolvers
 and 2 actions.
 ```
 
-To see what lint findings look like, you can also try validating the intentionally broken example:
+To see what lint findings look like, try removing `description` from `username` or adding an unused resolver in a copy of `solution.yaml` and asking the AI to lint it again, or check a broken CEL expression with `validate_expression`:
 
 > [!NOTE]
-> **You:** "Lint the file examples/solutions/bad-solution-yaml/solution.yaml"
+> **You:** "Validate the CEL expression `_.missing +` against solution.yaml"
 
-The AI calls `lint_solution` and returns structured findings with severity, location, and descriptions for each issue.
+The AI calls `validate_expression` (or `lint_solution` on the edited copy) and returns structured findings with severity, location, and descriptions for each issue.
 
 ### Evaluate a CEL Expression
 
-No files needed — you provide the expression and data inline.
+No files needed -- you provide the expression and data inline.
 
 > [!NOTE]
 > **You:** "Evaluate this CEL expression with sample data: `_.items.filter(i, i.enabled).map(i, i.name)`"
@@ -446,20 +463,20 @@ No files needed.
 
 The AI calls `list_cel_functions` with `custom_only: true` and returns something like:
 
-```
+~~~
 Here are the custom scafctl CEL functions for string manipulation:
 
-- **lowerAscii(string) → string** — Convert to lowercase
-- **upperAscii(string) → string** — Convert to uppercase
-- **trim(string) → string** — Remove leading/trailing whitespace
-- **contains(string, string) → bool** — Check substring
-- **replace(string, string, string) → string** — Replace occurrences
-- **split(string, string) → list(string)** — Split by delimiter
-- **join(list(string), string) → string** — Join with delimiter
+- **lowerAscii(string) -> string** -- Convert to lowercase
+- **upperAscii(string) -> string** -- Convert to uppercase
+- **trim(string) -> string** -- Remove leading/trailing whitespace
+- **contains(string, string) -> bool** -- Check substring
+- **replace(string, string, string) -> string** -- Replace occurrences
+- **split(string, string) -> list(string)** -- Split by delimiter
+- **join(list(string), string) -> string** -- Join with delimiter
 ...
 
 Use `evaluate_cel` to test any of these interactively.
-```
+~~~
 
 ### Discover Context Variables
 
@@ -500,27 +517,27 @@ No files needed.
 
 The AI calls `list_go_template_functions` and returns something like:
 
-```
+~~~
 Here are some Go template functions for string manipulation:
 
 **Sprig Functions:**
-- **upper** — Convert to uppercase
-- **lower** — Convert to lowercase
-- **title** — Convert to title case
-- **trim** / **trimAll** / **trimPrefix** / **trimSuffix** — Trim whitespace or characters
-- **replace** — Replace occurrences of a substring
-- **camelcase** / **snakecase** / **kebabcase** — Case conversions
-- **contains** / **hasPrefix** / **hasSuffix** — String tests
+- **upper** -- Convert to uppercase
+- **lower** -- Convert to lowercase
+- **title** -- Convert to title case
+- **trim** / **trimAll** / **trimPrefix** / **trimSuffix** -- Trim whitespace or characters
+- **replace** -- Replace occurrences of a substring
+- **camelcase** / **snakecase** / **kebabcase** -- Case conversions
+- **contains** / **hasPrefix** / **hasSuffix** -- String tests
 
 **Custom Functions:**
-- **toHcl** — Convert a Go object to HCL format
-- **toYaml** — Encode a Go value as a YAML string
-- **fromYaml** — Decode a YAML string into a map
-- **mustToYaml** — Same as toYaml (errors propagate in Go templates)
-- **mustFromYaml** — Same as fromYaml (errors propagate in Go templates)
+- **toHcl** -- Convert a Go object to HCL format
+- **toYaml** -- Encode a Go value as a YAML string
+- **fromYaml** -- Decode a YAML string into a map
+- **mustToYaml** -- Same as toYaml (errors propagate in Go templates)
+- **mustFromYaml** -- Same as fromYaml (errors propagate in Go templates)
 
 Use `evaluate_go_template` to test any of these interactively.
-```
+~~~
 
 You can also filter to specific categories:
 
@@ -557,65 +574,65 @@ Found 2 solutions in your local catalog:
 
 ### Check Authentication
 
-No files needed — this inspects your current auth state.
+No files needed -- this inspects your current auth state.
 
 > [!NOTE]
 > **You:** "Am I authenticated for any services?"
 
 The AI calls `auth_status` and returns something like:
 
-```
+~~~
 You have 2 authenticated auth handlers:
 
-✅ gcp (Google Cloud Platform)
+[ok] gcp (Google Cloud Platform)
    Identity: user | Expires: May 18, 2026
    Flows: interactive, service_principal, workload_identity, metadata
 
-✅ github (GitHub)
-   Identity: user | Username: kcloutie
+[ok] github (GitHub)
+   Identity: user | Username: octocat
    Flows: device_code, pat
 
-❌ entra (Microsoft Entra ID)
+[not-authenticated] entra (Microsoft Entra ID)
    Not authenticated
    Flows: interactive, device_code, service_principal, workload_identity
 
 Run `scafctl auth login <handler>` to authenticate.
-```
+~~~
 
 ### Render a Solution Graph
 
-Uses the `mcp-demo/solution.yaml` file created above.
+Uses the `solution.yaml` file in the `operations/mcp-server` lab folder.
 
 > [!NOTE]
-> **You:** "Show me the action graph for mcp-demo/solution.yaml"
+> **You:** "Show me the action graph for solution.yaml"
 
-The AI calls `render_solution` with `path: "mcp-demo/solution.yaml"` and `graph_type: "action"` and returns something like:
+The AI calls `render_solution` with `path: "solution.yaml"` and `graph_type: "action"` and returns something like:
 
 ```
 Action execution graph for greeting-service:
 
   greet
-    └── log
+    +-- log
 
 Execution order:
-  1. greet (exec) — Print the greeting to the console
-  2. log (static) — Log the greeting event [depends on: greet]
+  1. greet (exec) -- Print the greeting to the console
+  2. log (static) -- Log the greeting event [depends on: greet]
 ```
 
 You can also request the resolver dependency graph:
 
 > [!NOTE]
-> **You:** "Show me the resolver dependency graph for mcp-demo/solution.yaml"
+> **You:** "Show me the resolver dependency graph for solution.yaml"
 
 ```
 Resolver dependency graph:
 
-  username ──┐
-             ├──► message
-  style ─────┘
+  username --+
+             +--> message
+  style -----+
 
 Resolution order:
-  Phase 1: username, style (parallel — no dependencies)
+  Phase 1: username, style (parallel -- no dependencies)
   Phase 2: message (depends on: username, style)
 ```
 
@@ -628,10 +645,10 @@ No files needed -- you specify the provider by name. If the provider is not foun
 
 The AI calls `get_provider_schema` with `name: "exec"` and returns structured JSON with:
 
-- **Input schema** — each property has `type`, `description`, `required` (true/false), `default`, `example`, and `enum` where applicable
-- **Output schemas** — per capability (action, from, transform)
-- **Examples** — YAML usage examples for common patterns
-- **CLI usage** — auto-generated `scafctl run provider` commands
+- **Input schema** -- each property has `type`, `description`, `required` (true/false), `default`, `example`, and `enum` where applicable
+- **Output schemas** -- per capability (action, from, transform)
+- **Examples** -- YAML usage examples for common patterns
+- **CLI usage** -- auto-generated `scafctl run provider` commands
 
 ```json
 {
@@ -655,7 +672,7 @@ The AI calls `get_provider_schema` with `name: "exec"` and returns structured JS
 }
 ```
 
-The `required: true` field on each property makes it immediately clear which inputs are mandatory — the AI doesn't need to cross-reference a separate `required` array. The `provider://reference` resource also provides a compact overview of all providers' required inputs at once.
+The `required: true` field on each property makes it immediately clear which inputs are mandatory -- the AI doesn't need to cross-reference a separate `required` array. The `provider://reference` resource also provides a compact overview of all providers' required inputs at once.
 
 ### Example: Schema and Examples (AI-Assisted Authoring)
 
@@ -666,7 +683,7 @@ These tools help AI agents write correct solution YAML by giving them access to 
 > [!NOTE]
 > **You:** "What fields are valid in a solution YAML file?"
 
-The AI calls `get_solution_schema` and receives the full JSON Schema for the solution format — every field, type, validation rule, and description. This prevents the AI from inventing fields that don't exist.
+The AI calls `get_solution_schema` and receives the full JSON Schema for the solution format -- every field, type, validation rule, and description. This prevents the AI from inventing fields that don't exist.
 
 You can also ask about a specific section:
 
@@ -704,7 +721,7 @@ The AI calls `explain_concepts` with `name: "resolver"` and returns a detailed e
 > [!NOTE]
 > **You:** "What testing concepts does scafctl support?"
 
-The AI calls `explain_concepts` with `category: "testing"` and gets summaries for all testing-related concepts — functional testing, test sandbox, test scaffold, and test assertions.
+The AI calls `explain_concepts` with `category: "testing"` and gets summaries for all testing-related concepts -- functional testing, test sandbox, test scaffold, and test assertions.
 
 #### Inspect Solution File Dependencies and Verify Bundles
 
@@ -811,7 +828,7 @@ MCP resources are read-only data endpoints that AI agents can fetch on demand:
 | `solution://{name}/graph` | Resolver dependency graph with execution tiers, ASCII diagram, and Mermaid diagram |
 | `provider://{name}` | Detailed provider info: input schema (with required/optional per property), output schemas, examples, CLI usage |
 | `provider://reference` | Compact reference of all providers with required/optional inputs, capabilities, and descriptions |
-| `solution://{name}/tests` | Functional test cases defined in a solution's `spec.testing.cases` — test names, descriptions, assertions, tags, and configuration |
+| `solution://{name}/tests` | Functional test cases defined in a solution's `spec.testing.cases` -- test names, descriptions, assertions, tags, and configuration |
 
 ### Subscribing to Resource Updates
 
@@ -835,12 +852,12 @@ MCP prompts are predefined templates that guide AI agents through common workflo
 | `debug_solution` | Systematic debugging workflow that inspects, lints, checks schema, and renders dependency graphs. | `path` |
 | `add_resolver` | Guide for adding a resolver using a specific provider. Fetches provider schema and resolver examples. | `provider` |
 | `add_action` | Guide for adding an action to a solution's workflow. Shows all action features (retry, forEach, when, etc.). | `provider` |
-| `update_solution` | Guide for modifying an existing solution. Follows inspect → edit → lint → preview → test workflow. | `path`, `change` |
+| `update_solution` | Guide for modifying an existing solution. Follows inspect -> edit -> lint -> preview -> test workflow. | `path`, `change` |
 | `add_tests` | Guide for writing functional tests for a solution. Covers test schema, assertions, and test patterns. | `path` |
 | `compose_solution` | Guide for designing a multi-file composed solution with partial YAML files that get merged at build time. | `path`, `goal` |
-| `analyze_execution` | Analyze solution execution results — diagnose failures, performance bottlenecks, and unexpected values. | `path` |
-| `migrate_solution` | Guide for migrating a solution — add composition, extract templates, split into multiple files, add tests, or upgrade patterns. | `path`, `migration` |
-| `optimize_solution` | Analyze a solution for optimization opportunities — performance, readability, testing coverage, or all areas. | `path` |
+| `analyze_execution` | Analyze solution execution results -- diagnose failures, performance bottlenecks, and unexpected values. | `path` |
+| `migrate_solution` | Guide for migrating a solution -- add composition, extract templates, split into multiple files, add tests, or upgrade patterns. | `path`, `migration` |
+| `optimize_solution` | Analyze a solution for optimization opportunities -- performance, readability, testing coverage, or all areas. | `path` |
 
 ### Using Prompts
 
@@ -848,10 +865,10 @@ In most AI clients, prompts appear as suggested conversation starters or can be 
 
 The prompts instruct the AI to:
 
-1. **Fetch the schema first** — ensuring it uses correct field names and structure
-2. **Check available providers** — so it picks real providers, not invented ones
-3. **Reference examples** — for practical patterns and best practices
-4. **Follow validation rules** — respecting field constraints like `maxLength`, `pattern`, etc.
+1. **Fetch the schema first** -- ensuring it uses correct field names and structure
+2. **Check available providers** -- so it picks real providers, not invented ones
+3. **Reference examples** -- for practical patterns and best practices
+4. **Follow validation rules** -- respecting field constraints like `maxLength`, `pattern`, etc.
 
 ## 10. Debugging
 
@@ -1065,13 +1082,13 @@ All tool errors return structured JSON with machine-readable context:
 
 Error codes include:
 
-- `INVALID_INPUT` — Bad or missing input arguments
-- `NOT_FOUND` — Requested resource doesn't exist
-- `VALIDATION_ERROR` — Content failed validation
-- `LOAD_FAILED` — Could not load or parse a file
-- `EXECUTION_FAILED` — Runtime execution error
-- `AUTH_REQUIRED` — Authentication needed
-- `CONFIG_ERROR` — Configuration issue
+- `INVALID_INPUT` -- Bad or missing input arguments
+- `NOT_FOUND` -- Requested resource doesn't exist
+- `VALIDATION_ERROR` -- Content failed validation
+- `LOAD_FAILED` -- Could not load or parse a file
+- `EXECUTION_FAILED` -- Runtime execution error
+- `AUTH_REQUIRED` -- Authentication needed
+- `CONFIG_ERROR` -- Configuration issue
 
 ### Observability Hooks
 
@@ -1166,9 +1183,9 @@ Key tools declare their output JSON Schema via `outputSchema`, enabling clients 
 
 Tool results include `ResourceLink` items that point to related MCP resources:
 
-- `inspect_solution` → links to the solution's YAML, schema, and dependency graph resources
-- `list_providers` → link to the provider quick reference resource
-- `preview_resolvers` → links to the solution and its dependency graph
+- `inspect_solution` -> links to the solution's YAML, schema, and dependency graph resources
+- `list_providers` -> link to the provider quick reference resource
+- `preview_resolvers` -> links to the solution and its dependency graph
 
 ### Content Annotations
 
@@ -1192,7 +1209,7 @@ All resource handlers have automatic panic recovery (`WithResourceRecovery`), en
 
 ## Next Steps
 
-- [Provider Reference](provider-reference.md) — Complete documentation for all built-in providers
-- [CEL Expressions Tutorial](cel-tutorial.md) — Master CEL expressions used in solutions
-- [Catalog Tutorial](catalog-tutorial.md) — Manage your local solution catalog
-- [Authentication Tutorial](auth-tutorial.md) — Set up auth for cloud providers
+- [Provider Reference](provider-reference.md) -- Complete documentation for all built-in providers
+- [CEL Expressions Tutorial](cel-tutorial.md) -- Master CEL expressions used in solutions
+- [Catalog Tutorial](catalog-tutorial.md) -- Manage your local solution catalog
+- [Authentication Tutorial](auth-tutorial.md) -- Set up auth for cloud providers

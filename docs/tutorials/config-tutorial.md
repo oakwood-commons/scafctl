@@ -22,6 +22,14 @@ scafctl uses a YAML configuration file to control application behavior including
 
 ## Quick Start
 
+> [!TIP]
+> **Ready-made lab files:** Materialize the sample configuration files (`minimal-config.yaml` and `server-delegation-config.yaml`) into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=operations/config
+> cd scafctl-tutorials/operations/config
+> ~~~
+
 ### 1. Initialize Configuration
 
 Create a new config file:
@@ -166,8 +174,9 @@ scafctl catalog remote default my-catalog
 # Validate current config
 scafctl config validate
 
-# Validate a specific file
-scafctl config validate path/to/config.yaml
+# Validate a specific file from the lab folder
+scafctl config validate minimal-config.yaml
+scafctl config validate server-delegation-config.yaml
 ```
 
 ### View Config Schema
@@ -239,7 +248,7 @@ scafctl config paths --platform linux
 Typical output:
 
 ```
- 💡 scafctl Paths
+ scafctl Paths
 Platform: darwin/arm64
 Config:      ~/.config/scafctl/config.yaml
 Secrets:     ~/.local/share/scafctl/secrets
@@ -250,7 +259,7 @@ HTTP Cache:  ~/.cache/scafctl/http-cache
 State:       ~/.local/state/scafctl
 Override paths with XDG environment variables or SCAFCTL_SECRETS_DIR.
 
- 💡 Config sources (merge order)
+ Config sources (merge order)
 
   1. built-in defaults
   2. ~/.config/scafctl/config.d/10-telemetry.yaml
@@ -341,8 +350,9 @@ Symlinked config files (for example, managed by dotfile tools such as `chezmoi`,
 
 ### Minimal Config
 
-See [examples/config/minimal-config.yaml](../../examples/config/minimal-config.yaml):
+See `minimal-config.yaml` in the materialized `operations/config` lab folder:
 
+<!-- tutorial-file: operations/config/minimal-config.yaml -->
 ```yaml
 version: 1
 settings:
@@ -354,10 +364,11 @@ catalogs:
     type: filesystem
     path: ~/scafctl-catalog/
 ```
+<!-- /tutorial-file -->
 
 ### Full Config
 
-See [examples/config/full-config.yaml](../../examples/config/full-config.yaml) for a complete reference with all options documented.
+See [examples/config/full-config.yaml](https://github.com/oakwood-commons/scafctl/blob/main/examples/config/full-config.yaml) for a complete reference with all options documented.
 
 ## Common Workflows
 
@@ -472,6 +483,45 @@ apiServer:
 ```
 
 By default, `allowedHeaders` is empty and `includePII` is `false`. Credential-bearing headers (`Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Authorization`, and `X-Authorization-*`) are always blocked.
+
+### Complete Server Delegation Config
+
+The `server-delegation-config.yaml` file in the `operations/config` lab folder combines server-mode Entra auth, token pass-through, and inbound request context into a single validatable config:
+
+<!-- tutorial-file: operations/config/server-delegation-config.yaml -->
+```yaml
+version: 1
+apiServer:
+  auth:
+    handlers:
+      entra:
+        tenantId: "your-tenant-id"
+        clientId: "your-client-id"
+        serverFlow: "client_credentials"
+        credential:
+          clientSecret: "env://SCAFCTL_API_ENTRA_CLIENT_SECRET"
+        # Optional; omit delegated to deny delegation
+        delegated:
+          userFlow: "obo"
+          machine: true
+  tokenPassThrough:
+    allowedHeaders:
+      - "Github"
+      - "Artifactory"
+  requestContext:
+    allowedHeaders:
+      - "x-tenant-id"
+      - "x-correlation-id"
+    includePII: false
+    trustProxy: false
+```
+<!-- /tutorial-file -->
+
+Validate it:
+
+```shell
+scafctl config validate server-delegation-config.yaml
+```
 
 For a complete guide, see [API Mode Authentication](api-authentication.md).
 

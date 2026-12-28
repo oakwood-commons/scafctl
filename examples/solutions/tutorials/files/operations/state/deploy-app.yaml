@@ -1,0 +1,37 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: deploy-app
+  version: 1.0.0
+
+state:
+  enabled: true
+  load:
+    provider: file
+    inputs:
+      path: ".scafctl/state.json"
+  save:
+    - extends: load                       # full document back to the load file
+    - provider: file
+      format: intent
+      inputs:
+        path: "intent/sandbox.json"
+
+spec:
+  resolvers:
+    app_name:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: "app_name"
+
+    cluster_id:
+      type: string
+      immutable: true
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: "cluster_id"

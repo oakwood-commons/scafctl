@@ -1,0 +1,49 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: demo-solution
+  version: 1.0.0
+  description: Sample solution for exercising REST API lint, render, and dryrun endpoints
+
+spec:
+  resolvers:
+    name:
+      type: string
+      description: Name to greet
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: name
+              default: World
+
+    greeting:
+      type: string
+      description: Computed greeting message
+      dependsOn:
+        - name
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: '"Hello, " + _.name + "!"'
+
+  workflow:
+    actions:
+      greet:
+        provider: message
+        description: Display the computed greeting
+        inputs:
+          message:
+            expr: "_.greeting"
+          type: success
+
+  testing:
+    cases:
+      render-greeting:
+        description: Verify greeting resolver renders parameter input
+        command: [run, resolver]
+        args: ["-o", "json", "-r", "name=API"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.greeting == "Hello, API!"
