@@ -217,12 +217,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: environment
-          - provider: static
-            inputs:
-              value: staging
+              default: staging
 
   workflow:
     actions:

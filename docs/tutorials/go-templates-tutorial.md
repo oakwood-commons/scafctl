@@ -155,9 +155,7 @@ spec:
           - provider: parameter
             inputs:
               key: env
-          - provider: static
-            inputs:
-              value: "development"
+              default: "development"
 
     app_name:
       type: string
@@ -200,7 +198,7 @@ spec:
 ```
 <!-- /tutorial-file -->
 
-The `environment` resolver tries the `parameter` provider first (looking for a `-r env=<value>` flag). If no parameter is supplied, it falls back to the `static` provider and defaults to `"development"`.
+The `environment` resolver reads the `env` parameter (passed via `-r env=<value>`) and defaults to `"development"` when no parameter is supplied.
 
 ### Step 2: Run with the Default Environment
 

@@ -115,12 +115,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: user_name
-          - provider: static
-            inputs:
-              value: "World"
+              default: "World"
 
     greeting:
       type: string
@@ -269,24 +266,18 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: env
-          - provider: static
-            inputs:
-              value: development
+              default: development
 
     port:
       type: int
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: port
-          - provider: static
-            inputs:
-              value: 8080
+              default: 8080
 
     base_url:
       type: string
@@ -365,12 +356,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: input
-          - provider: static
-            inputs:
-              value: "  Hello World  "
+              default: "  Hello World  "
       transform:
         with:
           - provider: cel
@@ -484,12 +472,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: port
-          - provider: static
-            inputs:
-              value: 8080
+              default: 8080
       validate:
         with:
           - provider: validation
@@ -544,12 +529,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: email
-          - provider: static
-            inputs:
-              value: "user@example.com"
+              default: "user@example.com"
       validate:
         with:
           - provider: validation
@@ -620,12 +602,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: appName
-          - provider: static
-            inputs:
-              value: my-app
+              default: my-app
       validate:
         with:
           # Always enforced: lowercase, alphanumeric with hyphens.
@@ -646,12 +625,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: env
-          - provider: static
-            inputs:
-              value: development
+              default: development
 ```
 <!-- /tutorial-file -->
 
@@ -686,12 +662,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: env
-          - provider: static
-            inputs:
-              value: development
+              default: development
 
     # Only runs in production
     prod_secrets:
@@ -1140,12 +1113,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: env
-          - provider: static
-            inputs:
-              value: development
+              default: development
 
     database_url:
       type: string

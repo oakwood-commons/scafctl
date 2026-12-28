@@ -14,9 +14,7 @@ spec:
           - provider: parameter
             inputs:
               key: region
-          - provider: static
-            inputs:
-              value: us-east
+              default: us-east
 
     regionTable:
       type: any

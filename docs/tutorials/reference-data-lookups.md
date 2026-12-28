@@ -70,9 +70,7 @@ spec:
           - provider: parameter
             inputs:
               key: region
-          - provider: static
-            inputs:
-              value: us-east
+              default: us-east
 
     regionTable:
       type: any
@@ -133,9 +131,7 @@ spec:
           - provider: parameter
             inputs:
               key: region
-          - provider: static
-            inputs:
-              value: us-east
+              default: us-east
 
     # `file` read with `parse: json` returns the parsed value in `.object`.
     regionsFile:
@@ -181,9 +177,7 @@ spec:
           - provider: parameter
             inputs:
               key: region
-          - provider: static
-            inputs:
-              value: us-east
+              default: us-east
 
     # `http` returns { success, statusCode, body, headers } -- do not set `type: string`.
     regionsResponse:

@@ -11,12 +11,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: input
-          - provider: static
-            inputs:
-              value: "  Hello World  "
+              default: "  Hello World  "
       transform:
         with:
           - provider: cel

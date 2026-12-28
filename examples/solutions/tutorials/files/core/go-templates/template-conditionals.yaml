@@ -13,9 +13,7 @@ spec:
           - provider: parameter
             inputs:
               key: env
-          - provider: static
-            inputs:
-              value: "development"
+              default: "development"
 
     app_name:
       type: string

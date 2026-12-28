@@ -5,7 +5,7 @@ This lab folder contains the runnable solutions for the Resolver Tutorial.
 ## Files
 
 - `hello.yaml`: Minimal static resolver example.
-- `greet.yaml` + `params.yaml`: Parameterized greeting with fallback and parameter file.
+- `greet.yaml` + `params.yaml`: Parameterized greeting with default value and parameter file.
 - `config.yaml`: Auto-inferred resolver dependencies across phases.
 - `transform.yaml` / `enrich.yaml`: Multi-step value transformation pipelines.
 - `validated-config.yaml` / `email-validator.yaml` / `conditional-validation.yaml`: Validation rules and error aggregation.

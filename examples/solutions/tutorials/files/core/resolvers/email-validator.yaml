@@ -11,12 +11,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: email
-          - provider: static
-            inputs:
-              value: "user@example.com"
+              default: "user@example.com"
       validate:
         with:
           - provider: validation

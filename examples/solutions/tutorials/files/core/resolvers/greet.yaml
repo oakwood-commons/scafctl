@@ -11,12 +11,9 @@ spec:
       resolve:
         with:
           - provider: parameter
-            continueOnError: true
             inputs:
               key: user_name
-          - provider: static
-            inputs:
-              value: "World"
+              default: "World"
 
     greeting:
       type: string
