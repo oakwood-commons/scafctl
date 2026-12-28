@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -257,6 +258,98 @@ func TestStore_Rotate(t *testing.T) {
 		assert.Equal(t, secretValue, retrieved)
 	})
 
+	t.Run("requireSecureKeyring fails closed when OS keyring becomes unavailable during rotation", func(t *testing.T) {
+		ctx := context.Background()
+		tempDir := t.TempDir()
+
+		osKr := newTestKeyring()
+		fileKr := newTestKeyring()
+		chain := newChainKeyring(
+			keyringEntry{keyring: osKr, backend: KeyringBackendOS},
+			keyringEntry{keyring: fileKr, backend: KeyringBackendFile},
+		)
+
+		store, err := New(
+			WithSecretsDir(tempDir),
+			WithKeyring(chain),
+			WithRequireSecureKeyring(true),
+			WithLogger(logr.Discard()),
+		)
+		require.NoError(t, err)
+		assert.Equal(t, KeyringBackendOS, store.KeyringBackend())
+
+		require.NoError(t, store.Set(ctx, "api-key", []byte("secret-payload")))
+		originalKey, err := GetMasterKeyFromKeyring(osKr)
+		require.NoError(t, err)
+
+		// Simulate OS keyring becoming unavailable before rotation.
+		osKr.setErr = ErrKeyringUnavailable
+		err = store.Rotate(ctx)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "requireSecureKeyring")
+
+		// File fallback must remain untouched and secrets must still decrypt with original key.
+		_, fileErr := fileKr.Get(KeyringService, KeyringMasterKeyAccount)
+		assert.ErrorIs(t, fileErr, ErrKeyNotFound)
+		currentKey, err := GetMasterKeyFromKeyring(osKr)
+		require.NoError(t, err)
+		assert.Equal(t, originalKey, currentKey)
+
+		retrieved, err := store.Get(ctx, "api-key")
+		require.NoError(t, err)
+		assert.Equal(t, []byte("secret-payload"), retrieved)
+	})
+
+	t.Run("rejects OS-to-file downgrade during rotation when requireSecureKeyring is false", func(t *testing.T) {
+		ctx := context.Background()
+		tempDir := t.TempDir()
+
+		osKr := newTestKeyring()
+		fileKr := newTestKeyring()
+		chain := newChainKeyring(
+			keyringEntry{keyring: osKr, backend: KeyringBackendOS},
+			keyringEntry{keyring: fileKr, backend: KeyringBackendFile},
+		)
+
+		s, err := New(
+			WithSecretsDir(tempDir),
+			WithKeyring(chain),
+			WithRequireSecureKeyring(false),
+			WithLogger(logr.Discard()),
+		)
+		require.NoError(t, err)
+		assert.Equal(t, KeyringBackendOS, s.KeyringBackend())
+
+		require.NoError(t, s.Set(ctx, "api-key", []byte("secret-payload")))
+
+		// Simulate OS keyring supporting Get (e.g. readable login.keychain-db) while rejecting Set (missing custom default).
+		osKr.setErr = ErrKeyringUnavailable
+		err = s.Rotate(ctx)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrKeyringUnavailable)
+
+		// File fallback must stay empty and reopening must still decrypt secrets via the unchanged OS key.
+		_, fileErr := fileKr.Get(KeyringService, KeyringMasterKeyAccount)
+		assert.ErrorIs(t, fileErr, ErrKeyNotFound)
+
+		reopenedChain := newChainKeyring(
+			keyringEntry{keyring: osKr, backend: KeyringBackendOS},
+			keyringEntry{keyring: fileKr, backend: KeyringBackendFile},
+		)
+		reopened, err := New(
+			WithSecretsDir(tempDir),
+			WithKeyring(reopenedChain),
+			WithRequireSecureKeyring(false),
+			WithLogger(logr.Discard()),
+		)
+		require.NoError(t, err)
+		assert.Equal(t, KeyringBackendOS, reopened.KeyringBackend())
+
+		retrieved, err := reopened.Get(ctx, "api-key")
+		require.NoError(t, err)
+		assert.Equal(t, []byte("secret-payload"), retrieved)
+	})
+
 	t.Run("can rotate multiple times", func(t *testing.T) {
 		ctx := context.Background()
 		tempDir := t.TempDir()
@@ -380,6 +473,65 @@ func TestStore_Rotate(t *testing.T) {
 
 		// Verify secret is still accessible
 		retrieved, err := store.Get(ctx, "secret")
+		require.NoError(t, err)
+		assert.Equal(t, []byte("value"), retrieved)
+	})
+
+	t.Run("is thread-safe under concurrent backend inspection", func(t *testing.T) {
+		ctx := context.Background()
+		tempDir := t.TempDir()
+		osKr := newTestKeyring()
+		fileKr := newTestKeyring()
+		chain := newChainKeyring(
+			keyringEntry{keyring: osKr, backend: KeyringBackendOS},
+			keyringEntry{keyring: fileKr, backend: KeyringBackendFile},
+		)
+
+		s, err := New(
+			WithSecretsDir(tempDir),
+			WithKeyring(chain),
+			WithLogger(logr.Discard()),
+		)
+		require.NoError(t, err)
+		require.NoError(t, s.Set(ctx, "secret", []byte("value")))
+
+		ctxWithStore := WithStore(ctx, s)
+		roView := ReadOnlyView(s)
+
+		var wg sync.WaitGroup
+		errs := make(chan error, 4)
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 4; i++ {
+				if rotErr := s.Rotate(ctx); rotErr != nil {
+					errs <- rotErr
+					return
+				}
+			}
+		}()
+
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for j := 0; j < 20; j++ {
+					_ = s.KeyringBackend()
+					_ = SatisfiesSecureKeyring(s, true)
+					_ = SatisfiesSecureKeyring(roView, true)
+					_ = UsableContextStore(ctxWithStore, "scafctl")
+				}
+			}()
+		}
+
+		wg.Wait()
+		close(errs)
+		for rotErr := range errs {
+			require.NoError(t, rotErr)
+		}
+
+		retrieved, err := s.Get(ctx, "secret")
 		require.NoError(t, err)
 		assert.Equal(t, []byte("value"), retrieved)
 	})

@@ -27,6 +27,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 )
 
 func TestHandleDryRunSolution(t *testing.T) {
@@ -1575,6 +1576,9 @@ spec:
 }
 
 func TestHandleDryRunSolution_OutputDirAndDefaultOutputDir(t *testing.T) {
+	zkeyring.MockInit()
+	t.Cleanup(zkeyring.MockRestore)
+
 	t.Run("expands tilde on output_dir and exposes __outputDir without creating directory", func(t *testing.T) {
 		fakeHome := t.TempDir()
 		t.Setenv("HOME", fakeHome)
@@ -1678,6 +1682,7 @@ spec:
 
 	t.Run("returns invalid input error when tilde output_dir cannot expand HOME", func(t *testing.T) {
 		t.Setenv("HOME", "")
+		t.Setenv("USERPROFILE", "")
 		srv, err := NewServer(WithServerVersion("test"))
 		require.NoError(t, err)
 

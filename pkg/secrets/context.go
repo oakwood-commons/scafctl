@@ -164,7 +164,8 @@ func SatisfiesSecureKeyring(st Store, requireSecure bool) bool {
 			return SatisfiesSecureKeyring(v.lazy, requireSecure)
 		}
 		if v.inner != nil {
-			return v.inner.keyringBackend != KeyringBackendFile && v.inner.keyringBackend != KeyringBackendEnv
+			backend := v.inner.KeyringBackend()
+			return backend != KeyringBackendFile && backend != KeyringBackendEnv
 		}
 		return SatisfiesSecureKeyring(v.ext, requireSecure)
 	case *readOnlyMetadataStore:
@@ -188,7 +189,7 @@ func isBuiltinStoreUsable(s *store, binaryName string) bool {
 	}
 	if envVal, ok := os.LookupEnv(requireSecureEnvVarNormalized(binName)); ok && strings.TrimSpace(envVal) != "" {
 		wantSecure := strings.EqualFold(strings.TrimSpace(envVal), "true")
-		if wantSecure && !s.requireSecure && s.keyringBackend != KeyringBackendOS {
+		if wantSecure && !s.requireSecure && s.KeyringBackend() != KeyringBackendOS {
 			return false
 		}
 	}

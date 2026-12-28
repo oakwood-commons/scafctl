@@ -204,26 +204,8 @@ func (s *store) initMasterKey(ctx context.Context) error {
 
 	// Store in keyring before deleting any orphaned files so a failed or refused
 	// keyring write leaves existing files intact.
-	if s.requireSecure {
-		if ck, ok := s.keyring.(*chainKeyring); ok {
-			encoded := base64.StdEncoding.EncodeToString(newKey)
-			if setErr := ck.setSecureOnly(s.keyringService, KeyringMasterKeyAccount, encoded); setErr != nil {
-				if errors.Is(setErr, ErrKeyringUnavailable) {
-					return fmt.Errorf(
-						"OS keyring is unavailable and settings.requireSecureKeyring is enabled; "+
-							"insecure keyring backend %q would be used — refusing to proceed. "+
-							"Ensure the OS keychain (Keychain/Credential Manager/Secret Service) is accessible, "+
-							"or set settings.requireSecureKeyring: false to allow insecure fallback",
-						KeyringBackendFile,
-					)
-				}
-				return fmt.Errorf("storing master key in keyring: %w", setErr)
-			}
-		} else if err := SetMasterKeyInKeyringFor(s.keyring, s.keyringService, newKey); err != nil {
-			return fmt.Errorf("storing master key in keyring: %w", err)
-		}
-	} else if err := SetMasterKeyInKeyringFor(s.keyring, s.keyringService, newKey); err != nil {
-		return fmt.Errorf("storing master key in keyring: %w", err)
+	if err := s.storeMasterKey(newKey); err != nil {
+		return err
 	}
 
 	if len(existingSecrets) > 0 && dirExists {
@@ -248,6 +230,8 @@ func (s *store) initMasterKey(ctx context.Context) error {
 
 // KeyringBackend returns the identifier of the keyring backend used.
 func (s *store) KeyringBackend() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.keyringBackend
 }
 
@@ -566,7 +550,7 @@ func (s *store) Rotate(ctx context.Context) error {
 	}
 
 	// Step 6: Update keyring with new key
-	if err := SetMasterKeyInKeyringFor(s.keyring, s.keyringService, newKey); err != nil {
+	if err := s.storeMasterKey(newKey); err != nil {
 		s.logger.Error(err, "failed to update keyring, rolling back all secrets")
 
 		// Rollback all secrets to old key
@@ -592,6 +576,39 @@ func (s *store) Rotate(ctx context.Context) error {
 
 	s.logger.Info("master key rotation completed successfully", "secrets_rotated", len(secrets))
 
+	return nil
+}
+
+func (s *store) storeMasterKey(newKey []byte) error {
+	if ck, ok := s.keyring.(*chainKeyring); ok && (s.requireSecure || s.keyringBackend == KeyringBackendOS) {
+		encoded := base64.StdEncoding.EncodeToString(newKey)
+		if setErr := ck.setSecureOnly(s.keyringService, KeyringMasterKeyAccount, encoded); setErr != nil {
+			if errors.Is(setErr, ErrKeyringUnavailable) {
+				if s.requireSecure {
+					return fmt.Errorf(
+						"OS keyring is unavailable and settings.requireSecureKeyring is enabled; "+
+							"insecure keyring backend %q would be used — refusing to proceed. "+
+							"Ensure the OS keychain (Keychain/Credential Manager/Secret Service) is accessible, "+
+							"or set settings.requireSecureKeyring: false to allow insecure fallback",
+						KeyringBackendFile,
+					)
+				}
+				return fmt.Errorf(
+					"refusing to downgrade master key from %q keyring to fallback backend %q: %w",
+					KeyringBackendOS, KeyringBackendFile, setErr,
+				)
+			}
+			return fmt.Errorf("storing master key in keyring: %w", setErr)
+		}
+		s.keyringBackend = ck.Backend()
+		return nil
+	}
+	if err := SetMasterKeyInKeyringFor(s.keyring, s.keyringService, newKey); err != nil {
+		return fmt.Errorf("storing master key in keyring: %w", err)
+	}
+	if ck, ok := s.keyring.(*chainKeyring); ok {
+		s.keyringBackend = ck.Backend()
+	}
 	return nil
 }
 

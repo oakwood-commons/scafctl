@@ -358,6 +358,12 @@ func BenchmarkCommandLogin(b *testing.B) {
 
 // TestRunCatalogLogin_DirectCredentials tests the direct credential path via runCatalogLogin.
 func TestRunCatalogLogin_DirectCredentials(t *testing.T) {
+	fakeHome := t.TempDir()
+	kcDir := filepath.Join(fakeHome, "Library", "Keychains")
+	require.NoError(t, os.MkdirAll(kcDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(kcDir, "login.keychain-db"), []byte{}, 0o600))
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 
@@ -399,7 +405,14 @@ func TestRunCatalogLogin_NoUsernameNoHandler(t *testing.T) {
 
 // TestRunDirectCredentialLogin_Success tests successful direct credential login.
 func TestRunDirectCredentialLogin_Success(t *testing.T) {
+	fakeHome := t.TempDir()
+	kcDir := filepath.Join(fakeHome, "Library", "Keychains")
+	require.NoError(t, os.MkdirAll(kcDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(kcDir, "login.keychain-db"), []byte{}, 0o600))
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
 
 	ctx := newCatalogTestCtx(t)
 	w := writerFromCtx(ctx)
@@ -684,7 +697,10 @@ func TestRunCatalogLogin_RequireSecureKeyringFailsClosed(t *testing.T) {
 	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
 	t.Cleanup(func() { zkeyring.MockInit() })
 
+	fakeHome := t.TempDir()
 	cfgHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
 	t.Setenv("XDG_CONFIG_HOME", cfgHome)
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "")

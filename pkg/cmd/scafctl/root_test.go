@@ -1151,6 +1151,7 @@ func TestRoot_SolutionDiscoveryFileNames(t *testing.T) {
 	t.Cleanup(func() {
 		_, resetCleanup := Root(nil)
 		resetCleanup()
+		zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
 	})
 	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
 	t.Setenv("XDG_DATA_HOME", t.TempDir())

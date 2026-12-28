@@ -39,6 +39,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 )
 
 // testRegistry creates a registry with built-in static provider for CLI tests
@@ -1045,6 +1046,9 @@ func TestSolutionOptions_resolveOutputDir(t *testing.T) {
 }
 
 func TestSolutionOptions_resolveOutputDir_HomeExpansion(t *testing.T) {
+	zkeyring.MockInit()
+	t.Cleanup(zkeyring.MockRestore)
+
 	fakeHome := t.TempDir()
 	t.Setenv("HOME", fakeHome)
 	t.Setenv("USERPROFILE", fakeHome)

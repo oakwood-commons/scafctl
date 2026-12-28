@@ -117,10 +117,13 @@ func TestRootOptions_AuthPageRendererAndAlternateBinaryName(t *testing.T) {
 
 	t.Run("Root wires BinaryName and AuthPageRenderer into customOAuth2 interactive login", func(t *testing.T) {
 		tmpDir := t.TempDir()
+		homeDir := filepath.Join(tmpDir, "home")
+		t.Setenv("HOME", homeDir)
+		t.Setenv("USERPROFILE", homeDir)
 		t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, "cfg"))
 		t.Setenv("XDG_DATA_HOME", filepath.Join(tmpDir, "data"))
 		t.Setenv("XDG_CACHE_HOME", filepath.Join(tmpDir, "cache"))
-		t.Setenv("MYCLI_SECRETS_KEY", "test-passphrase-for-mycli")
+		t.Setenv("MYCLI_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
 
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")

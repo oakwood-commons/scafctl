@@ -371,10 +371,15 @@ func TestNewCredentialStore_BinaryNameAndContext(t *testing.T) {
 	zkeyring.MockInit()
 	t.Cleanup(func() { zkeyring.MockInit() })
 
+	fakeHome := t.TempDir()
+	kcDir := filepath.Join(fakeHome, "Library", "Keychains")
+	require.NoError(t, os.MkdirAll(kcDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(kcDir, "login.keychain-db"), []byte{}, 0o600))
 	t.Setenv("SCAFCTL_REGISTRY_USERNAME", "")
 	t.Setenv("SCAFCTL_REGISTRY_PASSWORD", "")
 	t.Setenv("DOCKER_CONFIG", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 
 	t.Run("NewCredentialStoreFromContext reuses context secrets.Store and binaryName", func(t *testing.T) {
@@ -408,6 +413,7 @@ func TestNewCredentialStore_BinaryNameAndContext(t *testing.T) {
 		t.Setenv("XDG_DATA_HOME", dataHome)
 
 		origApp := paths.AppName()
+		t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "false")
 		ss, err := secrets.New(secrets.WithBinaryName("mycli"))
 		require.NoError(t, err)
 		ns := NewNativeCredentialStoreFor("mycli", ss)

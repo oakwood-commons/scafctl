@@ -17,6 +17,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 )
 
 func newSecretsToolRequest(args map[string]any) mcp.CallToolRequest {
@@ -230,7 +231,13 @@ func TestHandleSecretsList(t *testing.T) {
 }
 
 func TestHandleSecretsList_ReadOnlyWithoutInjectedStore(t *testing.T) {
+	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
+	t.Cleanup(zkeyring.MockRestore)
+
+	fakeHome := t.TempDir()
 	dataHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
 	t.Setenv("XDG_DATA_HOME", dataHome)
 	t.Setenv("MYCLI_SECRETS_DIR", "")
 	t.Setenv("MYCLI_SECRET_KEY", "")

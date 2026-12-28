@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 )
 
 // testKeyring is an enhanced mock keyring for store tests that supports error injection.
@@ -753,9 +754,15 @@ func TestStore_EmbedderBinaryNameIsolation(t *testing.T) {
 	})
 
 	t.Run("dotted binary name with executable suffix normalizes idempotently", func(t *testing.T) {
+		zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
+		t.Cleanup(zkeyring.MockRestore)
+
+		fakeHome := t.TempDir()
 		dataHome := t.TempDir()
 		dottedKey := base64.StdEncoding.EncodeToString([]byte("abcdef0123456789abcdef0123456789"))
 
+		t.Setenv("HOME", fakeHome)
+		t.Setenv("USERPROFILE", fakeHome)
 		t.Setenv("XDG_DATA_HOME", dataHome)
 		t.Setenv("MY_TOOL_CLI_SECRET_KEY", dottedKey)
 		t.Setenv("MY_TOOL_CLI_SECRETS_DIR", "")
@@ -812,6 +819,13 @@ func TestStore_EmbedderBinaryNameIsolation(t *testing.T) {
 	})
 
 	t.Run("UsableContextStore preserves explicit stores and rejects mismatched implicit stores", func(t *testing.T) {
+		zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
+		t.Cleanup(zkeyring.MockRestore)
+
+		fakeHome := t.TempDir()
+		t.Setenv("HOME", fakeHome)
+		t.Setenv("USERPROFILE", fakeHome)
+
 		ctx := context.Background()
 		assert.Nil(t, UsableContextStore(ctx, "mycli"))
 

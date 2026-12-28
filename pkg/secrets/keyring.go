@@ -4,12 +4,17 @@
 package secrets
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/zalando/go-keyring"
 )
@@ -37,6 +42,12 @@ const (
 
 	// EnvSecretKey is the environment variable name for the fallback secret key.
 	EnvSecretKey = "SCAFCTL_SECRET_KEY" //nolint:gosec // This is the env var name, not a credential
+
+	// darwinSecurityBin is the macOS security CLI binary invoked for default-keychain discovery.
+	darwinSecurityBin = "/usr/bin/security"
+
+	// darwinSecurityTimeout bounds the non-interactive default-keychain lookup on macOS.
+	darwinSecurityTimeout = 2 * time.Second
 )
 
 // ErrKeyNotFound is returned when a key is not found in the keyring.
@@ -58,25 +69,26 @@ var ErrKeyringUnavailable = errors.New("keyring provider unavailable")
 var ErrKeyringReadOnly = errors.New("keyring backend is read-only")
 
 // osKeyringUnavailableMarkers are substrings that identify errors from
-// go-keyring/godbus indicating the OS Secret Service is not reachable at all.
-// go-keyring does not export a typed sentinel for these D-Bus conditions, so we
-// match on the stable D-Bus name/text it surfaces.
+// go-keyring/godbus or macOS Security.framework indicating the OS keyring
+// provider is absent or has no configured default user keychain.
 //
-// We deliberately match only *service-unreachable* phrasings -- D-Bus activation
-// failure and session-bus connection failure -- and NOT permission/authorization
-// errors. A permission-denied error (service present but access blocked, e.g.
-// D-Bus "AccessDenied"/"not authorized", or a "dial unix ...: connect: permission
-// denied" on the session bus socket) is a genuine hard failure and must NOT be
-// misclassified as "unavailable" and silently downgraded to the file backend. For
-// that reason we match the specific "connect:" failure suffixes rather than the
-// bare "dial unix" prefix (which also appears in permission-denied dial errors).
-// The bare service name "org.freedesktop.secrets" is likewise excluded because it
-// appears in both activation-failure and permission-denied messages.
+// We deliberately match only *service-unreachable* or *no-default-keychain*
+// phrasings -- D-Bus activation failure, session-bus connection failure, and
+// macOS missing-default-keychain errors -- and NOT permission/authorization
+// or locked-keychain errors. A permission-denied or locked-keychain error
+// (service or keychain present but access blocked) is a genuine hard failure
+// and must NOT be misclassified as "unavailable" and silently downgraded to the
+// file backend. For that reason we match the specific "connect:" failure
+// suffixes rather than the bare "dial unix" prefix (which also appears in
+// permission-denied dial errors). The bare service name "org.freedesktop.secrets"
+// is likewise excluded because it appears in both activation-failure and
+// permission-denied messages.
 var osKeyringUnavailableMarkers = []string{
 	"was not provided by any .service",         // D-Bus activation failure (no Secret Service)
 	"connect: no such file or directory",       // session bus socket missing (no D-Bus session)
 	"connect: connection refused",              // session bus present but refusing connections
 	"The name org.freedesktop.secrets was not", // explicit activation-failure variant
+	"A default keychain could not be found",    // macOS security CLI missing default user keychain
 }
 
 // isOSKeyringUnavailable reports whether err indicates the OS keyring provider
@@ -99,24 +111,175 @@ func isOSKeyringUnavailable(err error) bool {
 	return false
 }
 
+type darwinKeychainOps struct {
+	homeDir         func() (string, error)
+	stat            func(string) (fs.FileInfo, error)
+	defaultKeychain func(context.Context) ([]byte, error)
+}
+
+func parseDarwinDefaultKeychainOutput(out []byte) string {
+	for _, line := range strings.Split(string(out), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		trimmed = strings.Trim(trimmed, `"`)
+		return strings.TrimSpace(trimmed)
+	}
+	return ""
+}
+
+// checkDarwinKeychainAvailable verifies that a macOS user keychain exists on
+// disk before go-keyring invokes /usr/bin/security, avoiding modal SecurityAgent
+// dialogs in empty or headless HOME environments while failing closed on
+// permission or unexpected errors. Read and delete operations fast-path regular
+// login keychain files without spawning a subprocess; write operations ("set")
+// always validate the configured default keychain via security(1) so a missing
+// custom default cannot be masked by an unused login keychain file.
+func checkDarwinKeychainAvailable(op string, ops darwinKeychainOps) error {
+	home, err := ops.homeDir()
+	if err != nil {
+		return fmt.Errorf("%w: resolving user home directory: %w", ErrKeyringUnavailable, err)
+	}
+	home = strings.TrimSpace(home)
+	if home == "" {
+		return fmt.Errorf("%w: user home directory is empty", ErrKeyringUnavailable)
+	}
+
+	// Fast path: check standard macOS login keychain paths without spawning a subprocess
+	// for non-write operations, while always failing closed on symlinks/permissions.
+	for _, name := range []string{"login.keychain-db", "login.keychain"} {
+		candidate := filepath.Join(home, "Library", "Keychains", name)
+		info, statErr := ops.stat(candidate)
+		if statErr == nil {
+			if info.Mode().IsRegular() {
+				if op != "set" {
+					return nil
+				}
+				break
+			}
+			return NewKeyringError(op, fmt.Errorf("keychain path %q is not a regular file", candidate))
+		}
+		if errors.Is(statErr, fs.ErrNotExist) {
+			continue
+		}
+		return NewKeyringError(op, fmt.Errorf("checking keychain path %q: %w", candidate, statErr))
+	}
+
+	// Fallback: honor custom default keychains configured via `security default-keychain -s`.
+	ctx, cancel := context.WithTimeout(context.Background(), darwinSecurityTimeout)
+	defer cancel()
+
+	out, cmdErr := ops.defaultKeychain(ctx)
+	outStr := strings.TrimSpace(string(out))
+	if cmdErr != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(cmdErr, context.DeadlineExceeded) ||
+			errors.Is(ctx.Err(), context.Canceled) || errors.Is(cmdErr, context.Canceled) {
+			return NewKeyringError(op, fmt.Errorf("querying default macOS keychain timed out: %w", cmdErr))
+		}
+		if errors.Is(cmdErr, fs.ErrPermission) {
+			return NewKeyringError(op, fmt.Errorf("executing %s: %w", darwinSecurityBin, cmdErr))
+		}
+		if errors.Is(cmdErr, fs.ErrNotExist) || errors.Is(cmdErr, exec.ErrNotFound) {
+			return fmt.Errorf("%w: %s not found: %w", ErrKeyringUnavailable, darwinSecurityBin, cmdErr)
+		}
+		if strings.Contains(strings.ToLower(outStr), "could not be found") ||
+			strings.Contains(strings.ToLower(cmdErr.Error()), "could not be found") ||
+			isOSKeyringUnavailable(cmdErr) {
+			return fmt.Errorf("%w: no default macOS user keychain: %w", ErrKeyringUnavailable, cmdErr)
+		}
+		if outStr != "" {
+			return NewKeyringError(op, fmt.Errorf("querying default macOS keychain (%s): %w", outStr, cmdErr))
+		}
+		return NewKeyringError(op, fmt.Errorf("querying default macOS keychain: %w", cmdErr))
+	}
+
+	keychainPath := parseDarwinDefaultKeychainOutput(out)
+	if keychainPath == "" || strings.EqualFold(keychainPath, "none") {
+		return fmt.Errorf("%w: no default macOS user keychain configured", ErrKeyringUnavailable)
+	}
+
+	info, statErr := ops.stat(keychainPath)
+	if statErr == nil {
+		if info.Mode().IsRegular() {
+			return nil
+		}
+		return NewKeyringError(op, fmt.Errorf("default keychain path %q is not a regular file", keychainPath))
+	}
+	if errors.Is(statErr, fs.ErrNotExist) {
+		return fmt.Errorf("%w: default keychain %q does not exist: %w", ErrKeyringUnavailable, keychainPath, statErr)
+	}
+	return NewKeyringError(op, fmt.Errorf("checking default keychain %q: %w", keychainPath, statErr))
+}
+
+type osKeyringOps struct {
+	preflight func(op string) error
+	get       func(service, account string) (string, error)
+	set       func(service, account, value string) error
+	delete    func(service, account string) error
+}
+
+func defaultOSKeyringOps() osKeyringOps {
+	return osKeyringOps{
+		preflight: defaultOSKeyringPreflight,
+		get:       keyring.Get,
+		set:       keyring.Set,
+		delete:    keyring.Delete,
+	}
+}
+
 // OSKeyring implements Keyring using the OS keychain via go-keyring.
-type OSKeyring struct{}
+// On darwin, read and delete operations fast-path regular
+// $HOME/Library/Keychains/login.keychain-db or login.keychain files, while write
+// (set) operations always validate the configured default user keychain via
+// `security default-keychain -d user` so missing keychains return
+// ErrKeyringUnavailable without triggering a blocking GUI prompt.
+type OSKeyring struct {
+	ops *osKeyringOps
+}
 
 // NewOSKeyring creates a new OS keyring wrapper.
 func NewOSKeyring() *OSKeyring {
-	return &OSKeyring{}
+	ops := defaultOSKeyringOps()
+	return &OSKeyring{ops: &ops}
+}
+
+func (k *OSKeyring) resolvedOps() osKeyringOps {
+	def := defaultOSKeyringOps()
+	if k == nil || k.ops == nil {
+		return def
+	}
+	ops := *k.ops
+	if ops.preflight == nil {
+		ops.preflight = def.preflight
+	}
+	if ops.get == nil {
+		ops.get = def.get
+	}
+	if ops.set == nil {
+		ops.set = def.set
+	}
+	if ops.delete == nil {
+		ops.delete = def.delete
+	}
+	return ops
 }
 
 // Get retrieves a value from the OS keyring.
 //
-// An unavailable Secret Service (headless/WSL/CI Linux) is reported as
+// An unavailable keyring provider (headless/WSL/CI Linux without Secret
+// Service, or macOS without a default user keychain) is reported as
 // ErrKeyringUnavailable so that chainKeyring.Get can distinguish "this backend
 // cannot serve, skip it" from a genuine hard access error (e.g. permission
 // denied). A genuine hard error must NOT be masked as key-not-found, since a
 // spurious not-found on read can trigger destructive fallback key generation
 // and orphan cleanup when encrypted secrets already exist.
 func (k *OSKeyring) Get(service, account string) (string, error) {
-	value, err := keyring.Get(service, account)
+	ops := k.resolvedOps()
+	if err := ops.preflight("get"); err != nil {
+		return "", err
+	}
+	value, err := ops.get(service, account)
 	if err != nil {
 		if errors.Is(err, keyring.ErrNotFound) {
 			return "", ErrKeyNotFound
@@ -131,8 +294,12 @@ func (k *OSKeyring) Get(service, account string) (string, error) {
 
 // Set stores a value in the OS keyring.
 func (k *OSKeyring) Set(service, account, value string) error {
-	if err := keyring.Set(service, account, value); err != nil {
-		// The Secret Service is unavailable: report a distinct sentinel so the
+	ops := k.resolvedOps()
+	if err := ops.preflight("set"); err != nil {
+		return err
+	}
+	if err := ops.set(service, account, value); err != nil {
+		// The keyring provider is unavailable: report a distinct sentinel so the
 		// chain can fall through to a writable backend (env/file) rather than
 		// aborting the write.
 		if isOSKeyringUnavailable(err) {
@@ -145,8 +312,15 @@ func (k *OSKeyring) Set(service, account, value string) error {
 
 // Delete removes a value from the OS keyring.
 func (k *OSKeyring) Delete(service, account string) error {
-	if err := keyring.Delete(service, account); err != nil {
-		if errors.Is(err, keyring.ErrNotFound) {
+	ops := k.resolvedOps()
+	if err := ops.preflight("delete"); err != nil {
+		if errors.Is(err, ErrKeyringUnavailable) {
+			return nil // Idempotent when no OS keyring is available
+		}
+		return err
+	}
+	if err := ops.delete(service, account); err != nil {
+		if errors.Is(err, keyring.ErrNotFound) || errors.Is(err, ErrKeyringUnavailable) || isOSKeyringUnavailable(err) {
 			return nil // Idempotent delete
 		}
 		return NewKeyringError("delete", err)
@@ -341,7 +515,8 @@ type keyringEntry struct {
 // Set/Delete operations are attempted on the first keyring (primary).
 type chainKeyring struct {
 	entries []keyringEntry
-	// resolvedBackend is set after a successful Get, indicating which backend was used.
+	mu      sync.RWMutex
+	// resolvedBackend is set after a successful Get, Set, or setSecureOnly.
 	resolvedBackend string
 }
 
@@ -361,35 +536,20 @@ func newChainKeyring(entries ...keyringEntry) *chainKeyring {
 //     unavailable, such as a missing OS Secret Service) is returned, which is
 //     what lets first-run key generation proceed on headless/WSL/CI systems.
 func (k *chainKeyring) Get(service, account string) (string, error) {
-	var firstHardErr error
-	sawNotFound := false
 	for _, entry := range k.entries {
 		value, err := entry.keyring.Get(service, account)
 		if err == nil {
+			k.mu.Lock()
 			k.resolvedBackend = entry.backend
+			k.mu.Unlock()
 			return value, nil
 		}
-		if errors.Is(err, ErrKeyNotFound) {
-			sawNotFound = true
+		if errors.Is(err, ErrKeyNotFound) || errors.Is(err, ErrKeyringUnavailable) {
 			continue
 		}
-		// An unavailable backend (e.g. missing OS Secret Service) is skipped so
-		// the chain falls through to env/file. Any other error is a genuine
-		// hard failure that must not be masked by a downstream not-found.
-		if errors.Is(err, ErrKeyringUnavailable) {
-			continue
-		}
-		if firstHardErr == nil {
-			firstHardErr = err
-		}
-	}
-	// A genuine hard error takes precedence over a downstream not-found so a
-	// real access failure is never silently downgraded to first-run key-gen.
-	if firstHardErr != nil {
-		return "", firstHardErr
-	}
-	if sawNotFound {
-		return "", ErrKeyNotFound
+		// Genuine hard error on a present backend: fail closed immediately
+		// rather than masking the failure with a lower-priority backend.
+		return "", err
 	}
 	return "", ErrKeyNotFound
 }
@@ -410,7 +570,9 @@ func (k *chainKeyring) Set(service, account, value string) error {
 	for _, entry := range k.entries {
 		err := entry.keyring.Set(service, account, value)
 		if err == nil {
+			k.mu.Lock()
 			k.resolvedBackend = entry.backend
+			k.mu.Unlock()
 			return nil
 		}
 		if errors.Is(err, ErrKeyringUnavailable) || errors.Is(err, ErrKeyringReadOnly) {
@@ -450,6 +612,8 @@ type BackendReporter interface {
 // Backend returns the backend identifier for the keyring that last satisfied a
 // Get or Set.
 func (k *chainKeyring) Backend() string {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
 	return k.resolvedBackend
 }
 
@@ -462,7 +626,9 @@ func (k *chainKeyring) setSecureOnly(service, account, value string) error {
 		}
 		err := entry.keyring.Set(service, account, value)
 		if err == nil {
+			k.mu.Lock()
 			k.resolvedBackend = entry.backend
+			k.mu.Unlock()
 			return nil
 		}
 		return err

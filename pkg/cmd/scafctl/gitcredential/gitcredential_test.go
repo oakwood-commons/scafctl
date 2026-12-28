@@ -356,9 +356,12 @@ func TestCommandGitCredential_StoreInitFailureReportedForStaticHostsOnly(t *test
 
 func TestBuildHelper_FallbackStoreHonorsBinaryNameAndRequireSecureKeyring(t *testing.T) {
 	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
-	t.Cleanup(func() { zkeyring.MockInit() })
+	t.Cleanup(zkeyring.MockRestore)
 
+	fakeHome := t.TempDir()
 	dataHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
 	t.Setenv("XDG_DATA_HOME", dataHome)
 
 	// <BINARY>_REQUIRE_SECURE_KEYRING=true fails closed when OS keyring is unavailable.

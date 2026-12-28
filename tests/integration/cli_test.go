@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/adrg/xdg"
 	"github.com/go-logr/logr"
 	"github.com/oakwood-commons/scafctl/pkg/authpage"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
@@ -66,6 +67,55 @@ func TestMain(m *testing.M) {
 		runEmbedderHelperProcess()
 	}
 
+	// Capture and pin host build, module, and plugin caches BEFORE modifying HOME
+	// so Go builds and plugin lookups remain warm inside the isolated sandbox.
+	if os.Getenv("GOCACHE") == "" {
+		if out, err := exec.CommandContext(context.Background(), "go", "env", "GOCACHE").Output(); err == nil {
+			if v := strings.TrimSpace(string(out)); v != "" {
+				_ = os.Setenv("GOCACHE", v)
+			}
+		}
+	}
+	if os.Getenv("GOMODCACHE") == "" {
+		if out, err := exec.CommandContext(context.Background(), "go", "env", "GOMODCACHE").Output(); err == nil {
+			if v := strings.TrimSpace(string(out)); v != "" {
+				_ = os.Setenv("GOMODCACHE", v)
+			}
+		}
+	}
+	if os.Getenv("XDG_CACHE_HOME") == "" {
+		if hostCache := paths.CacheHome(); hostCache != "" {
+			_ = os.Setenv("XDG_CACHE_HOME", hostCache)
+		}
+	}
+
+	sandboxDir, err := os.MkdirTemp("", "scafctl-int-sandbox-*")
+	if err != nil {
+		panic(err)
+	}
+	sandboxHome := filepath.Join(sandboxDir, "home")
+	sandboxData := filepath.Join(sandboxDir, "data")
+	sandboxConfig := filepath.Join(sandboxDir, "config")
+	sandboxState := filepath.Join(sandboxDir, "state")
+	for _, dir := range []string{sandboxHome, sandboxData, sandboxConfig, sandboxState} {
+		if mkErr := os.MkdirAll(dir, 0o700); mkErr != nil {
+			_ = os.RemoveAll(sandboxDir)
+			panic(mkErr)
+		}
+	}
+
+	_ = os.Setenv("HOME", sandboxHome)
+	_ = os.Setenv("USERPROFILE", sandboxHome)
+	_ = os.Setenv("XDG_DATA_HOME", sandboxData)
+	_ = os.Setenv("XDG_CONFIG_HOME", sandboxConfig)
+	_ = os.Setenv("XDG_STATE_HOME", sandboxState)
+	_ = os.Setenv("SCAFCTL_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	_ = os.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/scafctl-test-no-dbus")
+	_ = os.Unsetenv("SCAFCTL_SECRETS_DIR")
+	_ = os.Unsetenv("SCAFCTL_REQUIRE_SECURE_KEYRING")
+	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
+	xdg.Reload()
+
 	// Build the binary once per test-process invocation in a unique subdirectory
 	// under dist/ rather than os.TempDir() (avoiding Windows Defender false
 	// positives on temp binaries while allowing parallel go test invocations
@@ -73,10 +123,14 @@ func TestMain(m *testing.M) {
 	projectRoot := findProjectRoot()
 	distDir := filepath.Join(projectRoot, "dist")
 	if err := os.MkdirAll(distDir, 0o755); err != nil {
+		zkeyring.MockRestore()
+		_ = os.RemoveAll(sandboxDir)
 		panic(err)
 	}
 	binDir, err := os.MkdirTemp(distDir, "scafctl-int-*")
 	if err != nil {
+		zkeyring.MockRestore()
+		_ = os.RemoveAll(sandboxDir)
 		panic(err)
 	}
 
@@ -95,12 +149,16 @@ func TestMain(m *testing.M) {
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
+		zkeyring.MockRestore()
 		_ = os.RemoveAll(binDir)
+		_ = os.RemoveAll(sandboxDir)
 		panic("failed to build scafctl: " + err.Error() + "\n" + string(output))
 	}
 
 	code := m.Run()
-	_ = os.RemoveAll(binDir) // best-effort cleanup
+	zkeyring.MockRestore()
+	_ = os.RemoveAll(binDir)     // best-effort cleanup
+	_ = os.RemoveAll(sandboxDir) // best-effort cleanup
 	os.Exit(code)
 }
 
@@ -5776,40 +5834,35 @@ func TestIntegration_SecretsHelp(t *testing.T) {
 	assert.Contains(t, stdout, "delete")
 }
 
-// TestIntegration_SecretsFileFallback is a regression test for issue 683: on a
-// host with no OS keyring (headless/WSL/CI Linux, no org.freedesktop.secrets),
-// `secrets set`/`secrets get` must still work by degrading to the file-based
-// master.key backend instead of hard-failing.
+// TestIntegration_SecretsFileFallback verifies that on a host without an
+// available OS keyring (headless Linux without org.freedesktop.secrets, or
+// macOS in an isolated HOME without a default user keychain), `secrets set`
+// and `secrets get` succeed by falling back to the file-based master.key
+// backend instead of failing or blocking on a GUI dialog.
 func TestIntegration_SecretsFileFallback(t *testing.T) {
 	t.Parallel()
 
-	// This regression reproduces the headless-Linux condition: no reachable
-	// org.freedesktop.secrets Secret Service. We force that deterministically
-	// on Linux by pointing D-Bus at an unreachable session bus, which makes
-	// zalando/go-keyring's Secret Service lookup fail with the "not provided
-	// by any .service" activation error the fix classifies as unavailable.
-	//
-	// On macOS/Windows the OS keychain/credential manager is always present and
-	// cannot be disabled from a subprocess (there is no backend selector by
-	// design), so the deterministic file-fallback path is exercised by the
-	// store-level unit test TestNew_KeyringUnavailableFallsBackToFile instead.
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skipf("cannot deterministically disable the OS keyring on %s; "+
 			"file fallback is covered by pkg/secrets unit tests", runtime.GOOS)
 	}
 
+	fakeHome := t.TempDir()
 	dataHome := t.TempDir()
-	// Override XDG_DATA_HOME (isolate storage), force D-Bus to an unreachable
-	// socket (no Secret Service), and drop any inherited SCAFCTL_SECRET_KEY so
-	// the env backend cannot satisfy the request -- leaving only the file
-	// backend. SCAFCTL_REQUIRE_SECURE_KEYRING=false keeps the file fallback
-	// non-fatal regardless of the host's config.
+	// Isolate HOME/USERPROFILE (so macOS finds no login keychain), override
+	// XDG_DATA_HOME (isolate storage), force D-Bus to an unreachable socket
+	// (no Linux Secret Service), and drop any inherited SCAFCTL_SECRET_KEY /
+	// SCAFCTL_SECRETS_DIR so the file backend is exercised deterministically.
+	// SCAFCTL_REQUIRE_SECURE_KEYRING=false keeps the file fallback non-fatal
+	// regardless of the host's config.
 	env := map[string]string{
+		"HOME":                           fakeHome,
+		"USERPROFILE":                    fakeHome,
 		"XDG_DATA_HOME":                  dataHome,
 		"DBUS_SESSION_BUS_ADDRESS":       "unix:path=/nonexistent/scafctl-test-no-dbus",
 		"SCAFCTL_REQUIRE_SECURE_KEYRING": "false",
 	}
-	unset := []string{"SCAFCTL_SECRET_KEY"}
+	unset := []string{"SCAFCTL_SECRET_KEY", "SCAFCTL_SECRETS_DIR"}
 
 	// Set a secret -- must succeed even without an OS keyring.
 	_, setErr, setExit := runScafctlIsolatedEnv(t, unset, env, "secrets", "set", "issue683", "--value", "hello")
@@ -5832,10 +5885,10 @@ func TestIntegration_SecretsHelpDocumentsFallbacks(t *testing.T) {
 	stdout, _, exitCode := runScafctl(t, "secrets", "--help")
 
 	assert.Equal(t, 0, exitCode)
-	// Help must advertise the env and file fallbacks, not just the OS keychain
-	// (issue 683 doc gap).
+	// Help must advertise the env and file fallbacks including macOS headless/isolated sessions.
 	assert.Contains(t, stdout, "SECRET_KEY")
 	assert.Contains(t, stdout, "master.key")
+	assert.Contains(t, stdout, "macOS")
 }
 
 // ============================================================================
@@ -19180,8 +19233,8 @@ settings:
 
 func TestIntegration_CredentialsValueRef_SecretStoreAndRedaction(t *testing.T) {
 	t.Parallel()
-	if runtime.GOOS != "linux" {
-		t.Skipf("deterministic headless secret store isolation requires linux D-Bus override (skipped on %s)", runtime.GOOS)
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skipf("deterministic headless secret store isolation requires linux or darwin (skipped on %s)", runtime.GOOS)
 	}
 
 	tmpDir := t.TempDir()
@@ -19193,7 +19246,10 @@ func TestIntegration_CredentialsValueRef_SecretStoreAndRedaction(t *testing.T) {
 
 	const secretValue = "super-secret-cred-value-987654"
 
+	fakeHome := t.TempDir()
 	baseEnv := map[string]string{
+		"HOME":                           fakeHome,
+		"USERPROFILE":                    fakeHome,
 		"XDG_DATA_HOME":                  dataHome,
 		"XDG_CONFIG_HOME":                cfgHome,
 		"XDG_CACHE_HOME":                 cacheHome,
@@ -19201,7 +19257,7 @@ func TestIntegration_CredentialsValueRef_SecretStoreAndRedaction(t *testing.T) {
 		"SCAFCTL_REQUIRE_SECURE_KEYRING": "false",
 		"GITHUB_ACTIONS":                 "false",
 	}
-	unset := []string{"SCAFCTL_SECRET_KEY"}
+	unset := []string{"SCAFCTL_SECRET_KEY", "SCAFCTL_SECRETS_DIR"}
 
 	// 1. Store a user secret in the isolated secret store.
 	_, setErr, setExit := runScafctlIsolatedEnv(t, unset, baseEnv, "secrets", "set", "deploy-secret", "--value", secretValue)
