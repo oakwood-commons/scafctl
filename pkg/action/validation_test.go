@@ -1425,10 +1425,12 @@ func TestValidateWorkflow_AndBuildGraph_ForEachAliases(t *testing.T) {
 	_, err := BuildGraph(context.Background(), validW, map[string]any{}, nil)
 	require.NoError(t, err)
 
-	// Reserved __cwd and __request in item or index are rejected before graph expansion (including empty collections and deferred inputs).
+	// Reserved __cwd, __outputDir, and __request in item or index are rejected before graph expansion (including empty collections and deferred inputs).
 	for _, fe := range []*spec.ForEachClause{
 		{Item: "__cwd", In: &spec.ValueRef{Expr: &emptyArr}},
 		{Index: "__cwd", In: &spec.ValueRef{Expr: &emptyArr}},
+		{Item: "__outputDir", In: &spec.ValueRef{Expr: &emptyArr}},
+		{Index: "__outputDir", In: &spec.ValueRef{Expr: &emptyArr}},
 		{Item: "__request", In: &spec.ValueRef{Expr: &emptyArr}},
 		{Index: "__request", In: &spec.ValueRef{Expr: &emptyArr}},
 	} {
@@ -1450,4 +1452,65 @@ func TestValidateWorkflow_AndBuildGraph_ForEachAliases(t *testing.T) {
 		_, graphErr := BuildGraph(context.Background(), badW, map[string]any{}, nil)
 		require.ErrorContains(t, graphErr, "reserved")
 	}
+}
+
+func TestValidateWorkflow_DefaultOutputDir(t *testing.T) {
+	t.Parallel()
+
+	t.Run("allows literal and resolver-scoped expressions", func(t *testing.T) {
+		t.Parallel()
+		validExpr := celexp.Expression(`__cwd + "/out"`)
+		w := &Workflow{
+			DefaultOutputDir: &spec.ValueRef{Expr: &validExpr},
+			Actions: map[string]*Action{
+				"say": {Provider: "message"},
+			},
+		}
+		require.NoError(t, ValidateWorkflow(w, nil))
+	})
+
+	t.Run("rejects disallowed context variables and action aliases", func(t *testing.T) {
+		t.Parallel()
+		for _, bad := range []string{
+			`__outputDir + "/sub"`,
+			`__actions.step.results`,
+			`__execution.dryRun`,
+			`stepAlias.results`,
+		} {
+			badExpr := celexp.Expression(bad)
+			w := &Workflow{
+				DefaultOutputDir: &spec.ValueRef{Expr: &badExpr},
+				Actions: map[string]*Action{
+					"step": {
+						Provider: "message",
+						Alias:    "stepAlias",
+					},
+				},
+			}
+			err := ValidateWorkflow(w, nil)
+			require.Error(t, err, "expected error for defaultOutputDir %q", bad)
+			assert.Contains(t, err.Error(), "defaultOutputDir")
+		}
+	})
+
+	t.Run("rejects scrt and tkn credential references", func(t *testing.T) {
+		t.Parallel()
+		scrtName := "out-secret"
+		tknHandler := spec.TokenRef{Handler: "github"}
+		for _, badRef := range []*spec.ValueRef{
+			{Secret: &scrtName},
+			{Token: &tknHandler},
+			{Literal: map[string]any{"scrt": scrtName}},
+		} {
+			w := &Workflow{
+				DefaultOutputDir: badRef,
+				Actions: map[string]*Action{
+					"say": {Provider: "message"},
+				},
+			}
+			err := ValidateWorkflow(w, nil)
+			require.Error(t, err)
+			assert.ErrorContains(t, err, ErrMsgDefaultOutputDirSensitive)
+		}
+	})
 }

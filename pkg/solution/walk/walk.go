@@ -288,6 +288,12 @@ func walkWorkflow(sol *solution.Solution, v *Visitor) error {
 		}
 	}
 
+	if w.DefaultOutputDir != nil {
+		if err := visitValueRef(v, "spec.workflow.defaultOutputDir", w.DefaultOutputDir); err != nil {
+			return err
+		}
+	}
+
 	if err := walkInputs(v, "spec.workflow.env", w.Env); err != nil {
 		return err
 	}

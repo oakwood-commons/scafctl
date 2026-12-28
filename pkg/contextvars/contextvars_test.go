@@ -68,6 +68,7 @@ func TestCanonicalNamesTrackEngine(t *testing.T) {
 		celexp.VarExecution: {},
 		celexp.VarActions:   {},
 		celexp.VarCwd:       {},
+		celexp.VarOutputDir: {},
 		celexp.VarParams:    {},
 		celexp.VarError:     {},
 	}
@@ -88,6 +89,11 @@ func TestCorrectedScoping(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, []string{PhaseResolve, PhaseTransform, PhaseValidate, PhaseForEach, PhaseAction, PhaseOutput, PhaseError}, reqVar.Phases, "__request must be available across resolver phases, actions, workflow outputs, and error handlers")
 
+	outDirVar, ok := Get(celexp.VarOutputDir)
+	require.True(t, ok)
+	assert.Equal(t, []string{PhaseAction, PhaseOutput}, outDirVar.Phases, "__outputDir must be scoped to action and output phases")
+	assert.Equal(t, []string{LangCEL, LangTemplate}, outDirVar.Languages, "__outputDir is available to CEL and Go templates")
+
 	params, ok := Get(celexp.VarParams)
 	require.True(t, ok)
 	assert.Equal(t, []string{PhaseState}, params.Phases, "__params must be state-config-only")
@@ -102,7 +108,7 @@ func TestCorrectedScoping(t *testing.T) {
 // TestDualLanguageVariables locks in that variables the engine injects into both
 // CEL and Go-template data are reported as available in both.
 func TestDualLanguageVariables(t *testing.T) {
-	for _, name := range []string{"_", celexp.VarSelf, celexp.VarItem, celexp.VarIndex, celexp.VarActions, celexp.VarCwd, celexp.VarRequest, celexp.VarExecution} {
+	for _, name := range []string{"_", celexp.VarSelf, celexp.VarItem, celexp.VarIndex, celexp.VarActions, celexp.VarCwd, celexp.VarOutputDir, celexp.VarRequest, celexp.VarExecution} {
 		v, ok := Get(name)
 		require.True(t, ok, "%s must be registered", name)
 		assert.ElementsMatch(t, []string{LangCEL, LangTemplate}, v.Languages, "%s must be available in both CEL and Go templates", name)
@@ -136,6 +142,7 @@ func TestByPhase(t *testing.T) {
 	assert.True(t, names[celexp.VarExecution])
 	assert.True(t, names[celexp.VarActions])
 	assert.True(t, names[celexp.VarCwd])
+	assert.True(t, names[celexp.VarOutputDir])
 	assert.True(t, names[celexp.VarRequest])
 	// A resolve-only variable must not appear.
 	assert.False(t, names[celexp.VarPlan], "__plan is resolve-phase, not action")
@@ -180,6 +187,7 @@ func TestByPhase_Output(t *testing.T) {
 	assert.True(t, names[celexp.VarActions])
 	assert.True(t, names[celexp.VarExecution])
 	assert.True(t, names[celexp.VarCwd])
+	assert.True(t, names[celexp.VarOutputDir])
 	assert.True(t, names[celexp.VarRequest])
 	assert.False(t, names[celexp.VarSelf])
 	assert.False(t, names[celexp.VarItem])

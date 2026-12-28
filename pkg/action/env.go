@@ -202,7 +202,7 @@ func canonicalPluginArtifactName(providerName string, pluginAliases map[string]s
 }
 
 // WorkflowEnvValueIsDeferred reports whether a workflow.env ValueRef depends on
-// runtime executor state (__cwd, __execution) or credentials (scrt:, tkn:) and
+// runtime executor state (__cwd, __outputDir, __execution) or credentials (scrt:, tkn:) and
 // therefore must be resolved by Executor rather than BuildGraph.
 func WorkflowEnvValueIsDeferred(vr *spec.ValueRef) bool {
 	if vr == nil {

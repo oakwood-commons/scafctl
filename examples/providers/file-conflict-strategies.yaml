@@ -51,6 +51,7 @@ spec:
   # WORKFLOW: Demonstrates each conflict strategy
   # ===========================================================================
   workflow:
+    defaultOutputDir: .
     actions:
       # -----------------------------------------------------------------------
       # 1. skip-unchanged (default) — idempotent re-generation

@@ -99,6 +99,28 @@ func TestSolution_WithProviders(t *testing.T) {
 	require.NotNil(t, dirResult)
 	assert.Contains(t, dirResult.YAML, "provider: directory")
 	assert.Contains(t, dirResult.YAML, "operation: mkdir")
+	assert.Contains(t, dirResult.YAML, "defaultOutputDir: ./output")
+	assert.Contains(t, dirResult.YAML, `path: "subdir"`)
+	assert.NotContains(t, result.YAML, "defaultOutputDir", "generic/exec/http scaffolds must omit defaultOutputDir")
+
+	for _, prov := range []string{"go-template", "file"} {
+		fileGen := Solution(Options{
+			Name:        prov + "-demo",
+			Description: "File generation example",
+			Features:    map[string]bool{"actions": true},
+			Providers:   []string{prov},
+		})
+		require.NotNil(t, fileGen)
+		assert.Contains(t, fileGen.YAML, "defaultOutputDir: ./output", "expected defaultOutputDir for provider %s", prov)
+	}
+
+	genericDefault := Solution(Options{
+		Name:        "message-demo",
+		Description: "Generic message action",
+		Features:    map[string]bool{"parameters": true, "actions": true},
+	})
+	require.NotNil(t, genericDefault)
+	assert.NotContains(t, genericDefault.YAML, "defaultOutputDir")
 }
 
 func TestSolution_ResolversOnly(t *testing.T) {

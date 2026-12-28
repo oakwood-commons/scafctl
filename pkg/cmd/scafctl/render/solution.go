@@ -24,6 +24,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
+	"github.com/oakwood-commons/scafctl/pkg/runmode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/effective"
@@ -490,6 +491,11 @@ func (o *SolutionOptions) runActionGraph(ctx context.Context, lgr logr.Logger) e
 	if err := action.ValidateWorkflow(sol.Spec.Workflow, reg); err != nil {
 		return o.exitWithCode(fmt.Errorf("workflow validation failed: %w", err), exitcode.ValidationFailed)
 	}
+	if execute.ActionExecutionConfigFromContext(ctx).OutputDir == "" {
+		if err := execute.ValidateDefaultOutputDir(sol, sol.Spec.Workflow); err != nil {
+			return o.exitWithCode(fmt.Errorf("workflow validation failed: %w", err), exitcode.ValidationFailed)
+		}
+	}
 
 	// Ensure a fresh redaction tracker and placeholder CredentialResolver are
 	// active before any state pre-load or resolver execution so render never
@@ -527,6 +533,12 @@ func (o *SolutionOptions) runActionGraph(ctx context.Context, lgr logr.Logger) e
 		if err != nil {
 			return o.exitWithCode(err, exitcode.RenderFailed)
 		}
+	}
+
+	var outErr error
+	ctx, outErr = o.resolveRenderOutputDir(ctx, sol, resolverData, resolverExecCtx)
+	if outErr != nil {
+		return o.exitWithCode(outErr, exitcode.InvalidInput)
 	}
 
 	// Build the action graph and scrub sensitive/credential-backed materialized inputs
@@ -574,6 +586,44 @@ func (o *SolutionOptions) runActionGraph(ctx context.Context, lgr logr.Logger) e
 	return o.writeOutput(ctx, rendered)
 }
 
+func (o *SolutionOptions) resolveRenderOutputDir(
+	ctx context.Context,
+	sol *solution.Solution,
+	resolverData map[string]any,
+	resolverExecCtx *resolver.Context,
+) (context.Context, error) {
+	if sol == nil || sol.Spec.Workflow == nil || runmode.FromContext(ctx) == runmode.API {
+		return ctx, nil
+	}
+	if outDir, hasOutDir := provider.OutputDirectoryFromContext(ctx); hasOutDir && outDir != "" {
+		return ctx, nil
+	}
+	baseDir := ""
+	if invDir, ok := provider.InvokingDirectoryFromContext(ctx); ok && invDir != "" {
+		baseDir = invDir
+	} else if wd, ok := provider.WorkingDirectoryFromContext(ctx); ok && wd != "" {
+		baseDir = wd
+	}
+	cfgOutDir := execute.ActionExecutionConfigFromContext(ctx).OutputDir
+	resolvedOutDir, defErr := execute.ResolveEffectiveOutputDir(
+		ctx,
+		cfgOutDir,
+		sol,
+		sol.Spec.Workflow,
+		resolverData,
+		baseDir,
+		true,
+		execute.SensitiveResolverNames(sol, resolverExecCtx),
+	)
+	if defErr != nil {
+		return ctx, redact.FromContext(ctx).RedactError(defErr)
+	}
+	if resolvedOutDir != "" {
+		ctx = provider.WithOutputDirectory(ctx, resolvedOutDir)
+	}
+	return ctx, nil
+}
+
 // runActionGraphVisualization renders the action graph visualization (--action-graph mode)
 func (o *SolutionOptions) runActionGraphVisualization(ctx context.Context, lgr logr.Logger) error {
 	lgr.V(1).Info("rendering action dependency graph",
@@ -594,6 +644,11 @@ func (o *SolutionOptions) runActionGraphVisualization(ctx context.Context, lgr l
 	// Validate the workflow
 	if err := action.ValidateWorkflow(sol.Spec.Workflow, reg); err != nil {
 		return o.exitWithCode(fmt.Errorf("workflow validation failed: %w", err), exitcode.ValidationFailed)
+	}
+	if execute.ActionExecutionConfigFromContext(ctx).OutputDir == "" {
+		if err := execute.ValidateDefaultOutputDir(sol, sol.Spec.Workflow); err != nil {
+			return o.exitWithCode(fmt.Errorf("workflow validation failed: %w", err), exitcode.ValidationFailed)
+		}
 	}
 
 	if redact.FromContext(ctx) == nil {
@@ -629,6 +684,12 @@ func (o *SolutionOptions) runActionGraphVisualization(ctx context.Context, lgr l
 		if err != nil {
 			return o.exitWithCode(err, exitcode.RenderFailed)
 		}
+	}
+
+	var outErr error
+	ctx, outErr = o.resolveRenderOutputDir(ctx, sol, resolverData, resolverExecCtx)
+	if outErr != nil {
+		return o.exitWithCode(outErr, exitcode.InvalidInput)
 	}
 
 	// Build the action graph
@@ -878,6 +939,18 @@ type executionRegistry interface {
 func (o *SolutionOptions) prepareForExecution(ctx context.Context) (context.Context, *solution.Solution, executionRegistry, func(), error) {
 	noop := func() {}
 
+	// Capture the caller's invoking working directory before bundle extraction
+	// may change it so configured/default output directories resolve cleanly,
+	// preserving any invoking directory already attached by the caller.
+	existingInvDir, hasInvDir := provider.InvokingDirectoryFromContext(ctx)
+	var (
+		originalCwd string
+		wdErr       error
+	)
+	if !hasInvDir || existingInvDir == "" {
+		originalCwd, wdErr = provider.GetWorkingDirectory(ctx)
+	}
+
 	// Preparation may chdir into an extracted bundle directory (restored by
 	// Cleanup). Absolutize output/snapshot paths now so writes land at the
 	// caller's CWD, not inside the temporary bundle dir.
@@ -904,6 +977,9 @@ func (o *SolutionOptions) prepareForExecution(ctx context.Context) (context.Cont
 	}
 
 	ctx = result.ProviderCtx(ctx)
+	if (!hasInvDir || existingInvDir == "") && wdErr == nil && originalCwd != "" {
+		ctx = provider.WithInvokingDirectory(ctx, originalCwd)
+	}
 	return ctx, result.Solution, result.Registry, result.Cleanup, nil
 }
 

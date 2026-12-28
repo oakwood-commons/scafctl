@@ -121,6 +121,7 @@ Actions support: conditional execution (when), opt-in execution (explicit: true)
 - **Default vs opt-in (explicit: true) and internal helpers (internal: true)** -- Actions run by default (explicit: false) on a bare 'run solution' invocation. Setting 'explicit: true' makes an action opt-in: it is excluded from bare runs unless targeted selectively via '--action <name>', 'run action <name>', or the MCP 'run_solution' tool's 'actions' parameter, or pulled in via 'dependsOn' by a selected action. Setting 'internal: true' marks an action as an internal DAG helper step: it executes normally in the workflow DAG (or when named directly on the CLI for debugging) while staying omitted from consumer-facing 'get solution --usage' and 'run action --list' views unless '--all' (or 'all: true' on 'get_solution_usage') is passed.
 - **Error continuation (continueOnError)** -- When an action sets 'continueOnError: true' (or a truthy CEL condition over __error) and fails, independent DAG branches continue executing, while any downstream action that declares 'dependsOn' on the failed action is skipped with status/reason 'dependency-failed'.
 - **Aliases** -- Actions can declare an 'alias' field for shorter CLI selection and expression references (for example, 'alias: config' allows 'config.results.endpoint' instead of '__actions.fetchConfiguration.results.endpoint').
+- **Output directory resolution** -- Actions with 'file' or 'directory' resolve relative paths against the effective output directory automatically (--output-dir / output_dir > action.outputDir > spec.workflow.defaultOutputDir > caller CWD). Do not prepend __outputDir to file/directory 'path' or 'basePath' inputs; reserve __outputDir for exec commands, message summaries, and workflow.outputs.
 
 Cleanup actions go under spec.workflow.finally and always execute (even if earlier actions fail).`,
 		Examples: []string{
@@ -136,14 +137,15 @@ Cleanup actions go under spec.workflow.finally and always execute (even if earli
 		Explanation: `The workflow section (spec.workflow) defines actions that execute after resolvers have been resolved. Actions form a DAG based on their dependsOn declarations and are executed with maximum parallelism.
 
 Key sections:
-- **actions** -- The main action definitions, executed as a DAG. Bare 'run solution' runs all non-explicit actions (plus any 'explicit: true' dependencies they require). Passing '--action <name>' (or MCP 'run_solution' 'actions') narrows execution to the named actions, their transitive 'dependsOn' closure, and the resolvers they reference.
+- **defaultOutputDir** -- Optional relative path (e.g. './output' or 'my-app', or '.' for CWD) declaring an anti-tarbomb default output folder when '--output-dir' and 'action.outputDir' are unset. Containment validation restricts it to '.' or a relative subpath within the caller's working directory. Precedence: '--output-dir' / MCP 'output_dir' > config 'action.outputDir' > 'spec.workflow.defaultOutputDir' > caller CWD (~ is expanded on user/config inputs, never on defaultOutputDir).
+- **actions** -- The main action definitions, executed as a DAG. Bare 'run solution' runs all non-explicit actions (plus any 'explicit: true' dependencies they require). Passing '--action <name>' (or MCP 'run_solution' 'actions') narrows execution to the named actions, their transitive 'dependsOn' closure, and the resolvers they reference (including resolvers referenced by 'defaultOutputDir').
 - **finally** -- Cleanup actions that always run after main actions complete, even when main actions fail.
 
 Failure propagation:
 - By default, a failed action aborts unstarted branches before running 'finally'.
 - When a failed action has 'continueOnError: true', independent branches continue running, while downstream actions that depend on the failed action via 'dependsOn' are skipped ('dependency-failed').
 
-The workflow engine provides special variables: __actions (results of completed actions), __error (failure info), __item/__index (forEach iteration).`,
+The workflow engine provides special variables: __actions (results of completed actions), __outputDir (effective output directory, empty on the multi-tenant API server), __error (failure info), __item/__index (forEach iteration).`,
 		SeeAlso: []string{"action", "depends-on", "dag"},
 	},
 	// --- CEL ---
@@ -398,7 +400,7 @@ Both are optional: load + save persists across runs; load only is a read-only re
 		Name:     "context-variables",
 		Title:    "Context Variables",
 		Category: "context",
-		Summary:  "The special variables injected into CEL and Go-template evaluation (_, __self, __item, __plan, __execution, __actions, __cwd, __request, __params, __error, and the Go-template __file* path parts) and the phase each is available in.",
+		Summary:  "The special variables injected into CEL and Go-template evaluation (_, __self, __item, __plan, __execution, __actions, __cwd, __outputDir, __request, __params, __error, and the Go-template __file* path parts) and the phase each is available in.",
 		Explanation: `Beyond the CEL and template functions, scafctl injects a set of *context variables* into expression evaluation. Which variables exist depends on the phase — a variable available in an action is not necessarily available in a resolver. No function list covers these; use the 'list_context_variables' tool for the full, machine-readable matrix (optionally filtered by phase).
 
 **CEL context variables**
@@ -409,11 +411,12 @@ Both are optional: load + save persists across runs; load only is a read-only re
 - **__execution** — resolver execution metadata available to ACTIONS: __execution.resolvers.<name>.{status,phase,duration,provider,providerVersion,providerSource}, __execution.providerSummary, and __execution.summary.
 - **__actions** — results of completed actions, available to downstream ACTIONS: __actions.<name>.{results,status,provider,providerVersion,providerSource}.
 - **__cwd** -- the caller's original invoking working directory, captured before any bundle extraction or directory switch. Available in resolver phases (resolve, transform, validate, forEach) and actions, in both CEL (__cwd) and Go templates ({{ .__cwd }}). Useful when a packaged catalog solution's resolver inspects files in the caller's directory while relative bundle asset paths still resolve against the extracted bundle directory, or when --output-dir redirects action output. Empty when running on the multi-tenant API server.
+- **__outputDir** -- the effective target output directory during ACTION and workflow OUTPUT phases (--output-dir / output_dir > action.outputDir > spec.workflow.defaultOutputDir > caller CWD), in both CEL (__outputDir) and Go templates ({{ .__outputDir }}). Empty when running on the multi-tenant API server. Do not prepend __outputDir to file/directory 'path' or 'basePath' inputs, which resolve against it automatically.
 - **__request** -- sanitized inbound HTTP request metadata on the API server, with a portable CLI/unauthenticated default (authenticated: false, empty strings, and empty {} maps for headers and claims). Exposes .authenticated, .callerType ("user", "app", or ""), .method, .path, .requestId, .clientIp, .headers (lowercase map of headers listed in apiServer.requestContext.allowedHeaders), and .claims (verified OIDC claims, with email/name gated behind apiServer.requestContext.includePII: true). Available across resolver phases, forEach, actions, and error conditions in both CEL (__request) and Go templates ({{ .__request }}).
 - **__params** -- CLI parameters (-r key=value), available in state configuration expressions only (state.enabled, state.load.inputs, and save target inputs and enabled), in CEL and Go templates. Load-time fields see the raw CLI parameters; save targets see the merged (replayed plus CLI) set. Unlike _ (resolver outputs), __params is always populated.
 - **__error** — the error bound in failure contexts (continueOnError conditions and messages.error). Its shape is context-dependent: in RESOLVER contexts it is a string (__error.contains("...")); in ACTION contexts it is a structured map with message, type, statusCode, exitCode, attempt, and maxAttempts (e.g. __error.message.contains("..."), __error.statusCode == 503, or __error.type == "exec").
 
-**Go-template availability** — most of these (_, __self, __item, __index, __actions, __cwd, __request, __execution) are injected into BOTH CEL and Go-template evaluation, so {{ ._.region }}, {{ .__self }}, {{ .__request.authenticated }}, and {{ .__item }} also work. __plan, __params, and __error are CEL-only; the __file* path parts below are Go-template only.
+**Go-template availability** -- most of these (_, __self, __item, __index, __actions, __cwd, __outputDir, __request, __execution) are injected into BOTH CEL and Go-template evaluation, so {{ ._.region }}, {{ .__self }}, {{ .__outputDir }}, {{ .__request.authenticated }}, and {{ .__item }} also work. __plan, __params, and __error are CEL-only; the __file* path parts below are Go-template only.
 
 **Go-template file-generation variables** (available in the file provider's outputPath during directory -> render-tree -> write-tree generation): __filePath, __fileName, __fileStem, __fileExtension, __fileDir -- injected without a leading dot and accessed in templates as {{ .__fileStem }} etc., used to rename or restructure output files (e.g. strip a .tpl suffix).
 

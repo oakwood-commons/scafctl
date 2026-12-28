@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
@@ -862,4 +863,154 @@ spec:
 		require.NoError(t, cmd.Execute())
 		assert.Contains(t, outBuf.String(), "digraph Actions")
 	})
+
+	t.Run("rejects sensitive resolver in defaultOutputDir", func(t *testing.T) {
+		t.Parallel()
+		sensDir := t.TempDir()
+		sensSolPath := filepath.Join(sensDir, "solution.yaml")
+		require.NoError(t, os.WriteFile(sensSolPath, []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: render-sens-outdir
+  version: 1.0.0
+spec:
+  resolvers:
+    secretFolder:
+      sensitive: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: secret-folder
+  workflow:
+    defaultOutputDir:
+      rslvr: secretFolder
+    actions:
+      say:
+        provider: message
+        inputs:
+          message: hi
+`), 0o600))
+
+		for _, args := range [][]string{
+			{"-f", sensSolPath},
+			{"-f", sensSolPath, "--action-graph"},
+		} {
+			ioStreams, _, _ := terminal.NewTestIOStreams()
+			cmd := CommandSolution(&settings.Run{NoColor: true}, ioStreams, "render")
+			cmd.SetArgs(args)
+			cmd.SetContext(verboseRenderContext(sensDir, ioStreams))
+
+			err := cmd.Execute()
+			require.Error(t, err, "args=%v", args)
+			assert.Contains(t, err.Error(), "cannot reference secrets or sensitive resolvers")
+			assert.NotContains(t, err.Error(), "secret-folder")
+		}
+	})
+
+	t.Run("configured action.outputDir overrides escaping defaultOutputDir and applies without defaultOutputDir", func(t *testing.T) {
+		t.Parallel()
+		workDir := t.TempDir()
+		cfgDir := filepath.Join(workDir, "cfg-out")
+		escapeSol := filepath.Join(workDir, "escape.yaml")
+		require.NoError(t, os.WriteFile(escapeSol, []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: render-cfg-override
+  version: 1.0.0
+spec:
+  workflow:
+    defaultOutputDir: ../escape
+    actions:
+      say:
+        provider: message
+        inputs:
+          message:
+            expr: '"dir=" + __outputDir'
+`), 0o600))
+
+		noDefaultSol := filepath.Join(workDir, "no-default.yaml")
+		require.NoError(t, os.WriteFile(noDefaultSol, []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: render-cfg-nodefault
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      say:
+        provider: message
+        inputs:
+          message:
+            expr: '"dir=" + __outputDir'
+`), 0o600))
+
+		// Without configured action.outputDir, escapeSol fails containment in render.
+		noCfgIO, _, _ := terminal.NewTestIOStreams()
+		noCfgCmd := CommandSolution(&settings.Run{NoColor: true}, noCfgIO, "render")
+		noCfgCmd.SetArgs([]string{"-f", escapeSol})
+		noCfgCtx := writer.WithWriter(context.Background(), writer.New(noCfgIO, &settings.Run{NoColor: true}))
+		noCfgCtx = logger.WithLogger(noCfgCtx, logger.GetNoopLogger())
+		noCfgCtx = provider.WithWorkingDirectory(noCfgCtx, workDir)
+		noCfgCmd.SetContext(noCfgCtx)
+		require.Error(t, noCfgCmd.Execute())
+
+		cfgCtx := config.WithConfig(context.Background(), &config.Config{
+			Action: config.ActionConfig{OutputDir: cfgDir},
+		})
+		for _, solPath := range []string{escapeSol, noDefaultSol} {
+			for _, args := range [][]string{
+				{"-f", solPath},
+				{"-f", solPath, "--action-graph", "--graph-format=json"},
+			} {
+				ioStreams, outBuf, _ := terminal.NewTestIOStreams()
+				cmd := CommandSolution(&settings.Run{NoColor: true}, ioStreams, "render")
+				cmd.SetArgs(args)
+				runCtx := writer.WithWriter(cfgCtx, writer.New(ioStreams, &settings.Run{NoColor: true}))
+				runCtx = logger.WithLogger(runCtx, logger.GetNoopLogger())
+				runCtx = provider.WithWorkingDirectory(runCtx, workDir)
+				cmd.SetContext(runCtx)
+
+				require.NoError(t, cmd.Execute(), "sol=%s args=%v", solPath, args)
+				assert.Contains(t, outBuf.String(), "say")
+				assert.NoDirExists(t, cfgDir, "render must not create configured output directory")
+			}
+		}
+	})
+}
+
+func TestCommandSolution_Render_ConfiguredOutputDirTildeError(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+
+	workDir := t.TempDir()
+	noDefaultSol := filepath.Join(workDir, "no-default.yaml")
+	require.NoError(t, os.WriteFile(noDefaultSol, []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: render-cfg-tilde
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      say:
+        provider: message
+        inputs:
+          message: hi
+`), 0o600))
+
+	ioStreams, _, _ := terminal.NewTestIOStreams()
+	cmd := CommandSolution(&settings.Run{NoColor: true}, ioStreams, "render")
+	cmd.SetArgs([]string{"-f", noDefaultSol})
+	ctx := config.WithConfig(context.Background(), &config.Config{
+		Action: config.ActionConfig{OutputDir: "~/out"},
+	})
+	ctx = writer.WithWriter(ctx, writer.New(ioStreams, &settings.Run{NoColor: true}))
+	ctx = logger.WithLogger(ctx, logger.GetNoopLogger())
+	ctx = provider.WithWorkingDirectory(ctx, workDir)
+	cmd.SetContext(ctx)
+
+	err := cmd.Execute()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "~/out")
 }

@@ -10,7 +10,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"time"
 
@@ -61,6 +60,12 @@ func ValidateSolution(_ context.Context, sol *solution.Solution, reg ProviderLoo
 		if err := action.ValidateWorkflow(sol.Spec.Workflow, reg); err != nil {
 			result.Valid = false
 			result.Errors = append(result.Errors, fmt.Sprintf("workflow validation: %s", err))
+		}
+		if sol.Spec.Workflow.DefaultOutputDir != nil && !sol.Spec.Workflow.DefaultOutputDir.ContainsCredentialRef() {
+			if err := ValidateDefaultOutputDir(sol, sol.Spec.Workflow); err != nil {
+				result.Valid = false
+				result.Errors = append(result.Errors, fmt.Sprintf("workflow validation: %s", err))
+			}
 		}
 	}
 
@@ -794,16 +799,22 @@ func Actions(
 	// Apply solution-level CEL cost limit if configured
 	ctx = ApplySolutionCELCostLimit(ctx, sol)
 
-	// When OutputDir is set, resolve to an absolute path and inject it into
-	// the context for action-mode providers.
-	if cfg.OutputDir != "" {
-		absDir, err := provider.AbsFromContext(ctx, cfg.OutputDir)
-		if err != nil {
-			return nil, fmt.Errorf("resolving output directory: %w", err)
+	// Resolve the effective output directory: explicit cfg.OutputDir (--output-dir /
+	// MCP output_dir / action.outputDir / API sandbox) > workflow.DefaultOutputDir > CWD.
+	baseCwd := cfg.Cwd
+	if baseCwd == "" {
+		if wd, ok := provider.WorkingDirectoryFromContext(ctx); ok && wd != "" {
+			baseCwd = wd
+		} else if invDir, ok := provider.InvokingDirectoryFromContext(ctx); ok && invDir != "" {
+			baseCwd = invDir
 		}
-		if err := os.MkdirAll(absDir, 0o750); err != nil {
-			return nil, fmt.Errorf("creating output directory: %w", err)
-		}
+	}
+	sensitiveNames := SensitiveResolverNames(sol, cfg.ResolverContext)
+	absDir, err := ResolveEffectiveOutputDir(ctx, cfg.OutputDir, sol, workflow, resolverData, baseCwd, false, sensitiveNames)
+	if err != nil {
+		return nil, err
+	}
+	if absDir != "" {
 		ctx = provider.WithOutputDirectory(ctx, absDir)
 	}
 
@@ -812,6 +823,9 @@ func Actions(
 		action.WithRegistry(registry),
 		action.WithResolverData(resolverData),
 		action.WithSensitiveResolvers(SensitiveResolverNames(sol, cfg.ResolverContext)),
+	}
+	if absDir != "" {
+		executorOpts = append(executorOpts, action.WithOutputDir(absDir))
 	}
 	if cfg.DefaultTimeout > 0 {
 		executorOpts = append(executorOpts, action.WithDefaultTimeout(cfg.DefaultTimeout))
@@ -855,7 +869,7 @@ func Actions(
 	if lgr != nil {
 		lgr.V(1).Info("executing actions",
 			"actionCount", len(workflow.Actions),
-			"outputDir", cfg.OutputDir)
+			"outputDir", absDir)
 	}
 
 	result, err := executor.Execute(ctx, workflow)

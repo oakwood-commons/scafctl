@@ -89,18 +89,20 @@ spec:
   # ACTIONS: Write rendered files to disk
   # ===========================================================================
   workflow:
+    defaultOutputDir: ./output
     actions:
       # -----------------------------------------------------------------------
       # Step 4: Write all rendered files, stripping the .tpl extension
       # -----------------------------------------------------------------------
       writeRenderedFiles:
         description: >
-          Write the rendered templates under ./output, preserving the directory
+          Write the rendered templates under the effective output directory
+          (defaults to ./output via defaultOutputDir), preserving the directory
           structure and removing the .tpl suffix from each file name.
         provider: file
         inputs:
           operation: write-tree
-          basePath: ./output
+          basePath: .
           entries:
             rslvr: rendered
           # Strip the .tpl extension:

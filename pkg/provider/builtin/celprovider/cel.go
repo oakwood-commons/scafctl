@@ -163,6 +163,12 @@ func (p *CelProvider) Execute(ctx context.Context, input any) (*provider.Output,
 				additionalVars[celexp.VarCwd] = cwd
 			}
 		}
+		if outDir, ok := evalData[celexp.VarOutputDir]; ok {
+			if _, exists := additionalVars[celexp.VarOutputDir]; !exists {
+				additionalVars[celexp.VarOutputDir] = outDir
+			}
+			delete(evalData, celexp.VarOutputDir)
+		}
 		delete(evalData, celexp.VarRequest)
 	}
 

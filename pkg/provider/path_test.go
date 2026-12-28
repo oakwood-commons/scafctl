@@ -543,3 +543,38 @@ func BenchmarkValidateDirectory(b *testing.B) {
 		_, _ = ValidateDirectory(dir)
 	}
 }
+
+func TestExpandHomeDir(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{name: "bare tilde", input: "~", expected: fakeHome},
+		{name: "tilde slash subpath", input: "~/labs/out", expected: filepath.Join(fakeHome, "labs", "out")},
+		{name: "tilde backslash subpath", input: `~\labs\out`, expected: filepath.Join(fakeHome, "labs", "out")},
+		{name: "other user untouched", input: "~other/labs", expected: "~other/labs"},
+		{name: "relative untouched", input: "./out", expected: "./out"},
+		{name: "absolute untouched", input: "/tmp/out", expected: "/tmp/out"},
+		{name: "empty untouched", input: "", expected: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ExpandHomeDir(tt.input)
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, got)
+		})
+	}
+}
+
+func BenchmarkExpandHomeDir(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		_, _ = ExpandHomeDir("~/labs/output")
+	}
+}

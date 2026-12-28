@@ -1573,3 +1573,192 @@ spec:
 	require.Len(t, fbWarnings, 1)
 	assert.Contains(t, fbWarnings[0].(string), "[prepareStage]")
 }
+
+func TestHandleDryRunSolution_OutputDirAndDefaultOutputDir(t *testing.T) {
+	t.Run("expands tilde on output_dir and exposes __outputDir without creating directory", func(t *testing.T) {
+		fakeHome := t.TempDir()
+		t.Setenv("HOME", fakeHome)
+		t.Setenv("USERPROFILE", fakeHome)
+
+		srv, err := NewServer(WithServerVersion("test"))
+		require.NoError(t, err)
+
+		workDir := t.TempDir()
+		solFile := filepath.Join(workDir, "solution.yaml")
+		solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: dryrun-tilde-out
+  version: 1.0.0
+spec:
+  workflow:
+    defaultOutputDir: ./fallback-dir
+    actions:
+      announce:
+        provider: message
+        inputs:
+          message:
+            expr: '"dir=" + __outputDir'
+`
+		require.NoError(t, os.WriteFile(solFile, []byte(solYAML), 0o600))
+
+		req := mcp.CallToolRequest{}
+		req.Params.Name = "dry_run_solution"
+		req.Params.Arguments = map[string]any{
+			"path":       solFile,
+			"cwd":        workDir,
+			"output_dir": "~/labs/custom",
+			"verbose":    true,
+		}
+
+		res, err := srv.handleDryRunSolution(context.Background(), req)
+		require.NoError(t, err)
+		require.False(t, res.IsError, "unexpected error: %+v", res.Content)
+
+		var report map[string]any
+		require.NoError(t, json.Unmarshal([]byte(res.Content[0].(mcp.TextContent).Text), &report))
+		expectedOut := filepath.Join(fakeHome, "labs", "custom")
+		assert.Equal(t, expectedOut, report["outputDir"])
+
+		plan := report["actionPlan"].([]any)
+		require.Len(t, plan, 1)
+		act := plan[0].(map[string]any)
+		inputs := act["materializedInputs"].(map[string]any)
+		assert.Equal(t, "dir="+expectedOut, inputs["message"])
+
+		_, statErr := os.Stat(expectedOut)
+		assert.True(t, os.IsNotExist(statErr), "dry_run_solution must not create output_dir")
+	})
+
+	t.Run("uses defaultOutputDir when output_dir is omitted", func(t *testing.T) {
+		srv, err := NewServer(WithServerVersion("test"))
+		require.NoError(t, err)
+
+		workDir := t.TempDir()
+		solFile := filepath.Join(workDir, "solution.yaml")
+		solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: dryrun-default-out
+  version: 1.0.0
+spec:
+  workflow:
+    defaultOutputDir: scafctl-tutorials
+    actions:
+      announce:
+        provider: message
+        inputs:
+          message:
+            expr: __outputDir
+`
+		require.NoError(t, os.WriteFile(solFile, []byte(solYAML), 0o600))
+
+		req := mcp.CallToolRequest{}
+		req.Params.Name = "dry_run_solution"
+		req.Params.Arguments = map[string]any{
+			"path":    solFile,
+			"cwd":     workDir,
+			"verbose": true,
+		}
+
+		res, err := srv.handleDryRunSolution(context.Background(), req)
+		require.NoError(t, err)
+		require.False(t, res.IsError, "unexpected error: %+v", res.Content)
+
+		var report map[string]any
+		require.NoError(t, json.Unmarshal([]byte(res.Content[0].(mcp.TextContent).Text), &report))
+		expectedOut := filepath.Join(workDir, "scafctl-tutorials")
+		assert.Equal(t, expectedOut, report["outputDir"])
+		plan := report["actionPlan"].([]any)
+		require.Len(t, plan, 1)
+		act := plan[0].(map[string]any)
+		inputs := act["materializedInputs"].(map[string]any)
+		assert.Equal(t, expectedOut, inputs["message"])
+	})
+
+	t.Run("returns invalid input error when tilde output_dir cannot expand HOME", func(t *testing.T) {
+		t.Setenv("HOME", "")
+		srv, err := NewServer(WithServerVersion("test"))
+		require.NoError(t, err)
+
+		workDir := t.TempDir()
+		solFile := filepath.Join(workDir, "solution.yaml")
+		require.NoError(t, os.WriteFile(solFile, []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: dryrun-invalid-outdir-home
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      greet:
+        provider: message
+        inputs:
+          message: hi
+`), 0o600))
+
+		req := mcp.CallToolRequest{}
+		req.Params.Name = "dry_run_solution"
+		req.Params.Arguments = map[string]any{
+			"path":       solFile,
+			"output_dir": "~/labs",
+		}
+
+		res, err := srv.handleDryRunSolution(context.Background(), req)
+		require.NoError(t, err)
+		assert.True(t, res.IsError)
+		assert.Contains(t, res.Content[0].(mcp.TextContent).Text, "output_dir")
+	})
+
+	t.Run("rejects sensitive resolver in defaultOutputDir without leaking secret value", func(t *testing.T) {
+		srv, err := NewServer(WithServerVersion("test"))
+		require.NoError(t, err)
+
+		workDir := t.TempDir()
+		solFile := filepath.Join(workDir, "solution.yaml")
+		require.NoError(t, os.WriteFile(solFile, []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: dryrun-redacted-default-out
+  version: 1.0.0
+spec:
+  resolvers:
+    secretSeg:
+      sensitive: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: super-secret-segment
+  workflow:
+    defaultOutputDir:
+      expr: '"../" + _.secretSeg'
+    actions:
+      greet:
+        provider: message
+        inputs:
+          message: hi
+`), 0o600))
+
+		req := mcp.CallToolRequest{}
+		req.Params.Name = "dry_run_solution"
+		req.Params.Arguments = map[string]any{
+			"path": solFile,
+			"cwd":  workDir,
+		}
+
+		res, err := srv.handleDryRunSolution(redact.WithSuppressGitHubActionsMasks(context.Background()), req)
+		require.NoError(t, err)
+		require.False(t, res.IsError, "expected report with warning, got: %+v", res.Content)
+
+		text := res.Content[0].(mcp.TextContent).Text
+		assert.NotContains(t, text, "super-secret-segment")
+
+		var report map[string]any
+		require.NoError(t, json.Unmarshal([]byte(text), &report))
+		warnings, ok := report["warnings"].([]any)
+		require.True(t, ok)
+		require.NotEmpty(t, warnings)
+		assert.Contains(t, warnings[0].(string), "cannot reference secrets or sensitive resolvers")
+	})
+}

@@ -36,6 +36,7 @@ flowchart LR
 | **Action `explicit` policy** | Tasks are invoked selectively (`scafctl run action test`); all actions may set `explicit: true` | **At least one default workflow action omits `explicit: true`** (`explicit: false`) so `scafctl run solution <name>` does real work; auxiliary tasks (`clean`, `teardown`) set `explicit: true` |
 | **Bundling & lockfile** | Not packaged; reads the working tree directly | Declares `bundle.include` + `bundle.plugins` and commits `solution.lock` |
 | **Consumer discovery** | `scafctl run action --list` | `metadata.usage` + `scafctl get solution <name> --usage` |
+| **Output directory** | Targets repo CWD directly | Sets `spec.workflow.defaultOutputDir` (with `basePath: .`) for multi-file `write-tree` generators so consumers never get files scattered into CWD |
 | **Distribution** | Checked out via `git clone` | Published to `ghcr.io/<org>/solutions/<name>:<version>` and run with zero clone |
 
 > [!IMPORTANT]
@@ -515,6 +516,7 @@ In the six steps below, you will create `sln-service-scaffold`, verify it locall
 Before tagging a `sln-<name>` release, confirm every item below passes:
 
 - `solution.yaml` defines `metadata.name`, `metadata.version` (semver), `metadata.description`, and `metadata.usage`
+- Multi-file `file` `write-tree` generators set `spec.workflow.defaultOutputDir` (e.g. `./output` or `<solution-name>`) with `basePath: .` (or `defaultOutputDir: .` to opt into CWD explicitly), avoiding `missing-default-output-dir` and `invalid-default-output-dir` lint findings
 - At least one primary action in `spec.workflow.actions` keeps `explicit: false` (default) so `scafctl run solution <name>` runs the main workflow; destructive or auxiliary tasks set `explicit: true`
 - Dynamic file paths are covered by `bundle.include`, external plugins are declared in `bundle.plugins` (no built-in providers), `solution.lock` is committed when plugins or vendored sub-solutions are present, and zero paths traverse `../` outside the bundle root
 - `scafctl validate -f ./solution.yaml --strict` exits `0` with zero warnings

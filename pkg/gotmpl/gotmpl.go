@@ -48,6 +48,12 @@ const (
 	// never leaks caller claims or allowlisted headers into resolver outputs.
 	requestMetadataKey = "__request"
 
+	// outputDirMetadataKey is the top-level template key holding the effective
+	// action output directory. Excluded from the shared "_" alias so existing
+	// whole-map templates ({{ toJson ._ }}) stay unchanged while {{ .__outputDir }}
+	// remains accessible directly.
+	outputDirMetadataKey = "__outputDir"
+
 	// DefaultRightDelim is the default right delimiter for templates
 	DefaultRightDelim = "}}"
 )
@@ -684,13 +690,17 @@ func (s *Service) executeTemplate(ctx context.Context, tmpl *template.Template, 
 			dataCopy := maps.Clone(m)
 			alias := maps.Clone(m)
 			delete(alias, requestMetadataKey)
+			delete(alias, outputDirMetadataKey)
 			dataCopy["_"] = alias
 			data = dataCopy
 		} else if aliasMap, ok := existingAlias.(map[string]any); ok {
-			if _, hasReq := aliasMap[requestMetadataKey]; hasReq {
+			_, hasReq := aliasMap[requestMetadataKey]
+			_, hasOutDir := aliasMap[outputDirMetadataKey]
+			if hasReq || hasOutDir {
 				dataCopy := maps.Clone(m)
 				cleanedAlias := maps.Clone(aliasMap)
 				delete(cleanedAlias, requestMetadataKey)
+				delete(cleanedAlias, outputDirMetadataKey)
 				dataCopy["_"] = cleanedAlias
 				data = dataCopy
 			}

@@ -22,6 +22,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
+	"github.com/oakwood-commons/scafctl/pkg/runmode"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/oakwood-commons/scafctl/pkg/state"
 	"github.com/stretchr/testify/assert"
@@ -2805,4 +2806,145 @@ func TestExecutor_Execute_RequestContextMetadata(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, ExecutionSucceeded, apiRes.FinalStatus)
 	assert.ElementsMatch(t, []string{"user:g1:acme", "user:g2:acme", "POST:/v1/solutions/run"}, observed)
+}
+
+func TestExecutor_OutputDirContextVar(t *testing.T) {
+	t.Run("exposes __outputDir in action inputs, when, workflow.env, and workflow.outputs", func(t *testing.T) {
+		reg := newExecMockRegistry()
+		var captured []string
+		reg.register(&execMockProvider{
+			name: "capture",
+			execute: func(_ context.Context, input any) (*provider.Output, error) {
+				m, _ := input.(map[string]any)
+				if v, ok := m["name"].(string); ok {
+					captured = append(captured, v)
+				}
+				return &provider.Output{Data: map[string]any{"dir": m["name"]}}, nil
+			},
+		})
+
+		whenTrue := celexp.Expression(`__outputDir == "/custom/output"`)
+		celMsg := celexp.Expression(`"cel:" + __outputDir`)
+		tmplMsg := gotmpl.GoTemplatingContent(`tmpl:{{ .__outputDir }}`)
+		outExpr := celexp.Expression(`"out:" + __outputDir`)
+
+		w := &Workflow{
+			Actions: map[string]*Action{
+				"celStep": {
+					Provider: "capture",
+					When:     &spec.Condition{Expr: &whenTrue},
+					Inputs:   map[string]*spec.ValueRef{"name": {Expr: &celMsg}},
+				},
+				"tmplStep": {
+					Provider:  "capture",
+					DependsOn: []string{"celStep"},
+					Inputs:    map[string]*spec.ValueRef{"name": {Tmpl: &tmplMsg}},
+				},
+			},
+			Outputs: map[string]*WorkflowOutput{
+				"target": {Value: &spec.ValueRef{Expr: &outExpr}},
+			},
+		}
+
+		exec := NewExecutor(
+			WithRegistry(reg),
+			WithCwd("/caller/cwd"),
+			WithOutputDir("/custom/output"),
+		)
+		res, err := exec.Execute(context.Background(), w)
+		require.NoError(t, err)
+		assert.Equal(t, ExecutionSucceeded, res.FinalStatus)
+		assert.Equal(t, []string{"cel:/custom/output", "tmpl:/custom/output"}, captured)
+		assert.Equal(t, "out:/custom/output", res.Outputs["target"].Value)
+
+		// Also verify workflow.env binds __outputDir alongside __cwd.
+		envVars := exec.buildWorkflowEnvVars(context.Background())
+		assert.Equal(t, "/custom/output", envVars[celexp.VarOutputDir])
+		assert.Equal(t, "/caller/cwd", envVars[celexp.VarCwd])
+	})
+
+	t.Run("binds __outputDir in workflow.env and continueOnError", func(t *testing.T) {
+		reg := newExecMockRegistry()
+		var gotEnv any
+		reg.register(&execEnvMockProvider{
+			name: "captureEnv",
+			execute: func(_ context.Context, input any) (*provider.Output, error) {
+				m, _ := input.(map[string]any)
+				gotEnv = m["env"]
+				return nil, errors.New("boom")
+			},
+		})
+
+		envExpr := celexp.Expression(`__outputDir`)
+		contExpr := celexp.Expression(`__outputDir == "/custom/env-out"`)
+		w := &Workflow{
+			Env: map[string]*spec.ValueRef{
+				"TARGET_OUT": {Expr: &envExpr},
+			},
+			Actions: map[string]*Action{
+				"runStep": {
+					Provider:        "captureEnv",
+					ContinueOnError: &spec.Condition{Expr: &contExpr},
+				},
+			},
+		}
+
+		exec := NewExecutor(
+			WithRegistry(reg),
+			WithCwd("/caller/cwd"),
+			WithOutputDir("/custom/env-out"),
+		)
+		res, err := exec.Execute(context.Background(), w)
+		require.NoError(t, err)
+		assert.Equal(t, ExecutionPartialSuccess, res.FinalStatus)
+		assert.Equal(t, map[string]any{"TARGET_OUT": "/custom/env-out"}, gotEnv)
+	})
+
+	t.Run("__outputDir is empty in runmode.API even when OutputDir is set", func(t *testing.T) {
+		reg := newExecMockRegistry()
+		outExpr := celexp.Expression(`__outputDir`)
+		w := &Workflow{
+			Actions: map[string]*Action{
+				"noop": {Provider: "capture"},
+			},
+			Outputs: map[string]*WorkflowOutput{
+				"target": {Value: &spec.ValueRef{Expr: &outExpr}},
+			},
+		}
+		reg.register(&execMockProvider{name: "capture"})
+
+		exec := NewExecutor(
+			WithRegistry(reg),
+			WithCwd("/host/cwd"),
+			WithOutputDir("/host/sandbox"),
+		)
+		apiCtx := runmode.WithMode(context.Background(), runmode.API)
+		res, err := exec.Execute(apiCtx, w)
+		require.NoError(t, err)
+		assert.Equal(t, "", res.Outputs["target"].Value)
+	})
+}
+
+type execEnvMockProvider struct {
+	name    string
+	execute func(ctx context.Context, input any) (*provider.Output, error)
+}
+
+func (p *execEnvMockProvider) Descriptor() *provider.Descriptor {
+	return &provider.Descriptor{
+		Name:       p.name,
+		APIVersion: "v1",
+		Version:    semver.MustParse("1.0.0"),
+		Schema: schemahelper.ObjectSchema(nil, map[string]*jsonschema.Schema{
+			"env": schemahelper.ObjectProp("Environment variables", nil, nil),
+		}),
+		OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+			provider.CapabilityAction: schemahelper.ObjectSchema(nil, map[string]*jsonschema.Schema{}),
+		},
+		Capabilities: []provider.Capability{provider.CapabilityAction},
+	}
+}
+
+func (p *execEnvMockProvider) Execute(ctx context.Context, input any) (*provider.Output, error) {
+	return p.execute(ctx, input)
 }

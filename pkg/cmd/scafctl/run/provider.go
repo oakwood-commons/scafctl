@@ -32,6 +32,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
 	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
@@ -876,16 +877,10 @@ func (o *ProviderOptions) configureExecutionContext(ctx context.Context, capabil
 	}
 
 	if o.OutputDir != "" && capability == provider.CapabilityAction {
-		absDir, err := provider.AbsFromContext(ctx, o.OutputDir)
+		absDir, err := execute.ResolveUserOutputDir(ctx, o.OutputDir, o.DryRun)
 		if err != nil {
-			w.Errorf("failed to resolve output directory %q: %v", o.OutputDir, err)
+			w.Errorf("%v", err)
 			return ctx, exitcode.WithCode(err, exitcode.InvalidInput)
-		}
-		if !o.DryRun {
-			if err := os.MkdirAll(absDir, 0o755); err != nil {
-				w.Errorf("failed to create output directory %q: %v", absDir, err)
-				return ctx, exitcode.WithCode(err, exitcode.InvalidInput)
-			}
 		}
 		ctx = provider.WithOutputDirectory(ctx, absDir)
 	}

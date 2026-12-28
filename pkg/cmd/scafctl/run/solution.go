@@ -507,9 +507,18 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 		}
 	}
 
+	// Capture the original working directory before prepareSolutionFromSource,
+	// which may os.Chdir into a bundle extraction directory. This ensures __cwd
+	// and relative --output-dir resolve against the user's actual working directory.
+	originalCwd, err := provider.GetWorkingDirectory(ctx)
+	if err != nil {
+		return o.exitWithCode(ctx, fmt.Errorf("failed to get working directory: %w", err), exitcode.GeneralError)
+	}
+	o.invokingCwd = originalCwd
+
 	// Validate and prepare output directory before execution (fail-fast).
 	// In dry-run mode, resolve the path without creating the directory.
-	absOutputDir, err := o.resolveOutputDir(ctx, o.DryRun)
+	absOutputDir, err := o.resolveOutputDir(provider.WithWorkingDirectory(ctx, originalCwd), o.DryRun)
 	if err != nil {
 		return o.exitWithCode(ctx, err, exitcode.InvalidInput)
 	}
@@ -520,15 +529,6 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 			fmt.Errorf("cannot use both -f - and @-: stdin can only be read once"),
 			exitcode.InvalidInput)
 	}
-
-	// Capture the original working directory before prepareSolutionFromSource,
-	// which may os.Chdir into a bundle extraction directory. This ensures __cwd
-	// in resolver and action expressions reflects the user's actual working directory.
-	originalCwd, err := provider.GetWorkingDirectory(ctx)
-	if err != nil {
-		return o.exitWithCode(ctx, fmt.Errorf("failed to get working directory: %w", err), exitcode.GeneralError)
-	}
-	o.invokingCwd = originalCwd
 
 	// Prepare solution: select the source (-f or the positional ref, else a
 	// discovered file), load it, set up the registry, and handle bundles.
@@ -977,6 +977,17 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 		return fmt.Errorf("compiling spec.functions: %w", funcBinderErr)
 	}
 
+	if absOutputDir == "" && workflow.DefaultOutputDir != nil {
+		resolvedOutDir, defErr := execute.EvaluateDefaultOutputDir(actionCtx, sol, workflow, resolverData, originalCwd, o.DryRun, execute.SensitiveResolverNames(sol, resolverCtx))
+		if defErr != nil {
+			return o.exitWithCode(ctx, o.redactDisplayError(actionCtx, defErr), exitcode.InvalidInput)
+		}
+		absOutputDir = resolvedOutDir
+		if absOutputDir != "" {
+			actionCtx = provider.WithOutputDirectory(actionCtx, absOutputDir)
+		}
+	}
+
 	fpChecker := fingerprint.NewChecker(stateData)
 	actionExecutor := action.NewExecutor(
 		action.WithRegistry(reg),
@@ -990,6 +1001,7 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 		action.WithMaxConcurrency(actionCfg.MaxConcurrency),
 		action.WithIOStreams(actionStreams),
 		action.WithCwd(originalCwd),
+		action.WithOutputDir(absOutputDir),
 		action.WithFingerprintChecker(fpChecker),
 		action.WithNoCache(o.SkipFingerprint),
 		action.WithCalls(sol.Spec.Calls),
@@ -1254,6 +1266,9 @@ func formatDryRunSummary(report *dryrun.Report) string {
 	default:
 		parts = append(parts, "0 action(s) planned")
 	}
+	if report.OutputDir != "" {
+		parts = append(parts, "output: "+report.OutputDir)
+	}
 	if len(report.Warnings) > 0 {
 		parts = append(parts, fmt.Sprintf("%d warning(s)", len(report.Warnings)))
 	}
@@ -1477,22 +1492,10 @@ func (o *SolutionOptions) getActionIOStreams() *provider.IOStreams {
 // When dryRun is false, creates the directory if it doesn't exist.
 // When dryRun is true, only resolves to an absolute path without creating it.
 func (o *SolutionOptions) resolveOutputDir(ctx context.Context, dryRun bool) (string, error) {
-	if o.OutputDir == "" {
-		return "", nil
+	if o.invokingCwd != "" {
+		ctx = provider.WithWorkingDirectory(ctx, o.invokingCwd)
 	}
-
-	absDir, err := provider.AbsFromContext(ctx, o.OutputDir)
-	if err != nil {
-		return "", fmt.Errorf("failed to resolve output directory %q: %w", o.OutputDir, err)
-	}
-
-	if !dryRun {
-		if err := os.MkdirAll(absDir, 0o700); err != nil {
-			return "", fmt.Errorf("failed to create output directory %q: %w", absDir, err)
-		}
-	}
-
-	return absDir, nil
+	return execute.ResolveUserOutputDir(ctx, o.OutputDir, dryRun)
 }
 
 // writeActionOutput writes the action execution results.

@@ -17,11 +17,13 @@ import (
 
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
+	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/fingerprint"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
+	"github.com/oakwood-commons/scafctl/pkg/runmode"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/oakwood-commons/scafctl/pkg/state"
@@ -1304,4 +1306,232 @@ func TestGenerate_RequestContextDeferredInputsAndForEach(t *testing.T) {
 	assert.Equal(t, "deploy[0]", report.ActionPlan[0].Name)
 	assert.Equal(t, "deploy[1]", report.ActionPlan[1].Name)
 	assert.Contains(t, report.ActionPlan[0].DeferredInputs, "command")
+}
+
+func TestGenerate_DefaultOutputDirAndOutputDirVar(t *testing.T) {
+	t.Run("evaluates defaultOutputDir without creating dir and resolves __outputDir in inputs", func(t *testing.T) {
+		base := t.TempDir()
+		msgExpr := celexp.Expression(`"Created in " + __outputDir`)
+		whenExpr := celexp.Expression(`__outputDir != ""`)
+
+		sol := minimalSolution("default-out-dryrun")
+		sol.Spec.Workflow = &action.Workflow{
+			DefaultOutputDir: &spec.ValueRef{Literal: "scafctl-tutorials"},
+			Actions: map[string]*action.Action{
+				"announce": {
+					Provider: "message",
+					When:     &spec.Condition{Expr: &whenExpr},
+					Inputs:   map[string]*spec.ValueRef{"message": {Expr: &msgExpr}},
+				},
+			},
+		}
+
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(newMockProvider("message")))
+
+		report, err := Generate(context.Background(), sol, Options{
+			Registry: reg,
+			Verbose:  true,
+			Cwd:      base,
+		})
+		require.NoError(t, err)
+		expectedDir := filepath.Join(base, "scafctl-tutorials")
+		assert.Equal(t, expectedDir, report.OutputDir)
+		require.Len(t, report.ActionPlan, 1)
+		assert.Equal(t, "Created in "+expectedDir, report.ActionPlan[0].MaterializedInputs["message"])
+		assert.Empty(t, report.ActionPlan[0].DeferredInputs)
+
+		_, statErr := os.Stat(expectedDir)
+		assert.True(t, os.IsNotExist(statErr), "dry-run must not create defaultOutputDir on disk")
+	})
+
+	t.Run("explicit OutputDirectory on context overrides defaultOutputDir and binds __outputDir", func(t *testing.T) {
+		base := t.TempDir()
+		msgTmpl := gotmpl.GoTemplatingContent(`dir={{ .__outputDir }}`)
+
+		sol := minimalSolution("override-dryrun")
+		sol.Spec.Workflow = &action.Workflow{
+			DefaultOutputDir: &spec.ValueRef{Literal: "scafctl-tutorials"},
+			Actions: map[string]*action.Action{
+				"announce": {
+					Provider: "message",
+					Inputs:   map[string]*spec.ValueRef{"message": {Tmpl: &msgTmpl}},
+				},
+			},
+		}
+
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(newMockProvider("message")))
+
+		ctx := provider.WithOutputDirectory(context.Background(), base)
+		report, err := Generate(ctx, sol, Options{
+			Registry: reg,
+			Verbose:  true,
+			Cwd:      base,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, base, report.OutputDir)
+		require.Len(t, report.ActionPlan, 1)
+		assert.Equal(t, "dir="+base, report.ActionPlan[0].MaterializedInputs["message"])
+	})
+
+	t.Run("runmode.API keeps OutputDir and __outputDir empty", func(t *testing.T) {
+		sandbox := t.TempDir()
+		msgExpr := celexp.Expression(`__outputDir`)
+		sol := minimalSolution("api-dryrun")
+		sol.Spec.Workflow = &action.Workflow{
+			Actions: map[string]*action.Action{
+				"announce": {
+					Provider: "message",
+					Inputs:   map[string]*spec.ValueRef{"message": {Expr: &msgExpr}},
+				},
+			},
+		}
+
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(newMockProvider("message")))
+
+		apiCtx := runmode.WithMode(provider.WithOutputDirectory(context.Background(), sandbox), runmode.API)
+		report, err := Generate(apiCtx, sol, Options{Registry: reg, Verbose: true, Cwd: sandbox})
+		require.NoError(t, err)
+		assert.Empty(t, report.OutputDir)
+		require.Len(t, report.ActionPlan, 1)
+		assert.Equal(t, "", report.ActionPlan[0].MaterializedInputs["message"])
+	})
+
+	t.Run("when condition evaluating __outputDir false skips action and clears inputs", func(t *testing.T) {
+		base := t.TempDir()
+		whenFalse := celexp.Expression(`__outputDir == "/nonexistent/target"`)
+		msgExpr := celexp.Expression(`"Created in " + __outputDir`)
+
+		sol := minimalSolution("when-false-dryrun")
+		sol.Spec.Workflow = &action.Workflow{
+			DefaultOutputDir: &spec.ValueRef{Literal: "scafctl-tutorials"},
+			Actions: map[string]*action.Action{
+				"announce": {
+					Provider: "message",
+					When:     &spec.Condition{Expr: &whenFalse},
+					Inputs:   map[string]*spec.ValueRef{"message": {Expr: &msgExpr}},
+				},
+			},
+		}
+
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(newMockProvider("message")))
+
+		report, err := Generate(context.Background(), sol, Options{
+			Registry: reg,
+			Verbose:  true,
+			Cwd:      base,
+		})
+		require.NoError(t, err)
+		require.Len(t, report.ActionPlan, 1)
+		assert.True(t, report.ActionPlan[0].WhenSkipped)
+		assert.Empty(t, report.ActionPlan[0].MaterializedInputs)
+		assert.Empty(t, report.ActionPlan[0].DeferredInputs)
+	})
+
+	t.Run("rejects sensitive resolver in defaultOutputDir without leaking secret value", func(t *testing.T) {
+		ctx := redact.WithSuppressGitHubActionsMasks(context.Background())
+		base := t.TempDir()
+		badExpr := celexp.Expression(`"../" + _.secretPart`)
+
+		sol := minimalSolution("bad-default-out-dryrun")
+		sol.Spec.Resolvers = map[string]*resolver.Resolver{
+			"secretPart": {
+				Sensitive: true,
+			},
+		}
+		sol.Spec.Workflow = &action.Workflow{
+			DefaultOutputDir: &spec.ValueRef{Expr: &badExpr},
+			Actions: map[string]*action.Action{
+				"announce": {
+					Provider: "message",
+					Inputs:   map[string]*spec.ValueRef{"message": {Literal: "hi"}},
+				},
+			},
+		}
+
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(newMockProvider("message")))
+
+		report, err := Generate(ctx, sol, Options{
+			Registry:     reg,
+			Cwd:          base,
+			ResolverData: map[string]any{"secretPart": "escaped-token-value"},
+		})
+		require.NoError(t, err)
+		assert.Empty(t, report.OutputDir)
+		require.NotEmpty(t, report.Warnings)
+		assert.NotContains(t, report.Warnings[0], "escaped-token-value")
+		assert.Contains(t, report.Warnings[0], "cannot reference secrets or sensitive resolvers")
+	})
+
+	t.Run("keeps workflow.env __outputDir entries deferred instead of materializing env.KEY input", func(t *testing.T) {
+		base := t.TempDir()
+		envExpr := celexp.Expression(`__outputDir`)
+
+		sol := minimalSolution("workflow-env-outdir")
+		sol.Spec.Workflow = &action.Workflow{
+			DefaultOutputDir: &spec.ValueRef{Literal: "sub"},
+			Env: map[string]*spec.ValueRef{
+				"OUT": {Expr: &envExpr},
+			},
+			Actions: map[string]*action.Action{
+				"run": {
+					Provider: "exec",
+					Inputs:   map[string]*spec.ValueRef{"input": {Literal: "hi"}},
+				},
+			},
+		}
+
+		execMock := newMockProvider("exec")
+		execMock.desc.Schema.Properties["env"] = &jsonschema.Schema{Type: "object"}
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(execMock))
+
+		report, err := Generate(context.Background(), sol, Options{
+			Registry: reg,
+			Verbose:  true,
+			Cwd:      base,
+		})
+		require.NoError(t, err)
+		require.Len(t, report.ActionPlan, 1)
+		assert.NotContains(t, report.ActionPlan[0].MaterializedInputs, "env.OUT")
+		assert.Contains(t, report.ActionPlan[0].DeferredInputs, "env.OUT")
+	})
+
+	t.Run("configured action.outputDir overrides escaping defaultOutputDir in dry-run", func(t *testing.T) {
+		base := t.TempDir()
+		cfgDir := filepath.Join(base, "cfg-dry")
+		msgExpr := celexp.Expression(`"dir=" + __outputDir`)
+
+		sol := minimalSolution("cfg-outdir-override")
+		sol.Spec.Workflow = &action.Workflow{
+			DefaultOutputDir: &spec.ValueRef{Literal: "../escape"},
+			Actions: map[string]*action.Action{
+				"say": {
+					Provider: "message",
+					Inputs:   map[string]*spec.ValueRef{"message": {Expr: &msgExpr}},
+				},
+			},
+		}
+
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(newMockProvider("message")))
+
+		ctx := config.WithConfig(context.Background(), &config.Config{
+			Action: config.ActionConfig{OutputDir: cfgDir},
+		})
+		report, err := Generate(ctx, sol, Options{
+			Registry: reg,
+			Verbose:  true,
+			Cwd:      base,
+		})
+		require.NoError(t, err)
+		assert.Empty(t, report.Warnings)
+		assert.Equal(t, cfgDir, report.OutputDir)
+		require.Len(t, report.ActionPlan, 1)
+		assert.Equal(t, "dir="+cfgDir, report.ActionPlan[0].MaterializedInputs["message"])
+	})
 }

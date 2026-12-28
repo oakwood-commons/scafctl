@@ -369,6 +369,50 @@ spec:
 	assert.Contains(t, out.String(), "completed")
 }
 
+func TestGetSolution_InteractivePreviewConfigOutputDir(t *testing.T) {
+	const previewYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: preview-cfg-out
+  version: 1.0.0
+spec:
+  workflow:
+    defaultOutputDir: ./default-out
+    actions:
+      announce:
+        provider: message
+        inputs:
+          message:
+            expr: '"dir=" + __outputDir'
+`
+	var sol solutionpkg.Solution
+	require.NoError(t, sol.FromYAML([]byte(previewYAML)))
+
+	cfgOutDir := filepath.Join(t.TempDir(), "configured-out")
+	var out, errBuf bytes.Buffer
+	ioStreams := &terminal.IOStreams{Out: &out, ErrOut: &errBuf}
+	cliParams := &settings.Run{NoColor: true, BinaryName: "mycli"}
+	w := writer.New(ioStreams, cliParams)
+	ctx := writer.WithWriter(context.Background(), w)
+	ctx = config.WithConfig(ctx, &config.Config{Action: config.ActionConfig{OutputDir: cfgOutDir}})
+
+	opts := &CmdOptionsVersion{
+		IOStreams:  ioStreams,
+		CliParams:  cliParams,
+		BinaryName: "mycli",
+	}
+	reg, regErr := builtin.DefaultRegistry(ctx)
+	require.NoError(t, regErr)
+
+	previewFn := opts.buildSolutionPreviewFunc(ctx, &sol, reg, nil)
+	previewRaw, err := previewFn(nil)
+	require.NoError(t, err)
+
+	previewMap, ok := previewRaw.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, cfgOutDir, previewMap["outputDir"])
+}
+
 func TestGetSolution_GraphIncludesInferredDepsAndFinallySection(t *testing.T) {
 	const graphYAML = `apiVersion: scafctl.io/v1
 kind: Solution
@@ -770,4 +814,36 @@ spec:
 	driftResErr := env.opts.executeSubmittedSolution(env.ctx, env.w, &resOnlySol, reg, nil, map[string]any{"env": "prod"})
 	require.Error(t, driftResErr)
 	assert.Contains(t, driftResErr.Error(), "env")
+}
+
+func TestBuildSolutionPreviewFunc_ResolvesRelativeConfigOutputDirAgainstWorkDir(t *testing.T) {
+	callerDir := t.TempDir()
+	bundleDir := t.TempDir()
+	t.Chdir(bundleDir)
+
+	var sol solutionpkg.Solution
+	require.NoError(t, sol.FromYAML([]byte(interactiveTestSolutionYAML)))
+
+	reg, err := builtin.DefaultRegistry(context.Background())
+	require.NoError(t, err)
+
+	var out, errBuf bytes.Buffer
+	ioStreams := &terminal.IOStreams{Out: &out, ErrOut: &errBuf}
+	cliParams := settings.NewCliParams()
+	opts := &CmdOptionsVersion{IOStreams: ioStreams, CliParams: cliParams}
+
+	cfg := &config.Config{
+		Action: config.ActionConfig{
+			OutputDir: "rel-out",
+		},
+	}
+	ctx := config.WithConfig(context.Background(), cfg)
+	ctx = provider.WithInvokingDirectory(ctx, callerDir)
+
+	previewFn := opts.buildSolutionPreviewFunc(ctx, &sol, reg, nil)
+	reportAny, err := previewFn(map[string]any{"env": "prod", "apiToken": "tok"})
+	require.NoError(t, err)
+	reportMap, ok := reportAny.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, filepath.Join(callerDir, "rel-out"), reportMap["outputDir"])
 }

@@ -181,3 +181,20 @@ func TestDebugProvider_Execute_RequestExpression(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "user", outAPI.Data.(map[string]any)["result"])
 }
+
+func TestDebugProvider_Execute_OutputDirExpression(t *testing.T) {
+	p := NewDebugProvider()
+	baseCtx := logger.WithLogger(context.Background(), logger.Get(0))
+	resolverData := map[string]any{
+		"env":         "prod",
+		"__outputDir": "/tmp/out",
+	}
+	ctx := provider.WithResolverContext(baseCtx, resolverData)
+
+	out, err := p.Execute(ctx, map[string]any{
+		"expression": `__outputDir + ":" + _.env + ":" + string(!("__outputDir" in _))`,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "/tmp/out:prod:true", out.Data.(map[string]any)["result"])
+	assert.Contains(t, resolverData, "__outputDir", "resolverData must not be mutated")
+}

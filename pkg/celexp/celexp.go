@@ -59,6 +59,10 @@ const (
 	// Always bound in both API server mode and CLI mode so expressions and Go
 	// templates can reference __request.authenticated uniformly.
 	VarRequest = "__request"
+
+	// VarOutputDir is the variable name for the effective target output directory
+	// during action execution and workflow output evaluation.
+	VarOutputDir = "__outputDir"
 )
 
 // GetDefaultCacheSize returns the library's current default cache size. It is a

@@ -29,6 +29,7 @@ var reservedNames = map[string]bool{
 	"_":           true,
 	"__actions":   true,
 	"__cwd":       true,
+	"__outputDir": true,
 	"__execution": true,
 	"__plan":      true,
 	"__item":      true,
@@ -179,6 +180,9 @@ func ValidateWorkflow(w *Workflow, registry RegistryInterface) error {
 
 	// Validate workflow-level env map after sections so allAliases is complete.
 	validateWorkflowEnv(w, allAliases, errs)
+
+	// Validate workflow-level defaultOutputDir after sections so allAliases is complete.
+	validateWorkflowDefaultOutputDir(w, allAliases, errs)
 
 	// Validate workflow outputs after sections so allActionNames is complete.
 	validateWorkflowOutputs(w, allActionNames, errs)
@@ -349,6 +353,52 @@ func validateWorkflowEnv(w *Workflow, allAliases map[string]string, errs *Aggreg
 				Message: fmt.Sprintf("workflow.env cannot reference action alias %q (evaluated before actions run)", alias),
 			})
 		}
+	}
+}
+
+// ErrMsgDefaultOutputDirSensitive is reported when spec.workflow.defaultOutputDir
+// references credentials (scrt:/tkn:) or sensitive resolvers.
+const ErrMsgDefaultOutputDirSensitive = "spec.workflow.defaultOutputDir cannot reference secrets or sensitive resolvers: output directory paths are visible on disk"
+
+func validateWorkflowDefaultOutputDir(w *Workflow, allAliases map[string]string, errs *AggregatedValidationError) {
+	if w == nil || w.DefaultOutputDir == nil {
+		return
+	}
+	if w.DefaultOutputDir.ContainsCredentialRef() {
+		errs.AddError(&ValidationError{
+			Field:   "defaultOutputDir",
+			Message: ErrMsgDefaultOutputDirSensitive,
+		})
+	}
+	vars := w.DefaultOutputDir.ReferencedVariables()
+	disallowedVars := []struct {
+		name   string
+		reason string
+	}{
+		{celexp.VarActions, "evaluated before actions run"},
+		{celexp.VarOutputDir, "cannot reference itself before output directory is resolved"},
+		{celexp.VarExecution, "only available during action and output phases"},
+		{celexp.VarItem, "not inside a forEach loop"},
+		{celexp.VarIndex, "not inside a forEach loop"},
+		{celexp.VarError, "only available in error-handling expressions"},
+		{celexp.VarSelf, "only available in resolver transform/validate phases"},
+		{"__result", "only available in retry.until expressions"},
+		{celexp.VarPlan, "only available in resolver phases"},
+		{celexp.VarParams, "only available in resolver phases"},
+	}
+	for _, dv := range disallowedVars {
+		if _, ok := vars[dv.name]; ok {
+			errs.AddError(&ValidationError{
+				Field:   "defaultOutputDir",
+				Message: fmt.Sprintf("workflow.defaultOutputDir cannot reference %s (%s)", dv.name, dv.reason),
+			})
+		}
+	}
+	for _, alias := range collectTopLevelActionAliasRefs(w.DefaultOutputDir, allAliases) {
+		errs.AddError(&ValidationError{
+			Field:   "defaultOutputDir",
+			Message: fmt.Sprintf("workflow.defaultOutputDir cannot reference action alias %q (evaluated before actions run)", alias),
+		})
 	}
 }
 

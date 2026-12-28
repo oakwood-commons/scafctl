@@ -593,6 +593,7 @@ func actionScopedParameterNames(
 	wfNoFinally := &action.Workflow{
 		Env:              filteredWf.Env,
 		Actions:          filteredWf.Actions,
+		DefaultOutputDir: filteredWf.DefaultOutputDir,
 		ResultSchemaMode: filteredWf.ResultSchemaMode,
 	}
 	resolvers := resolversForUsageWorkflow(sol, wfNoFinally, nil, lookup)

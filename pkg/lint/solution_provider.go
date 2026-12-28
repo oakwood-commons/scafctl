@@ -1280,6 +1280,12 @@ func mergeInMemoryComposePart(dst *solution.Solution, part *inMemoryComposePart,
 		if dst.Spec.Workflow == nil {
 			dst.Spec.Workflow = &action.Workflow{}
 		}
+		if part.Spec.Workflow.DefaultOutputDir != nil {
+			if dst.Spec.Workflow.DefaultOutputDir != nil {
+				return fmt.Errorf("duplicate workflow.defaultOutputDir in composed file %s", sourceFile)
+			}
+			dst.Spec.Workflow.DefaultOutputDir = part.Spec.Workflow.DefaultOutputDir
+		}
 		if len(part.Spec.Workflow.Env) > 0 {
 			if dst.Spec.Workflow.Env == nil {
 				dst.Spec.Workflow.Env = make(map[string]*spec.ValueRef, len(part.Spec.Workflow.Env))

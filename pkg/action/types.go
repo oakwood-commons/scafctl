@@ -39,6 +39,12 @@ type Workflow struct {
 	// when the solution runs standalone.
 	Outputs map[string]*WorkflowOutput `json:"outputs,omitempty" yaml:"outputs,omitempty" doc:"Named output values evaluated after workflow completion"`
 
+	// DefaultOutputDir optionally specifies a default output directory for workflow
+	// actions relative to the caller's working directory when --output-dir and
+	// action.outputDir are unset. Containment validation restricts it to "." or a
+	// relative subpath within the working directory.
+	DefaultOutputDir *spec.ValueRef `json:"defaultOutputDir,omitempty" yaml:"defaultOutputDir,omitempty" doc:"Default output directory for workflow actions relative to the caller's working directory when --output-dir and action.outputDir are unset"`
+
 	// ResultSchemaMode sets the default validation behavior for resultSchema across all actions.
 	// Individual actions can override this setting. Default is "error".
 	ResultSchemaMode ResultSchemaMode `json:"resultSchemaMode,omitempty" yaml:"resultSchemaMode,omitempty" doc:"Default result schema validation mode" maxLength:"16" example:"error" default:"error"`

@@ -34,8 +34,8 @@ func TestKnownRulesHaveRequiredFields(t *testing.T) {
 }
 
 func TestKnownRulesCount(t *testing.T) {
-	// We expect exactly 92 rules -- update this when rules are added/removed
-	assert.Equal(t, 92, len(KnownRules), "expected 92 known lint rules")
+	// We expect exactly 95 rules -- update this when rules are added/removed
+	assert.Equal(t, 95, len(KnownRules), "expected 95 known lint rules")
 }
 
 func TestListRules(t *testing.T) {

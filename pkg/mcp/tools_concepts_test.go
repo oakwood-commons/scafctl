@@ -73,10 +73,11 @@ func TestHandleListContextVariables(t *testing.T) {
 			assert.Contains(t, v.Phases, contextvars.PhaseAction)
 			names[v.Name] = true
 		}
-		// __execution/__actions/__cwd are action-scoped; __plan (resolve) is not.
+		// __execution/__actions/__cwd/__outputDir are action-scoped; __plan (resolve) is not.
 		assert.True(t, names["__execution"])
 		assert.True(t, names["__actions"])
 		assert.True(t, names["__cwd"])
+		assert.True(t, names["__outputDir"])
 		assert.True(t, names["__request"])
 		assert.False(t, names["__plan"], "__plan is resolve-phase, not action")
 	})

@@ -31,7 +31,11 @@ template-mixed-tree/
 ## Running
 
 ```bash
+# Default target comes from spec.workflow.defaultOutputDir: ./output
 scafctl run solution -f examples/solutions/template-mixed-tree/solution.yaml
+
+# Override output directory cleanly without double-nesting:
+scafctl run solution -f examples/solutions/template-mixed-tree/solution.yaml --output-dir .
 ```
 
 ## Output

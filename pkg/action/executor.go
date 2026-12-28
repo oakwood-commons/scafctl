@@ -22,6 +22,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
+	"github.com/oakwood-commons/scafctl/pkg/runmode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/oakwood-commons/scafctl/pkg/telemetry"
@@ -83,6 +84,10 @@ type Executor struct {
 	// cwd is the original working directory captured at executor creation time.
 	// Exposed as __cwd in action expressions for referencing the original CWD.
 	cwd string
+
+	// outputDir is the effective target output directory for action execution.
+	// Exposed as __outputDir in action and output expressions (empty in runmode.API).
+	outputDir string
 
 	// fingerprintChecker evaluates source/generates file hashes for up-to-date checks.
 	// When nil, fingerprint-based skipping is disabled.
@@ -203,6 +208,15 @@ func WithPerActionStreams(fn func(actionName string) *provider.IOStreams) Execut
 func WithCwd(cwd string) ExecutorOption {
 	return func(e *Executor) {
 		e.cwd = cwd
+	}
+}
+
+// WithOutputDir sets the effective output directory exposed as __outputDir in
+// action and workflow output expressions. When unset, __outputDir falls back to
+// provider.OutputDirectoryFromContext(ctx) or cwd (and is always empty in runmode.API).
+func WithOutputDir(outputDir string) ExecutorOption {
+	return func(e *Executor) {
+		e.outputDir = outputDir
 	}
 }
 
@@ -973,8 +987,9 @@ func effectiveOnErrorPolicy(action *ExpandedAction) (*spec.Condition, spec.OnErr
 // for forEach iterations, the iteration variables (__item/__index and any
 // configured aliases) so the expression can branch on the failing item.
 func (e *Executor) continueOnErrorVars(ctx context.Context, action *ExpandedAction, actionErr error, attempt, maxAttempts int) map[string]any {
-	vars := make(map[string]any, 6)
+	vars := make(map[string]any, 7)
 	vars[celexp.VarCwd] = e.cwd
+	vars[celexp.VarOutputDir] = e.effectiveOutputDir(ctx)
 	vars[celexp.VarRequest] = e.requestMetadata(ctx)
 	if actionErr != nil {
 		errCtx := NewErrorContext(actionErr, attempt, maxAttempts)
@@ -1321,6 +1336,7 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 		default:
 			provData = make(map[string]any)
 		}
+		provData[celexp.VarOutputDir] = e.effectiveOutputDir(execCtx)
 		provData[celexp.VarRequest] = e.requestMetadata(execCtx)
 		execCtx = provider.WithResolverContext(execCtx, provData)
 		// Expose the author-defined template functions to providers that render
@@ -2035,10 +2051,34 @@ func (e *Executor) requestMetadata(ctx context.Context) map[string]any {
 	return provider.ResolveRequestMetadata(ctx, e.resolverData)
 }
 
+func (e *Executor) effectiveOutputDir(ctx context.Context) string {
+	if ctx != nil && runmode.FromContext(ctx) == runmode.API {
+		return ""
+	}
+	if e.runCtx != nil && runmode.FromContext(e.runCtx) == runmode.API {
+		return ""
+	}
+	if e.outputDir != "" {
+		return e.outputDir
+	}
+	if ctx != nil {
+		if outDir, ok := provider.OutputDirectoryFromContext(ctx); ok && outDir != "" {
+			return outDir
+		}
+	}
+	if e.runCtx != nil {
+		if outDir, ok := provider.OutputDirectoryFromContext(e.runCtx); ok && outDir != "" {
+			return outDir
+		}
+	}
+	return e.cwd
+}
+
 func (e *Executor) buildWorkflowEnvVars(ctx context.Context) map[string]any {
 	vars := map[string]any{
-		celexp.VarCwd:     e.cwd,
-		celexp.VarRequest: e.requestMetadata(ctx),
+		celexp.VarCwd:       e.cwd,
+		celexp.VarOutputDir: e.effectiveOutputDir(ctx),
+		celexp.VarRequest:   e.requestMetadata(ctx),
 	}
 	if e.executionData != nil {
 		vars[celexp.VarExecution] = e.executionData
@@ -2128,9 +2168,10 @@ func (e *Executor) buildAdditionalVarsWithContext(ctx context.Context, aliasMap 
 	namespace := e.actionContext.GetNamespace()
 
 	additionalVars := map[string]any{
-		celexp.VarActions: namespace,
-		celexp.VarCwd:     e.cwd,
-		celexp.VarRequest: e.requestMetadata(ctx),
+		celexp.VarActions:   namespace,
+		celexp.VarCwd:       e.cwd,
+		celexp.VarOutputDir: e.effectiveOutputDir(ctx),
+		celexp.VarRequest:   e.requestMetadata(ctx),
 	}
 
 	// Inject resolver execution metadata when available so action when conditions

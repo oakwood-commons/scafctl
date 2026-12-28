@@ -9,19 +9,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"text/template/parse"
 	"time"
 
 	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/operators"
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/authorfuncs"
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
+	scafpath "github.com/oakwood-commons/scafctl/pkg/filepath"
 	"github.com/oakwood-commons/scafctl/pkg/fs"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/paths"
@@ -32,6 +37,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/schema"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
+	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
 	"github.com/oakwood-commons/scafctl/pkg/solution/providerdeps"
 	"github.com/oakwood-commons/scafctl/pkg/solution/soltesting"
@@ -195,6 +201,7 @@ func SolutionWithContext(ctx context.Context, sol *solution.Solution, filePath s
 			referencedResolvers[ref] = true
 		}
 		lintResolvers(sol, result, registry, referencedResolvers)
+		lintResolverPhaseVars(sol, result)
 		lintProviderReferences(sol, result, registered, o)
 		lintTemplateFileDependencies(sol, solutionDir, result, registry)
 		lintResolverDependencies(sol, result)
@@ -558,13 +565,14 @@ func exprContainsMatches(ref *resolver.ValueRef) bool {
 // share the root/`_.` namespace with resolvers but are never resolver names, so
 // they are neither valid resolver names nor undefined-reference candidates.
 var reservedNames = map[string]bool{
-	"__actions": true,
-	"__cwd":     true,
-	"__error":   true,
-	"__item":    true,
-	"__index":   true,
-	"__request": true,
-	"_":         true,
+	"__actions":   true,
+	"__cwd":       true,
+	"__outputDir": true,
+	"__error":     true,
+	"__item":      true,
+	"__index":     true,
+	"__request":   true,
+	"_":           true,
 }
 
 // solutionFilePath returns the effective file path for sol, preferring the
@@ -1350,6 +1358,10 @@ func lintWorkflow(sol *solution.Solution, result *Result, registry providerLooku
 	workflow := sol.Spec.Workflow
 	declaredFuncs := declaredFunctionNames(sol)
 
+	lintDefaultOutputDir(sol, result, declaredFuncs)
+	lintMissingDefaultOutputDir(sol, result)
+	lintRedundantOutputDirVar(sol, result)
+
 	if len(workflow.Env) > 0 {
 		lintValueRefMap(workflow.Env, "workflow.env", result, declaredFuncs)
 	}
@@ -1444,12 +1456,393 @@ func lintWorkflow(sol *solution.Solution, result *Result, registry providerLooku
 	validateWorkflowStructure(workflow, registry, result)
 }
 
+func lintResolverPhaseVars(sol *solution.Solution, result *Result) {
+	if sol == nil || len(sol.Spec.Resolvers) == 0 {
+		return
+	}
+	_ = walk.Walk(sol, &walk.Visitor{
+		ValueRef: func(path string, vr *spec.ValueRef) error {
+			if !strings.HasPrefix(path, "spec.resolvers.") || vr == nil {
+				return nil
+			}
+			if vr.ReferencesVariable(celexp.VarOutputDir) {
+				location := strings.TrimPrefix(path, "spec.")
+				result.addFinding(SeverityError, "expression", location,
+					fmt.Sprintf("%s is only available in action and workflow output phases, not in resolvers", celexp.VarOutputDir),
+					"Use __cwd in resolvers to inspect the caller's working directory",
+					"invalid-expression")
+			}
+			return nil
+		},
+		Condition: func(path, _ string, expr *celexp.Expression) error {
+			if !strings.HasPrefix(path, "spec.resolvers.") || expr == nil {
+				return nil
+			}
+			if (&spec.ValueRef{Expr: expr}).ReferencesVariable(celexp.VarOutputDir) {
+				location := strings.TrimPrefix(path, "spec.")
+				result.addFinding(SeverityError, "expression", location,
+					fmt.Sprintf("%s is only available in action and workflow output phases, not in resolvers", celexp.VarOutputDir),
+					"Use __cwd in resolvers to inspect the caller's working directory",
+					"invalid-expression")
+			}
+			return nil
+		},
+	})
+}
+
+func lintDefaultOutputDir(sol *solution.Solution, result *Result, declaredFuncs []string) {
+	if sol == nil || sol.Spec.Workflow == nil || sol.Spec.Workflow.DefaultOutputDir == nil {
+		return
+	}
+	vr := sol.Spec.Workflow.DefaultOutputDir
+	const loc = "workflow.defaultOutputDir"
+
+	lintSingleValueRef(vr, loc, result, declaredFuncs)
+
+	if vr.ReferencesVariable(celexp.VarOutputDir) {
+		result.addFinding(SeverityError, "expression", loc,
+			fmt.Sprintf("workflow.defaultOutputDir cannot reference %s (evaluated before the output directory is resolved)", celexp.VarOutputDir),
+			"Use a relative path literal, resolver reference, or expression relative to the working directory",
+			"invalid-expression")
+	}
+
+	if err := execute.ValidateDefaultOutputDir(sol, sol.Spec.Workflow); err != nil {
+		result.addFinding(SeverityError, "workflow", loc,
+			err.Error(),
+			"Set spec.workflow.defaultOutputDir to a non-sensitive relative folder name or '.' (never embed secrets or sensitive resolvers in directory names)",
+			"invalid-default-output-dir")
+		return
+	}
+
+	if vr.Expr != nil || vr.Tmpl != nil || vr.Resolver != nil || vr.Secret != nil || vr.Token != nil {
+		return
+	}
+	if vr.Literal == nil {
+		result.addFinding(SeverityError, "workflow", loc,
+			"workflow.defaultOutputDir cannot be empty or null",
+			"Set workflow.defaultOutputDir to a relative folder name (e.g. ./output) or '.'",
+			"invalid-default-output-dir")
+		return
+	}
+
+	strVal, ok := vr.Literal.(string)
+	if !ok {
+		result.addFinding(SeverityError, "workflow", loc,
+			fmt.Sprintf("workflow.defaultOutputDir must be a string, got %T", vr.Literal),
+			"Set workflow.defaultOutputDir to a relative folder name (e.g. ./output) or '.'",
+			"invalid-default-output-dir")
+		return
+	}
+
+	trimmed := strings.TrimSpace(strVal)
+	switch {
+	case trimmed == "":
+		result.addFinding(SeverityError, "workflow", loc,
+			"workflow.defaultOutputDir cannot be empty or whitespace",
+			"Set workflow.defaultOutputDir to a relative folder name (e.g. ./output) or '.'",
+			"invalid-default-output-dir")
+	case strings.HasPrefix(trimmed, "~"):
+		result.addFinding(SeverityError, "workflow", loc,
+			fmt.Sprintf("workflow.defaultOutputDir %q cannot use '~' home expansion", strVal),
+			"Set workflow.defaultOutputDir to a relative path within the working directory (users can still pass --output-dir ~/...)",
+			"invalid-default-output-dir")
+	case filepath.IsAbs(trimmed) || scafpath.HasWindowsDrivePrefix(trimmed) || strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "\\"):
+		result.addFinding(SeverityError, "workflow", loc,
+			fmt.Sprintf("workflow.defaultOutputDir %q must be a relative path within the working directory", strVal),
+			"Use a relative path (e.g. ./output) or '.' instead of an absolute path",
+			"invalid-default-output-dir")
+	default:
+		slashNorm := strings.ReplaceAll(trimmed, "\\", "/")
+		if slices.Contains(strings.Split(slashNorm, "/"), "..") || !filepath.IsLocal(filepath.Clean(filepath.FromSlash(slashNorm))) {
+			result.addFinding(SeverityError, "workflow", loc,
+				fmt.Sprintf("workflow.defaultOutputDir %q cannot contain '..' parent directory traversal", strVal),
+				"Use '.' or a relative subfolder inside the working directory",
+				"invalid-default-output-dir")
+		}
+	}
+}
+
+func lintMissingDefaultOutputDir(sol *solution.Solution, result *Result) {
+	if sol == nil || sol.Spec.Workflow == nil || sol.Spec.Workflow.DefaultOutputDir != nil {
+		return
+	}
+	if isTaskActionFile(solutionFilePath(sol, result.File)) {
+		return
+	}
+
+	checkSection := func(actions map[string]*action.Action) bool {
+		names := make([]string, 0, len(actions))
+		for name := range actions {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			act := actions[name]
+			if act == nil {
+				continue
+			}
+			provName, inputs := effectiveActionProviderInputs(sol, act)
+			if provName != "file" {
+				continue
+			}
+			opRef := inputs["operation"]
+			if opRef == nil {
+				continue
+			}
+			if op, ok := opRef.Literal.(string); ok && op == "write-tree" {
+				return true
+			}
+		}
+		return false
+	}
+
+	if checkSection(sol.Spec.Workflow.Actions) || checkSection(sol.Spec.Workflow.Finally) {
+		result.addFinding(SeverityWarning, "workflow", "workflow",
+			"solution uses file 'write-tree' without setting spec.workflow.defaultOutputDir",
+			"Set spec.workflow.defaultOutputDir (e.g. defaultOutputDir: ./output) with basePath: ., or set defaultOutputDir: . to opt into writing directly to the working directory",
+			"missing-default-output-dir")
+	}
+}
+
+func lintRedundantOutputDirVar(sol *solution.Solution, result *Result) {
+	if sol == nil {
+		return
+	}
+
+	checkInputs := func(baseLoc, provName string, inputs map[string]*spec.ValueRef) {
+		if provName != "file" && provName != "directory" {
+			return
+		}
+		for _, key := range []string{"path", "basePath"} {
+			vr := inputs[key]
+			if vr == nil {
+				continue
+			}
+			if valueRefOutputsVar(vr, celexp.VarOutputDir) {
+				result.addFinding(SeverityWarning, "workflow", fmt.Sprintf("%s.inputs.%s", baseLoc, key),
+					fmt.Sprintf("%s action %q references %s unnecessarily; %s paths already resolve relative to the effective output directory and %s is empty on the API server", provName, key, celexp.VarOutputDir, provName, celexp.VarOutputDir),
+					fmt.Sprintf("Use a relative path or '.' directly in %q instead of prepending %s", key, celexp.VarOutputDir),
+					"redundant-output-dir-var")
+			}
+		}
+	}
+
+	if sol.Spec.Workflow != nil {
+		for _, sec := range []struct {
+			name    string
+			actions map[string]*action.Action
+		}{
+			{"actions", sol.Spec.Workflow.Actions},
+			{"finally", sol.Spec.Workflow.Finally},
+		} {
+			names := make([]string, 0, len(sec.actions))
+			for name := range sec.actions {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			for _, name := range names {
+				act := sec.actions[name]
+				if act == nil {
+					continue
+				}
+				provName := act.Provider
+				if provName == "" && act.Call != "" && sol.Spec.Calls != nil {
+					if c := sol.Spec.Calls[act.Call]; c != nil {
+						provName = c.Provider
+					}
+				}
+				checkInputs(fmt.Sprintf("workflow.%s.%s", sec.name, name), provName, act.Inputs)
+			}
+		}
+	}
+
+	if len(sol.Spec.Calls) > 0 {
+		for _, callName := range sortedCallDefNames(sol.Spec.Calls) {
+			c := sol.Spec.Calls[callName]
+			if c == nil {
+				continue
+			}
+			checkInputs("calls."+callName, c.Provider, c.Inputs)
+		}
+	}
+}
+
+func effectiveActionProviderInputs(sol *solution.Solution, act *action.Action) (string, map[string]*spec.ValueRef) {
+	if act == nil {
+		return "", nil
+	}
+	if act.Provider != "" {
+		return act.Provider, act.Inputs
+	}
+	if act.Call != "" && sol != nil && sol.Spec.Calls != nil {
+		if c := sol.Spec.Calls[act.Call]; c != nil {
+			return c.Provider, c.Inputs
+		}
+	}
+	return "", act.Inputs
+}
+
+func valueRefOutputsVar(vr *spec.ValueRef, varName string) bool {
+	if vr == nil || !vr.ReferencesVariable(varName) {
+		return false
+	}
+	if vr.Expr != nil {
+		ast, err := parseCELForLint(string(*vr.Expr))
+		if err != nil {
+			return false
+		}
+		parsedExpr, err := cel.AstToParsedExpr(ast)
+		if err != nil {
+			return false
+		}
+		return celExprOutputsVar(parsedExpr.GetExpr(), map[string]bool{varName: true})
+	}
+	if vr.Tmpl != nil {
+		return goTemplateOutputsVar(string(*vr.Tmpl), varName)
+	}
+	return true
+}
+
+func celExprOutputsVar(expr *exprpb.Expr, tainted map[string]bool) bool {
+	if expr == nil {
+		return false
+	}
+	switch k := expr.GetExprKind().(type) {
+	case *exprpb.Expr_IdentExpr:
+		return tainted[k.IdentExpr.GetName()]
+	case *exprpb.Expr_CallExpr:
+		fn, args := k.CallExpr.GetFunction(), k.CallExpr.GetArgs()
+		if fn == operators.Conditional {
+			return slices.ContainsFunc(args[min(1, len(args)):], func(a *exprpb.Expr) bool { return celExprOutputsVar(a, tainted) })
+		}
+		switch fn {
+		case operators.LogicalNot, operators.LogicalAnd, operators.LogicalOr,
+			operators.Equals, operators.NotEquals, operators.Less, operators.LessEquals,
+			operators.Greater, operators.GreaterEquals, operators.In,
+			"endsWith", "startsWith", "contains", "matches", "size", "indexOf", "lastIndexOf":
+			return false
+		}
+		return celExprOutputsVar(k.CallExpr.GetTarget(), tainted) ||
+			slices.ContainsFunc(args, func(a *exprpb.Expr) bool { return celExprOutputsVar(a, tainted) })
+	case *exprpb.Expr_ComprehensionExpr:
+		comp := k.ComprehensionExpr
+		next := tainted
+		if v := comp.GetAccuVar(); v != "" && celExprOutputsVar(comp.GetAccuInit(), tainted) {
+			next = maps.Clone(tainted)
+			next[v] = true
+		}
+		return celExprOutputsVar(comp.GetLoopStep(), next) || celExprOutputsVar(comp.GetResult(), next)
+	default:
+		return false
+	}
+}
+
+func goTemplateOutputsVar(tmplContent, varName string) bool {
+	t := parse.New("lint")
+	t.Mode = parse.SkipFuncCheck
+	treeSet := make(map[string]*parse.Tree)
+	if _, err := t.Parse(tmplContent, gotmpl.DefaultLeftDelim, gotmpl.DefaultRightDelim, treeSet); err != nil {
+		return false
+	}
+	for _, tree := range treeSet {
+		if tree != nil && tmplNodeOutputsVar(tree.Root, varName, false, make(map[string]bool)) {
+			return true
+		}
+	}
+	return false
+}
+
+func tmplNodeOutputsVar(node parse.Node, varName string, dotIsVar bool, vars map[string]bool) bool {
+	switch n := node.(type) {
+	case *parse.ListNode:
+		return n != nil && slices.ContainsFunc(n.Nodes, func(c parse.Node) bool { return tmplNodeOutputsVar(c, varName, dotIsVar, vars) })
+	case *parse.IfNode:
+		return tmplNodeOutputsVar(n.List, varName, dotIsVar, maps.Clone(vars)) || tmplNodeOutputsVar(n.ElseList, varName, dotIsVar, maps.Clone(vars))
+	case *parse.RangeNode:
+		return tmplNodeOutputsVar(n.List, varName, false, maps.Clone(vars)) || tmplNodeOutputsVar(n.ElseList, varName, dotIsVar, maps.Clone(vars))
+	case *parse.WithNode:
+		withDot := tmplPipeOutputsVar(n.Pipe, varName, dotIsVar, vars)
+		return tmplNodeOutputsVar(n.List, varName, withDot, maps.Clone(vars)) || tmplNodeOutputsVar(n.ElseList, varName, dotIsVar, maps.Clone(vars))
+	case *parse.ActionNode:
+		if n.Pipe == nil {
+			return false
+		}
+		if len(n.Pipe.Decl) > 0 {
+			tainted := tmplPipeOutputsVar(n.Pipe, varName, dotIsVar, vars)
+			for _, d := range n.Pipe.Decl {
+				if len(d.Ident) > 0 {
+					vars[d.Ident[0]] = tainted
+				}
+			}
+			return false
+		}
+		return tmplPipeOutputsVar(n.Pipe, varName, dotIsVar, vars)
+	default:
+		return false
+	}
+}
+
+func tmplPipeOutputsVar(pipe *parse.PipeNode, varName string, dotIsVar bool, vars map[string]bool) bool {
+	if pipe == nil || len(pipe.Cmds) == 0 {
+		return false
+	}
+	pipeTainted := false
+	for _, cmd := range pipe.Cmds {
+		if cmd == nil {
+			continue
+		}
+		cmdTainted := pipeTainted || tmplCmdArgsHaveVar(cmd, varName, dotIsVar, vars)
+		if len(cmd.Args) > 0 {
+			if ident, ok := cmd.Args[0].(*parse.IdentifierNode); ok {
+				switch ident.Ident {
+				case "eq", "ne", "lt", "le", "gt", "ge", "not", "len", "hasPrefix", "hasSuffix", "contains":
+					pipeTainted = false
+					continue
+				}
+			}
+		}
+		pipeTainted = cmdTainted
+	}
+	return pipeTainted
+}
+
+func tmplCmdArgsHaveVar(cmd *parse.CommandNode, varName string, dotIsVar bool, vars map[string]bool) bool {
+	for _, arg := range cmd.Args {
+		switch a := arg.(type) {
+		case *parse.FieldNode:
+			if len(a.Ident) > 0 && a.Ident[0] == varName {
+				return true
+			}
+		case *parse.DotNode:
+			if dotIsVar {
+				return true
+			}
+		case *parse.VariableNode:
+			if len(a.Ident) > 0 && vars[a.Ident[0]] {
+				return true
+			}
+			if len(a.Ident) > 1 && a.Ident[0] == "$" && a.Ident[1] == varName {
+				return true
+			}
+		case *parse.PipeNode:
+			if tmplPipeOutputsVar(a, varName, dotIsVar, vars) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func validateWorkflowStructure(workflow *action.Workflow, registry providerLookup, result *Result) {
 	adapter := &registryAdapter{registry: registry}
 	if err := action.ValidateWorkflow(workflow, adapter); err != nil {
 		aggErr := &action.AggregatedValidationError{}
 		if errors.As(err, &aggErr) {
 			for _, valErr := range aggErr.Errors {
+				if valErr != nil && valErr.Field == "defaultOutputDir" && valErr.Message == action.ErrMsgDefaultOutputDirSensitive {
+					// Already surfaced as invalid-default-output-dir with fix guidance by lintDefaultOutputDir.
+					continue
+				}
 				location := formatWorkflowValidationLocation(valErr)
 				result.addFinding(SeverityError, "validation", location, valErr.Message, "", "workflow-validation")
 			}

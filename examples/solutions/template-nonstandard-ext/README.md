@@ -26,8 +26,12 @@ template-nonstandard-ext/
 ## Running
 
 ```bash
+# Default target comes from spec.workflow.defaultOutputDir: ./output
 scafctl run solution -f examples/solutions/template-nonstandard-ext/solution.yaml
 cat ./output/main.tf
+
+# Override output directory cleanly without double-nesting:
+scafctl run solution -f examples/solutions/template-nonstandard-ext/solution.yaml --output-dir .
 ```
 
 ## Lint Discovery

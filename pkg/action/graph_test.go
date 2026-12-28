@@ -1204,6 +1204,11 @@ func TestConditionReferencesActions(t *testing.T) {
 			wantResult: true,
 		},
 		{
+			name:       "references __outputDir",
+			when:       &spec.Condition{Expr: graphCelExpr("__outputDir == '/tmp/out'")},
+			wantResult: true,
+		},
+		{
 			name:       "references __request",
 			when:       &spec.Condition{Expr: graphCelExpr("__request.authenticated == true")},
 			wantResult: false,

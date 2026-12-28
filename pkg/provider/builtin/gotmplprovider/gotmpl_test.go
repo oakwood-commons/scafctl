@@ -3028,14 +3028,17 @@ func TestGoTemplateProvider_RequestContextMetadata(t *testing.T) {
 		assert.Equal(t, "user/prod", renderedEntries[0]["content"])
 	})
 
-	t.Run("excludes __request from whole-map ._ serialization and blocks caller data spoofing", func(t *testing.T) {
+	t.Run("excludes __request and __outputDir from whole-map ._ serialization and blocks caller data spoofing", func(t *testing.T) {
 		ctx := provider.WithRequestMetadata(context.Background(), map[string]any{
 			"authenticated": true,
 			"callerType":    "user",
 			"headers":       map[string]string{"x-tenant": "acme-secret"},
 			"claims":        map[string]any{"sub": "u-99"},
 		})
-		ctx = provider.WithResolverContext(ctx, map[string]any{"env": "prod"})
+		ctx = provider.WithResolverContext(ctx, map[string]any{
+			"env":         "prod",
+			"__outputDir": "/tmp/rendered-out",
+		})
 
 		forged := map[string]any{
 			"authenticated": true,
@@ -3043,16 +3046,17 @@ func TestGoTemplateProvider_RequestContextMetadata(t *testing.T) {
 			"claims":        map[string]any{"sub": "attacker"},
 		}
 
-		// render: inputs.data.__request cannot override verified caller metadata, and {{ toJson ._ }} omits __request.
+		// render: inputs.data.__request cannot override verified caller metadata, and {{ toJson ._ }} omits __request and __outputDir.
 		renderOut, err := p.Execute(ctx, map[string]any{
-			"template":   `{{ .__request.callerType }}:{{ .__request.claims.sub }}|{{ toJson ._ }}`,
+			"template":   `{{ .__request.callerType }}:{{ .__request.claims.sub }}:{{ .__outputDir }}|{{ toJson ._ }}`,
 			"data":       map[string]any{"__request": forged, "region": "us-east"},
 			"missingKey": "error",
 		})
 		require.NoError(t, err)
 		renderedStr := renderOut.Data.(string)
-		assert.True(t, strings.HasPrefix(renderedStr, "user:u-99|"), renderedStr)
+		assert.True(t, strings.HasPrefix(renderedStr, "user:u-99:/tmp/rendered-out|"), renderedStr)
 		assert.NotContains(t, renderedStr, "__request")
+		assert.NotContains(t, renderedStr, `"__outputDir"`)
 		assert.NotContains(t, renderedStr, "u-99\"}")
 		assert.NotContains(t, renderedStr, "acme-secret")
 		assert.NotContains(t, renderedStr, "attacker")

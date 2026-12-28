@@ -550,3 +550,20 @@ func TestCelProvider_Execute_RequestVariable(t *testing.T) {
 		assert.Equal(t, "user:real-user:false", authOut.Data)
 	})
 }
+
+func TestCelProvider_Execute_OutputDirVariable(t *testing.T) {
+	p := NewCelProvider()
+
+	resolverData := map[string]any{
+		"env":         "prod",
+		"__outputDir": "/tmp/out",
+	}
+	ctx := provider.WithResolverContext(context.Background(), resolverData)
+
+	out, err := p.Execute(ctx, map[string]any{
+		"expression": `__outputDir + ":" + _.env + ":" + string(!("__outputDir" in _))`,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "/tmp/out:prod:true", out.Data)
+	assert.Contains(t, resolverData, "__outputDir", "resolverData must not be mutated")
+}

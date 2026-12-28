@@ -176,6 +176,7 @@ spec:
               fallback: "not-configured"
 
   workflow:
+    defaultOutputDir: ./output
     actions:
       # -----------------------------------------------------------------------
       # 7. file provider -- path traversal prevention and restrictive permissions
@@ -194,7 +195,7 @@ spec:
         provider: file
         inputs:
           operation: write-tree
-          basePath: ./output
+          basePath: .
           onConflict: skip-unchanged
           backup: true
           entries:

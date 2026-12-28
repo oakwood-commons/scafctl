@@ -203,6 +203,7 @@ spec:
   # WORKFLOW: Actions with fingerprinting
   # ===========================================================================
   workflow:
+    defaultOutputDir: .
     actions:
       # -----------------------------------------------------------------------
       # FINGERPRINT FEATURE: sources + generates on an action

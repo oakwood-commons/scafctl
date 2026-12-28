@@ -54,6 +54,7 @@ func FilterWorkflowActions(w *Workflow, targetNames []string) (*Workflow, error)
 			Actions:          make(map[string]*Action, len(needed)),
 			Finally:          w.Finally,
 			Outputs:          w.Outputs,
+			DefaultOutputDir: w.DefaultOutputDir,
 			ResultSchemaMode: w.ResultSchemaMode,
 			AllAliases:       w.EffectiveAliasMap(),
 		}
@@ -98,6 +99,7 @@ func FilterWorkflowActions(w *Workflow, targetNames []string) (*Workflow, error)
 		Actions:          filtered,
 		Finally:          w.Finally,
 		Outputs:          w.Outputs,
+		DefaultOutputDir: w.DefaultOutputDir,
 		ResultSchemaMode: w.ResultSchemaMode,
 		AllAliases:       w.EffectiveAliasMap(),
 	}, nil

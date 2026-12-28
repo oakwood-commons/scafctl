@@ -209,6 +209,14 @@ func mergeWorkflow(merged *solution.Solution, workflow *action.Workflow, sourceF
 		merged.Spec.Workflow = &action.Workflow{}
 	}
 
+	// Merge workflow-level defaultOutputDir (at most one file may declare it).
+	if workflow.DefaultOutputDir != nil {
+		if merged.Spec.Workflow.DefaultOutputDir != nil {
+			return fmt.Errorf("duplicate workflow.defaultOutputDir: already defined (conflict in composed file %s)", sourceFile)
+		}
+		merged.Spec.Workflow.DefaultOutputDir = workflow.DefaultOutputDir
+	}
+
 	// Merge workflow-level env entries (duplicate keys are rejected).
 	if len(workflow.Env) > 0 {
 		if merged.Spec.Workflow.Env == nil {

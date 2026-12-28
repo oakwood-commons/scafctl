@@ -20,6 +20,7 @@ import (
 	gotmplext "github.com/oakwood-commons/scafctl/pkg/gotmpl/ext"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
+	"github.com/oakwood-commons/scafctl/pkg/scaffold"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/solution/soltesting"
@@ -5045,5 +5046,592 @@ spec:
 		assert.Equal(t, SeverityWarning, byLoc["resolvers.deadInternal"].Severity)
 		require.Contains(t, byLoc, "resolvers.publicQuery")
 		assert.Equal(t, SeverityInfo, byLoc["resolvers.publicQuery"].Severity)
+	})
+}
+
+func TestLint_DefaultOutputDirAndOutputDirVar(t *testing.T) {
+	reg := provider.NewRegistry()
+	_ = reg.Register(newFakeProvider("static", map[string]*jsonschema.Schema{
+		"value": {Type: "string"},
+	}))
+	_ = reg.Register(newFakeProvider("message", map[string]*jsonschema.Schema{
+		"message": {Type: "string"},
+	}))
+	_ = reg.Register(newFakeProvider("file", map[string]*jsonschema.Schema{
+		"operation": {Type: "string"},
+		"path":      {Type: "string"},
+		"basePath":  {Type: "string"},
+		"entries":   {Type: "array"},
+	}))
+	_ = reg.Register(newFakeProvider("directory", map[string]*jsonschema.Schema{
+		"operation": {Type: "string"},
+		"path":      {Type: "string"},
+	}))
+
+	t.Run("invalid-default-output-dir rejects unsafe literal values", func(t *testing.T) {
+		invalidVals := []string{"", "   ", "~/labs", "/tmp/out", `C:\out`, "../escape", "sub/../../escape"}
+		for _, val := range invalidVals {
+			sol := &solution.Solution{
+				Metadata: solution.Metadata{Name: "test-default-out"},
+				Spec: solution.Spec{
+					Workflow: &action.Workflow{
+						DefaultOutputDir: &spec.ValueRef{Literal: val},
+						Actions: map[string]*action.Action{
+							"say": {
+								Description: "Greet",
+								Provider:    "message",
+								Inputs:      map[string]*spec.ValueRef{"message": {Literal: "hi"}},
+							},
+						},
+					},
+				},
+			}
+			res := Solution(sol, "solution.yaml", reg)
+			findings := filterFindingsByRule(res, "invalid-default-output-dir")
+			require.Len(t, findings, 1, "expected invalid-default-output-dir for %q", val)
+			assert.Equal(t, SeverityError, findings[0].Severity)
+		}
+	})
+
+	t.Run("valid defaultOutputDir values pass lint", func(t *testing.T) {
+		for _, val := range []string{".", "./output", "scafctl-tutorials", "nested/output"} {
+			sol := &solution.Solution{
+				Metadata: solution.Metadata{Name: "test-valid-out"},
+				Spec: solution.Spec{
+					Workflow: &action.Workflow{
+						DefaultOutputDir: &spec.ValueRef{Literal: val},
+						Actions: map[string]*action.Action{
+							"say": {
+								Description: "Greet",
+								Provider:    "message",
+								Inputs:      map[string]*spec.ValueRef{"message": {Literal: "hi"}},
+							},
+						},
+					},
+				},
+			}
+			res := Solution(sol, "solution.yaml", reg)
+			assert.Empty(t, filterFindingsByRule(res, "invalid-default-output-dir"), "unexpected error for %q", val)
+		}
+	})
+
+	t.Run("invalid-default-output-dir rejects secrets and sensitive resolvers", func(t *testing.T) {
+		msgProv := newFakeProvider("message", map[string]*jsonschema.Schema{
+			"message": {Type: "string"},
+		})
+		msgProv.desc.Capabilities = []provider.Capability{provider.CapabilityAction}
+		msgProv.desc.OutputSchemas = map[provider.Capability]*jsonschema.Schema{
+			provider.CapabilityAction: {
+				Type:       "object",
+				Required:   []string{"success"},
+				Properties: map[string]*jsonschema.Schema{"success": {Type: "boolean"}},
+			},
+		}
+		actionReg := provider.NewRegistry()
+		require.NoError(t, actionReg.Register(msgProv))
+
+		scrtName := "out-secret"
+		tknHandler := spec.TokenRef{Handler: "github"}
+		sensRslvr := "secret"
+		sensExpr := celexp.Expression(`_.secret + "-out"`)
+		sensTmpl := gotmpl.GoTemplatingContent(`{{ .secret }}-out`)
+		wholeExpr := celexp.Expression(`_[_.key]`)
+
+		for _, vr := range []*spec.ValueRef{
+			{Secret: &scrtName},
+			{Token: &tknHandler},
+			{Resolver: &sensRslvr},
+			{Expr: &sensExpr},
+			{Tmpl: &sensTmpl},
+			{Expr: &wholeExpr},
+		} {
+			sol := &solution.Solution{
+				Metadata: solution.Metadata{Name: "test-sensitive-default-out"},
+				Spec: solution.Spec{
+					Resolvers: map[string]*resolver.Resolver{
+						"key":    {Name: "key"},
+						"pub":    {Name: "pub"},
+						"secret": {Name: "secret", Sensitive: true},
+					},
+					Workflow: &action.Workflow{
+						DefaultOutputDir: vr,
+						Actions: map[string]*action.Action{
+							"say": {
+								Description: "Greet",
+								Provider:    "message",
+								Inputs:      map[string]*spec.ValueRef{"message": {Literal: "hi"}},
+							},
+						},
+					},
+				},
+			}
+			res := Solution(sol, "solution.yaml", actionReg)
+			findings := filterFindingsByRule(res, "invalid-default-output-dir")
+			require.Len(t, findings, 1, "expected invalid-default-output-dir finding")
+			assert.Equal(t, SeverityError, findings[0].Severity)
+			assert.Contains(t, findings[0].Message, "cannot reference secrets or sensitive resolvers")
+			assert.Empty(t, filterFindingsByRule(res, "workflow-validation"), "must not emit duplicate workflow-validation finding")
+		}
+
+		// Authenticated external I/O resolver chained to CEL path stays allowed.
+		tknHandlerAuth := spec.TokenRef{Handler: "github"}
+		projectDirRef := "projectDir"
+		authIOSol := &solution.Solution{
+			Metadata: solution.Metadata{Name: "test-auth-io-default-out"},
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"repoMeta": {
+						Name: "repoMeta",
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{
+								{
+									Provider: "http",
+									Inputs: map[string]*spec.ValueRef{
+										"url":     {Literal: "https://api.example.invalid/repo"},
+										"headers": {Token: &tknHandlerAuth},
+									},
+								},
+							},
+						},
+					},
+					"projectDir": {
+						Name: "projectDir",
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{
+								{
+									Provider: "cel",
+									Inputs: map[string]*spec.ValueRef{
+										"expression": {Literal: `_.repoMeta.name`},
+									},
+								},
+							},
+						},
+					},
+				},
+				Workflow: &action.Workflow{
+					DefaultOutputDir: &spec.ValueRef{Resolver: &projectDirRef},
+					Actions: map[string]*action.Action{
+						"say": {
+							Description: "Greet",
+							Provider:    "message",
+							Inputs:      map[string]*spec.ValueRef{"message": {Literal: "hi"}},
+						},
+					},
+				},
+			},
+		}
+		authRes := Solution(authIOSol, "solution.yaml", reg)
+		assert.Empty(t, filterFindingsByRule(authRes, "invalid-default-output-dir"))
+
+		// Parameter resolver with a credential-backed default is rejected by invalid-default-output-dir.
+		paramRef := "paramFolder"
+		paramCredSol := &solution.Solution{
+			Metadata: solution.Metadata{Name: "test-param-cred-default-out"},
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"paramFolder": {
+						Name: "paramFolder",
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{
+								{
+									Provider: "parameter",
+									Inputs: map[string]*spec.ValueRef{
+										"key":     {Literal: "folder"},
+										"default": {Secret: &scrtName},
+									},
+								},
+							},
+						},
+					},
+				},
+				Workflow: &action.Workflow{
+					DefaultOutputDir: &spec.ValueRef{Resolver: &paramRef},
+					Actions: map[string]*action.Action{
+						"say": {
+							Description: "Greet",
+							Provider:    "message",
+							Inputs:      map[string]*spec.ValueRef{"message": {Literal: "hi"}},
+						},
+					},
+				},
+			},
+		}
+		paramRes := Solution(paramCredSol, "solution.yaml", actionReg)
+		paramFindings := filterFindingsByRule(paramRes, "invalid-default-output-dir")
+		require.Len(t, paramFindings, 1)
+		assert.Contains(t, paramFindings[0].Message, "cannot reference secrets or sensitive resolvers")
+	})
+
+	t.Run("missing-default-output-dir fires for solution.yaml with write-tree but not actions.yaml", func(t *testing.T) {
+		rawYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: write-tree-no-default
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      writeFiles:
+        description: Write tree
+        provider: file
+        inputs:
+          operation: write-tree
+          basePath: .
+          entries: []
+`
+		var sol solution.Solution
+		require.NoError(t, sol.UnmarshalFromBytes([]byte(rawYAML)))
+
+		solRes := Solution(&sol, "/repo/solution.yaml", reg)
+		assert.Len(t, filterFindingsByRule(solRes, "missing-default-output-dir"), 1)
+
+		for _, exemptFile := range []string{"/repo/actions.yaml", "/repo/actions.yml", "/repo/taskfile.yaml", "/repo/taskfile.yml"} {
+			exemptRes := Solution(&sol, exemptFile, reg)
+			assert.Empty(t, filterFindingsByRule(exemptRes, "missing-default-output-dir"), "expected %s to be exempt", exemptFile)
+		}
+
+		finallySol := &solution.Solution{
+			Metadata: solution.Metadata{Name: "write-tree-finally"},
+			Spec: solution.Spec{
+				Workflow: &action.Workflow{
+					Finally: map[string]*action.Action{
+						"cleanup": {
+							Description: "Write tree in finally",
+							Provider:    "file",
+							Inputs: map[string]*spec.ValueRef{
+								"operation": {Literal: "write-tree"},
+								"basePath":  {Literal: "."},
+								"entries":   {Literal: []any{}},
+							},
+						},
+					},
+				},
+			},
+		}
+		assert.Len(t, filterFindingsByRule(Solution(finallySol, "/repo/solution.yaml", reg), "missing-default-output-dir"), 1)
+
+		callSol := &solution.Solution{
+			Metadata: solution.Metadata{Name: "write-tree-call"},
+			Spec: solution.Spec{
+				Calls: map[string]*spec.Call{
+					"writeCall": {
+						Provider: "file",
+						Inputs: map[string]*spec.ValueRef{
+							"operation": {Literal: "write-tree"},
+							"basePath":  {Literal: "."},
+							"entries":   {Literal: []any{}},
+						},
+					},
+				},
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"emit": {
+							Description: "Emit files via call",
+							Call:        "writeCall",
+						},
+					},
+				},
+			},
+		}
+		assert.Len(t, filterFindingsByRule(Solution(callSol, "/repo/solution.yaml", reg), "missing-default-output-dir"), 1)
+	})
+
+	t.Run("redundant-output-dir-var flags file and directory inputs using __outputDir", func(t *testing.T) {
+		fileExpr := celexp.Expression(`__outputDir + "/out.txt"`)
+		dirTmpl := gotmpl.GoTemplatingContent(`{{ .__outputDir }}/sub`)
+		callExpr := celexp.Expression(`__outputDir + "/call.txt"`)
+		sol := &solution.Solution{
+			Metadata: solution.Metadata{Name: "redundant-var"},
+			Spec: solution.Spec{
+				Calls: map[string]*spec.Call{
+					"writeCall": {
+						Provider: "file",
+						Inputs: map[string]*spec.ValueRef{
+							"operation": {Literal: "write"},
+							"path":      {Expr: &callExpr},
+						},
+					},
+				},
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"writeFile": {
+							Description: "Write file",
+							Provider:    "file",
+							Inputs: map[string]*spec.ValueRef{
+								"operation": {Literal: "write-tree"},
+								"basePath":  {Expr: &fileExpr},
+							},
+						},
+						"makeDir": {
+							Description: "Create dir",
+							Provider:    "directory",
+							Inputs: map[string]*spec.ValueRef{
+								"operation": {Literal: "mkdir"},
+								"path":      {Tmpl: &dirTmpl},
+							},
+						},
+						"useCall": {
+							Description: "Invoke file call",
+							Call:        "writeCall",
+						},
+					},
+				},
+			},
+		}
+		res := Solution(sol, "actions.yaml", reg)
+		findings := filterFindingsByRule(res, "redundant-output-dir-var")
+		assert.Len(t, findings, 3)
+		for _, f := range findings {
+			assert.Equal(t, SeverityWarning, f.Severity)
+		}
+	})
+
+	t.Run("redundant-output-dir-var ignores predicate-only __outputDir references", func(t *testing.T) {
+		predExpr := celexp.Expression(`__outputDir.endsWith("/prod") ? "prod.txt" : "dev.txt"`)
+		predTmpl := gotmpl.GoTemplatingContent(`{{ if hasSuffix "/prod" .__outputDir }}prod.txt{{ else }}dev.txt{{ end }}`)
+		reassignedTmpl := gotmpl.GoTemplatingContent(`{{ $p := .__outputDir }}{{ $p = "sub" }}{{ $p }}`)
+		pipedPredTmpl := gotmpl.GoTemplatingContent(`{{ eq .__outputDir "/prod" | printf "%t" }}.txt`)
+		orTmpl := gotmpl.GoTemplatingContent(`{{ or .__outputDir "." }}/sub`)
+		dollarTmpl := gotmpl.GoTemplatingContent(`{{ $.__outputDir }}/sub`)
+		nestedCleanWithTmpl := gotmpl.GoTemplatingContent(`{{ with .__outputDir }}{{ with "sub" }}{{ . }}{{ end }}{{ end }}`)
+		nestedPropagatedWithTmpl := gotmpl.GoTemplatingContent(`{{ with .__outputDir }}{{ with . }}{{ . }}{{ end }}{{ end }}`)
+		branchExpr := celexp.Expression(`__outputDir != "" ? __outputDir + "/a.txt" : "a.txt"`)
+		sol := &solution.Solution{
+			Metadata: solution.Metadata{Name: "predicate-only-var"},
+			Spec: solution.Spec{
+				Workflow: &action.Workflow{
+					Actions: map[string]*action.Action{
+						"predFile": {
+							Description: "Select filename from output dir suffix",
+							Provider:    "file",
+							Inputs: map[string]*spec.ValueRef{
+								"operation": {Literal: "write"},
+								"path":      {Expr: &predExpr},
+							},
+						},
+						"predDir": {
+							Description: "Select subdir from output dir suffix",
+							Provider:    "directory",
+							Inputs: map[string]*spec.ValueRef{
+								"operation": {Literal: "mkdir"},
+								"path":      {Tmpl: &predTmpl},
+							},
+						},
+						"reassignedTmpl": {
+							Description: "Reassign tainted variable to literal path",
+							Provider:    "file",
+							Inputs: map[string]*spec.ValueRef{
+								"operation": {Literal: "write"},
+								"path":      {Tmpl: &reassignedTmpl},
+							},
+						},
+						"pipedPredTmpl": {
+							Description: "Pipe boolean predicate result into printf",
+							Provider:    "file",
+							Inputs: map[string]*spec.ValueRef{
+								"operation": {Literal: "write"},
+								"path":      {Tmpl: &pipedPredTmpl},
+							},
+						},
+						"orTmpl": {
+							Description: "Fallback using operand-returning or",
+							Provider:    "directory",
+							Inputs: map[string]*spec.ValueRef{
+								"operation": {Literal: "mkdir"},
+								"path":      {Tmpl: &orTmpl},
+							},
+						},
+						"dollarTmpl": {
+							Description: "Embed output dir via root $ variable",
+							Provider:    "file",
+							Inputs: map[string]*spec.ValueRef{
+								"operation": {Literal: "write"},
+								"path":      {Tmpl: &dollarTmpl},
+							},
+						},
+						"nestedCleanWith": {
+							Description: "Rebind dot to a clean literal inside nested with",
+							Provider:    "file",
+							Inputs: map[string]*spec.ValueRef{
+								"operation": {Literal: "write"},
+								"path":      {Tmpl: &nestedCleanWithTmpl},
+							},
+						},
+						"nestedPropagatedWith": {
+							Description: "Propagate tainted dot through nested with",
+							Provider:    "file",
+							Inputs: map[string]*spec.ValueRef{
+								"operation": {Literal: "write"},
+								"path":      {Tmpl: &nestedPropagatedWithTmpl},
+							},
+						},
+						"embedBranch": {
+							Description: "Embed output dir in conditional branch",
+							Provider:    "file",
+							Inputs: map[string]*spec.ValueRef{
+								"operation": {Literal: "write"},
+								"path":      {Expr: &branchExpr},
+							},
+						},
+					},
+				},
+			},
+		}
+		res := Solution(sol, "solution.yaml", reg)
+		findings := filterFindingsByRule(res, "redundant-output-dir-var")
+		require.Len(t, findings, 4)
+		locs := strings.Join([]string{findings[0].Location, findings[1].Location, findings[2].Location, findings[3].Location}, ",")
+		assert.Contains(t, locs, "embedBranch")
+		assert.Contains(t, locs, "orTmpl")
+		assert.Contains(t, locs, "dollarTmpl")
+		assert.Contains(t, locs, "nestedPropagatedWith")
+		assert.NotContains(t, locs, "nestedCleanWith")
+	})
+
+	t.Run("disallows __outputDir as resolver name, in resolvers, and in defaultOutputDir", func(t *testing.T) {
+		badResExpr := celexp.Expression(`__outputDir + "/a"`)
+		badDefaultExpr := celexp.Expression(`__outputDir + "/b"`)
+		sol := &solution.Solution{
+			Metadata: solution.Metadata{Name: "phase-violations"},
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"__outputDir": {
+						Description: "Reserved name",
+						Type:        "string",
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "static",
+								Inputs:   map[string]*spec.ValueRef{"value": {Literal: "x"}},
+							}},
+						},
+					},
+					"badPath": {
+						Description: "Uses __outputDir in resolver",
+						Type:        "string",
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "static",
+								Inputs:   map[string]*spec.ValueRef{"value": {Expr: &badResExpr}},
+							}},
+						},
+					},
+				},
+				Workflow: &action.Workflow{
+					DefaultOutputDir: &spec.ValueRef{Expr: &badDefaultExpr},
+					Actions: map[string]*action.Action{
+						"say": {
+							Description: "Consume badPath",
+							Provider:    "message",
+							Inputs:      map[string]*spec.ValueRef{"message": {Resolver: strPtr("badPath")}},
+						},
+					},
+				},
+			},
+		}
+		res := Solution(sol, "solution.yaml", reg)
+		assert.Len(t, filterFindingsByRule(res, "reserved-name"), 1)
+		invExpr := filterFindingsByRule(res, "invalid-expression")
+		assert.Len(t, invExpr, 2)
+	})
+
+	t.Run("defaultOutputDir resolver references drive unused-resolver and unknown-resolver-reference", func(t *testing.T) {
+		knownRef := "targetDir"
+		unknownExpr := celexp.Expression(`_.missingDir`)
+		sol := &solution.Solution{
+			Metadata: solution.Metadata{Name: "dag-default-out"},
+			Spec: solution.Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"targetDir": {
+						Description: "Target dir name",
+						Type:        "string",
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{{
+								Provider: "static",
+								Inputs:   map[string]*spec.ValueRef{"value": {Literal: "out"}},
+							}},
+						},
+					},
+				},
+				Workflow: &action.Workflow{
+					DefaultOutputDir: &spec.ValueRef{Resolver: &knownRef},
+					Actions: map[string]*action.Action{
+						"say": {
+							Description: "Say hi",
+							Provider:    "message",
+							Inputs:      map[string]*spec.ValueRef{"message": {Literal: "hi"}},
+						},
+					},
+				},
+			},
+		}
+		res := Solution(sol, "solution.yaml", reg)
+		assert.Empty(t, filterFindingsByRule(res, "unused-resolver"))
+		assert.Empty(t, filterFindingsByRule(res, "unknown-resolver-reference"))
+
+		sol.Spec.Workflow.DefaultOutputDir = &spec.ValueRef{Expr: &unknownExpr}
+		resUnknown := Solution(sol, "solution.yaml", reg)
+		assert.Len(t, filterFindingsByRule(resUnknown, "unknown-resolver-reference"), 1)
+	})
+
+	t.Run("scaffolded solutions with file-writing providers pass lint cleanly", func(t *testing.T) {
+		newFakeActionProvider := func(name string, props map[string]*jsonschema.Schema) *fakeProvider {
+			fp := newFakeProvider(name, props)
+			fp.desc.Capabilities = []provider.Capability{provider.CapabilityAction}
+			fp.desc.OutputSchemas = map[provider.Capability]*jsonschema.Schema{
+				provider.CapabilityAction: {
+					Type: "object",
+					Properties: map[string]*jsonschema.Schema{
+						"success": {Type: "boolean"},
+					},
+					Required: []string{"success"},
+				},
+			}
+			return fp
+		}
+
+		scaffoldReg := provider.NewRegistry()
+		require.NoError(t, scaffoldReg.Register(newFakeActionProvider("directory", map[string]*jsonschema.Schema{
+			"operation": {Type: "string"},
+			"path":      {Type: "string"},
+		})))
+		require.NoError(t, scaffoldReg.Register(newFakeActionProvider("go-template", map[string]*jsonschema.Schema{
+			"operation": {Type: "string"},
+			"name":      {Type: "string"},
+			"template":  {Type: "string"},
+		})))
+		require.NoError(t, scaffoldReg.Register(newFakeActionProvider("file", map[string]*jsonschema.Schema{
+			"operation": {Type: "string"},
+			"path":      {Type: "string"},
+			"content":   {Type: "string"},
+			"basePath":  {Type: "string"},
+			"entries":   {Type: "array"},
+		})))
+		require.NoError(t, scaffoldReg.Register(newFakeActionProvider("message", map[string]*jsonschema.Schema{
+			"message": {Type: "string"},
+		})))
+
+		for _, prov := range []string{"directory", "go-template", "file"} {
+			gen := scaffold.Solution(scaffold.Options{
+				Name:        prov + "-lint-check",
+				Description: "Scaffolded solution lint check",
+				Features:    map[string]bool{"actions": true},
+				Providers:   []string{prov},
+			})
+			require.NotNil(t, gen)
+
+			var sol solution.Solution
+			require.NoError(t, sol.UnmarshalFromBytes([]byte(gen.YAML)))
+
+			res := Solution(&sol, "solution.yaml", scaffoldReg)
+			var errMsgs []string
+			for _, f := range res.Findings {
+				if f.Severity == SeverityError {
+					errMsgs = append(errMsgs, f.RuleName+": "+f.Message)
+				}
+			}
+			assert.Empty(t, errMsgs, "unexpected lint errors for provider %s", prov)
+			assert.Empty(t, filterFindingsByRule(res, "invalid-default-output-dir"), "provider %s", prov)
+			assert.Empty(t, filterFindingsByRule(res, "missing-default-output-dir"), "provider %s", prov)
+		}
 	})
 }

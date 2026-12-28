@@ -225,6 +225,7 @@ var outputSchemaDryRun = json.RawMessage(`{
 		"solution": { "type": "string", "description": "Solution name" },
 		"version": { "type": "string", "description": "Solution version" },
 		"hasWorkflow": { "type": "boolean", "description": "Whether the solution has a workflow" },
+		"outputDir": { "type": "string", "description": "Effective output directory when set via --output-dir, config, or workflow.defaultOutputDir" },
 		"actionPlan": {
 			"type": "array",
 			"description": "Planned action execution with WhatIf descriptions",
