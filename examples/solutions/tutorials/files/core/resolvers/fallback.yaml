@@ -1,0 +1,28 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: fallback-example
+  version: 1.0.0
+
+spec:
+  resolvers:
+    config:
+      type: any
+      resolve:
+        with:
+          # Try remote config first
+          - provider: http
+            inputs:
+              url: https://config.example.com/settings
+              timeout: 5
+          # Fall back to local file
+          - provider: file
+            inputs:
+              operation: read
+              path: ./config.json
+          # Last resort: default values
+          - provider: static
+            inputs:
+              value:
+                debug: false
+                timeout: 30

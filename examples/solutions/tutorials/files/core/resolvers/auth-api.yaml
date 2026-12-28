@@ -1,0 +1,27 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: authenticated-api
+  version: 1.0.0
+
+spec:
+  resolvers:
+    api_token:
+      sensitive: true  # Redact in table output
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: API_TOKEN
+
+    api_data:
+      type: any
+      resolve:
+        with:
+          - provider: http
+            inputs:
+              url: https://httpbin.org/headers
+              headers:
+                Authorization:
+                  tmpl: "Bearer {{.api_token.value}}"

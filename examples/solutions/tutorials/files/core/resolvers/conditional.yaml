@@ -1,0 +1,30 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: conditional-example
+  version: 1.0.0
+
+spec:
+  resolvers:
+    environment:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            continueOnError: true
+            inputs:
+              key: env
+          - provider: static
+            inputs:
+              value: development
+
+    # Only runs in production
+    prod_secrets:
+      when:
+        expr: "_.environment == 'production'"
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "prod-secret-value"

@@ -74,8 +74,17 @@ flowchart LR
 
 ## Your First Call
 
-Create `calls-demo.yaml`:
+> [!TIP]
+> **Skip manual copy-pasting:** Materialize the ready-to-run lab files (`calls-demo.yaml`, `calls-validate.yaml`, and `calls-actions.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/calls
+> cd scafctl-tutorials/core/calls
+> ~~~
 
+Create `calls-demo.yaml` (or use the one materialized above):
+
+<!-- tutorial-file: core/calls/calls-demo.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -115,6 +124,7 @@ spec:
               salutation: Hola
               name: Mundo
 ```
+<!-- /tutorial-file -->
 
 Run the resolvers:
 
@@ -231,37 +241,46 @@ a call-site argument automatically creates the correct dependency edge.
 
 ## Calls in Validate Steps
 
-A call can be the validation rule itself, keeping a reusable check in one place:
+A call can be the validation rule itself, keeping a reusable check in one place (`calls-validate.yaml`):
 
+<!-- tutorial-file: core/calls/calls-validate.yaml -->
 ```yaml
-calls:
-  nonEmpty:
-    provider: validation
-    args:
-      value:
-        type: string
-        required: true
-    inputs:
-      value:
-        expr: _.args.value
-      match: '^[a-z][a-z0-9-]*$'
-      message: 'value must be a non-empty lowercase token'
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: calls-validate
+  version: 1.0.0
 
-resolvers:
-  environment:
-    type: string
-    resolve:
-      with:
-        - provider: cel
-          inputs:
-            expression: "'production'"
-    validate:
-      with:
-        - call: nonEmpty
-          args:
-            value:
-              expr: __self          # the value under validation
+spec:
+  calls:
+    nonEmpty:
+      provider: validation
+      args:
+        value:
+          type: string
+          required: true
+      inputs:
+        value:
+          expr: _.args.value
+        match: '^[a-z][a-z0-9-]*$'
+        message: 'value must be a non-empty lowercase token'
+
+  resolvers:
+    environment:
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "'production'"
+      validate:
+        with:
+          - call: nonEmpty
+            args:
+              value:
+                expr: __self          # the value under validation
 ```
+<!-- /tutorial-file -->
 
 The special `__self` reference carries the current resolver value into the call
 as an argument.
@@ -271,9 +290,16 @@ as an argument.
 ## Calls in Actions
 
 Calls work on workflow actions exactly as they do on resolver steps. A single
-definition can back multiple actions:
+definition can back multiple actions (`calls-actions.yaml`):
 
+<!-- tutorial-file: core/calls/calls-actions.yaml -->
 ```yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: calls-actions
+  version: 1.0.0
+
 spec:
   calls:
     announce:
@@ -300,11 +326,12 @@ spec:
         args:
           stage: deploy
 ```
+<!-- /tutorial-file -->
 
 Run it:
 
 ```shell
-scafctl run solution -f calls-demo.yaml
+scafctl run solution -f calls-actions.yaml
 ```
 
 The call composes with the action's own `when`, `retry`, `timeout`, `forEach`,
@@ -415,7 +442,7 @@ resolver that needs it, passing `__self` as the argument.
 
 ## Next Steps
 
-- Try the runnable examples in `examples/calls/`.
+- Run the lab files in `scafctl-tutorials/core/calls/`, or browse embedded examples with `scafctl get examples --category calls`.
 - Read the [Actions Tutorial](actions-tutorial.md) for the workflow features that
   compose with action calls.
 - See the [CEL Tutorial](cel-tutorial.md) and

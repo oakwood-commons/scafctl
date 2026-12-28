@@ -29,12 +29,21 @@ This tutorial walks you through using scafctl resolvers to dynamically resolve c
 
 ## Your First Resolver
 
+> [!TIP]
+> **Skip manual copy-pasting:** Materialize all ready-to-run resolver lab files plus an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/resolvers
+> cd scafctl-tutorials/core/resolvers
+> ~~~
+
 Let's create a simple solution with one resolver that returns a static value.
 
 ### Step 1: Create the Solution File
 
-Create a file called `hello.yaml`:
+Create a file called `hello.yaml` (or use the one materialized above):
 
+<!-- tutorial-file: core/resolvers/hello.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -52,6 +61,7 @@ spec:
             inputs:
               value: "Hello, World!"
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: Run the Solution
 
@@ -61,11 +71,11 @@ scafctl run resolver -f hello.yaml
 
 Output:
 ```
-╭─ scafctl run resolver ─╮
-│KEY       VALUE         │
-│─────────────────────── │
-│greeting  Hello, World! │
-╰ _ ─────────── map: 1/1 ╯
++- scafctl run resolver -+
+|KEY       VALUE         |
+|----------------------- |
+|greeting  Hello, World! |
++ _ ----------- map: 1/1 +
 ```
 
 > [!NOTE]
@@ -90,6 +100,7 @@ Parameters let you pass values from the command line to your resolvers.
 
 Create `greet.yaml`:
 
+<!-- tutorial-file: core/resolvers/greet.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -110,7 +121,7 @@ spec:
           - provider: static
             inputs:
               value: "World"
-    
+
     greeting:
       type: string
       resolve:
@@ -119,6 +130,7 @@ spec:
             inputs:
               expression: "'Hello, ' + _.name + '!'"
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: Run with Parameters
 
@@ -129,12 +141,12 @@ scafctl run resolver -f greet.yaml
 Output:
 
 ```
-╭─ scafctl run resolver ─╮
-│KEY       VALUE         │
-│─────────────────────── │
-│greeting  Hello, World! │
-│name      World         │
-╰ _ ─────────── map: 1/2 ╯
++- scafctl run resolver -+
+|KEY       VALUE         |
+|----------------------- |
+|greeting  Hello, World! |
+|name      World         |
++ _ ----------- map: 1/2 +
 ```
 
 Pass a parameter:
@@ -146,12 +158,12 @@ scafctl run resolver -f greet.yaml -r user_name=Alice
 Output:
 
 ```
-╭─ scafctl run resolver ─╮
-│KEY       VALUE         │
-│─────────────────────── │
-│greeting  Hello, Alice! │
-│name      Alice         │
-╰ _ ─────────── map: 1/2 ╯
++- scafctl run resolver -+
+|KEY       VALUE         |
+|----------------------- |
+|greeting  Hello, Alice! |
+|name      Alice         |
++ _ ----------- map: 1/2 +
 ```
 
 ### Using Parameter Files
@@ -159,9 +171,11 @@ Output:
 For complex parameter sets, use a parameter file:
 
 Create `params.yaml`:
+<!-- tutorial-file: core/resolvers/params.yaml -->
 ```yaml
 user_name: Charlie
 ```
+<!-- /tutorial-file -->
 
 Run with the file:
 {{< shell-toggle >}}
@@ -220,12 +234,12 @@ scafctl run resolver -f greet.yaml -r 'user_name=@name.txt'
 Output:
 
 ```
-╭─ scafctl run resolver ──╮
-│KEY       VALUE          │
-│─────────────────────────│
-│greeting  Hello, Charlie!│
-│name      Charlie        │
-╰ _ ──────────── map: 1/2 ╯
++- scafctl run resolver --+
+|KEY       VALUE          |
+|-------------------------|
+|greeting  Hello, Charlie!|
+|name      Charlie        |
++ _ ------------ map: 1/2 +
 ```
 
 ---
@@ -240,6 +254,7 @@ For names with hyphens, use bracket notation: `_["resolver-name"]`. See the
 
 Create `config.yaml`:
 
+<!-- tutorial-file: core/resolvers/config.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -260,7 +275,7 @@ spec:
           - provider: static
             inputs:
               value: development
-    
+
     port:
       type: int
       resolve:
@@ -272,7 +287,7 @@ spec:
           - provider: static
             inputs:
               value: 8080
-    
+
     base_url:
       type: string
       resolve:
@@ -280,10 +295,10 @@ spec:
           - provider: cel
             inputs:
               expression: |
-                _.environment == 'production' 
-                  ? 'https://api.example.com' 
+                _.environment == 'production'
+                  ? 'https://api.example.com'
                   : 'http://localhost:' + string(_.port)
-    
+
     config:
       type: any
       resolve:
@@ -298,6 +313,7 @@ spec:
                   'debug': _.environment != 'production'
                 }
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: Run and Observe Phases
 
@@ -308,10 +324,10 @@ scafctl run resolver -f config.yaml --progress=plain
 The `--progress` flag (`auto|tty|plain|none`, with bare `--progress` enabling `tty` mode) shows resolver execution progress on stderr without polluting structured stdout output:
 
 ```
-✓ environment (0ms)
-✓ port (0ms)
-✓ base_url (0ms)
-✓ config (1ms)
+[ok] environment (0ms)
+[ok] port (0ms)
+[ok] base_url (0ms)
+[ok] config (1ms)
 ```
 
 On an interactive TTY, `--progress=auto` (the default) shows a single pinned spinner line for runs that take longer than the brief anti-flicker delay and clears it cleanly before printing the resolved values.
@@ -334,6 +350,7 @@ Transform values after they're resolved using the `transform` phase.
 
 Create a file called `transform.yaml`:
 
+<!-- tutorial-file: core/resolvers/transform.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -363,6 +380,7 @@ spec:
             inputs:
               expression: "__self.lowerAscii()"
 ```
+<!-- /tutorial-file -->
 
 **Key Concept**: In the transform phase, `__self` refers to the current value being transformed. Each transform step receives the output of the previous step.
 
@@ -383,12 +401,13 @@ Output:
 > [!NOTE]
 > **Tip**: `scafctl run resolver -o json` outputs only resolver values by default. Pass `--show-execution` to include `__execution` metadata (phases, timing, provider info). 
 
-The value was trimmed of whitespace, then lowercased — each transform step feeds into the next.
+The value was trimmed of whitespace, then lowercased -- each transform step feeds into the next.
 
 ### Example: Data Enrichment
 
 Create a file called `enrich.yaml`:
 
+<!-- tutorial-file: core/resolvers/enrich.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -418,6 +437,7 @@ spec:
             inputs:
               expression: "map.merge(__self, {'debug': true, 'logLevel': 'info'})"
 ```
+<!-- /tutorial-file -->
 
 Run it:
 
@@ -449,6 +469,7 @@ Validate resolved values to ensure they meet requirements.
 
 Create a file called `validated-config.yaml`:
 
+<!-- tutorial-file: core/resolvers/validated-config.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -476,6 +497,7 @@ spec:
               expression: "__self >= 1024 && __self <= 65535"
               message: "Port must be between 1024 and 65535"
 ```
+<!-- /tutorial-file -->
 
 Run it with a valid port:
 
@@ -500,13 +522,14 @@ scafctl run resolver -f validated-config.yaml -r port=80
 Output:
 
 ```
-❌ resolver execution failed: ... validation: Port must be between 1024 and 65535
+[fail] resolver execution failed: ... validation: Port must be between 1024 and 65535
 ```
 
 ### Example: Multiple Validations
 
 Create a file called `email-validator.yaml`:
 
+<!-- tutorial-file: core/resolvers/email-validator.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -538,6 +561,7 @@ spec:
               expression: "!__self.endsWith('.test')"
               message: "Test emails not allowed"
 ```
+<!-- /tutorial-file -->
 
 **Note**: All validation rules run and errors are aggregated. You'll see all failures, not just the first one.
 
@@ -555,7 +579,7 @@ Output:
 }
 ```
 
-Now try an invalid value that fails **both** validations — not a valid email format **and** ends with `.test`:
+Now try an invalid value that fails **both** validations -- not a valid email format **and** ends with `.test`:
 
 ```shell
 scafctl run resolver -f email-validator.yaml -r email="not-an-email.test" -o json
@@ -564,7 +588,7 @@ scafctl run resolver -f email-validator.yaml -r email="not-an-email.test" -o jso
 Output:
 
 ```text
-❌ resolver execution failed: phase 1 failed: resolver "email" failed: resolver "email" validation failed with 2 errors:
+[fail] resolver execution failed: phase 1 failed: resolver "email" failed: resolver "email" validation failed with 2 errors:
   - [rule 1] validation: Invalid email format
   - [rule 2] validation: Test emails not allowed
 ```
@@ -581,6 +605,7 @@ values -- for example, only enforcing a strict pattern in production.
 
 Create a file called `conditional-validation.yaml`:
 
+<!-- tutorial-file: core/resolvers/conditional-validation.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -628,6 +653,7 @@ spec:
             inputs:
               value: development
 ```
+<!-- /tutorial-file -->
 
 In `development` (the default), the second rule is skipped, so `my-app` passes.
 In `production`, the second rule runs and a name without the `prod-` prefix
@@ -645,6 +671,7 @@ Skip resolvers or phases based on conditions.
 
 Create a file called `conditional.yaml`:
 
+<!-- tutorial-file: core/resolvers/conditional.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -665,7 +692,7 @@ spec:
           - provider: static
             inputs:
               value: development
-    
+
     # Only runs in production
     prod_secrets:
       when:
@@ -677,8 +704,9 @@ spec:
             inputs:
               value: "prod-secret-value"
 ```
+<!-- /tutorial-file -->
 
-Run it with `development` (default) — the `prod_secrets` resolver is skipped:
+Run it with `development` (default) -- the `prod_secrets` resolver is skipped:
 
 ```shell
 scafctl run resolver -f conditional.yaml -o json
@@ -692,7 +720,7 @@ Output (only `environment` is resolved; `prod_secrets` is skipped):
 }
 ```
 
-Run it with `production` — the `prod_secrets` resolver executes:
+Run it with `production` -- the `prod_secrets` resolver executes:
 
 ```shell
 scafctl run resolver -f conditional.yaml -r env=production -o json
@@ -711,6 +739,7 @@ Output:
 
 Create a file called `phase-condition.yaml`:
 
+<!-- tutorial-file: core/resolvers/phase-condition.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -736,6 +765,7 @@ spec:
             inputs:
               expression: "map.merge(__self, {'transformed': true})"
 ```
+<!-- /tutorial-file -->
 
 Run it:
 
@@ -764,6 +794,7 @@ Handle errors gracefully with fallback sources.
 
 Create a file called `fallback.yaml`:
 
+<!-- tutorial-file: core/resolvers/fallback.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -781,7 +812,7 @@ spec:
           - provider: http
             inputs:
               url: https://config.example.com/settings
-              timeout: 5s
+              timeout: 5
           # Fall back to local file
           - provider: file
             inputs:
@@ -794,6 +825,7 @@ spec:
                 debug: false
                 timeout: 30
 ```
+<!-- /tutorial-file -->
 
 Run it (the HTTP and file providers will fail, so it falls back to static):
 
@@ -865,10 +897,10 @@ The condition must evaluate to a boolean.
 
 ### Custom Error Messages
 
-Use the `messages` field to replace default error text with user-friendly messages. The `messages.error` field supports static strings, CEL expressions (`expr:`), and Go templates (`tmpl:`):
+Use the `messages` field to replace default error text with user-friendly messages. The `messages.error` field supports static strings, CEL expressions (`expr:`), and Go templates (`tmpl:`) -- see `messages-error.yaml`:
 
+<!-- tutorial-file: core/resolvers/messages-error.yaml -->
 ```yaml
-# messages-error.yaml
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -880,19 +912,19 @@ spec:
     port:
       description: Application port number
       messages:
-        error: "Port must be between 1024 and 65535. Got: {{ .__error }}"
+        error:
+          tmpl: "Port must be between 1024 and 65535. Got: {{ .__error }}"
       resolve:
         with:
           - provider: parameter
             inputs:
-              name: port
+              key: port
       validate:
         with:
           - provider: validation
             inputs:
-              rules:
-                - expr: "int(__self) >= 1024 && int(__self) <= 65535"
-                  message: invalid port range
+              expression: "int(__self) >= 1024 && int(__self) <= 65535"
+              message: invalid port range
 
     apiEndpoint:
       description: API endpoint URL
@@ -906,6 +938,7 @@ spec:
               url: https://api.example.com/health
               method: GET
 ```
+<!-- /tutorial-file -->
 
 The `messages.error` value is evaluated when any phase fails (resolve, transform, or validate). Two variables are available:
 
@@ -914,7 +947,7 @@ The `messages.error` value is evaluated when any phase fails (resolve, transform
 | `_` | The resolver data map (all resolved values so far) |
 | `__error` | The original error message string |
 
-When a custom error message is set, it replaces the default error text in all output — CLI, MCP tools, and snapshot captures.
+When a custom error message is set, it replaces the default error text in all output -- CLI, MCP tools, and snapshot captures.
 
 ---
 
@@ -926,6 +959,7 @@ Fetch configuration from remote APIs.
 
 Create a file called `http-example.yaml`:
 
+<!-- tutorial-file: core/resolvers/http-example.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -945,8 +979,9 @@ spec:
               method: GET
               headers:
                 Accept: application/json
-              timeout: 10s
+              timeout: 10
 ```
+<!-- /tutorial-file -->
 
 Run it:
 
@@ -977,8 +1012,9 @@ a downstream resolver.
 Sometimes a non-2xx status is a normal result. For example, a lookup that
 returns `404` when a resource does not yet exist. Use `acceptableStatusCodes` to
 declare which statuses count as successful. Each entry may be an exact integer
-(`200`), a class shorthand (`"2xx"`), or an inclusive range (`"200-204"`):
+(`200`), a class shorthand (`"2xx"`), or an inclusive range (`"200-204"`) -- see `optional-lookup.yaml`:
 
+<!-- tutorial-file: core/resolvers/optional-lookup.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -999,6 +1035,7 @@ spec:
               autoParseJson: true
               acceptableStatusCodes: [200, 404]
 ```
+<!-- /tutorial-file -->
 
 With `acceptableStatusCodes` set, a `404` yields `success: true` and the body is
 still returned (and parsed when `autoParseJson` is enabled). Any status outside
@@ -1029,6 +1066,7 @@ spec:
 
 Create a file called `auth-api.yaml`:
 
+<!-- tutorial-file: core/resolvers/auth-api.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -1046,7 +1084,7 @@ spec:
             inputs:
               operation: get
               name: API_TOKEN
-    
+
     api_data:
       type: any
       resolve:
@@ -1056,8 +1094,9 @@ spec:
               url: https://httpbin.org/headers
               headers:
                 Authorization:
-                  tmpl: "Bearer {{.api_token}}"
+                  tmpl: "Bearer {{.api_token.value}}"
 ```
+<!-- /tutorial-file -->
 
 Run it (requires the `API_TOKEN` environment variable to be set):
 
@@ -1086,6 +1125,7 @@ The following patterns are complete, self-contained solution files. Create a new
 
 Create a file called `env-config.yaml`:
 
+<!-- tutorial-file: core/resolvers/env-config.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -1106,7 +1146,7 @@ spec:
           - provider: static
             inputs:
               value: development
-    
+
     database_url:
       type: string
       sensitive: true
@@ -1115,10 +1155,11 @@ spec:
           - provider: cel
             inputs:
               expression: |
-                _.environment == 'production' 
+                _.environment == 'production'
                   ? 'postgres://prod-db.example.com:5432/app'
                   : 'postgres://localhost:5432/app_dev'
 ```
+<!-- /tutorial-file -->
 
 ```shell
 scafctl run resolver -f env-config.yaml
@@ -1127,12 +1168,12 @@ scafctl run resolver -f env-config.yaml
 Output:
 
 ```
-╭─ scafctl run resolver ─╮
-│KEY           VALUE     │
-│─────────────────────── │
-│database_url  [REDACTED]│
-│environment   development│
-╰ _ ─────────── map: 1/2 ╯
++- scafctl run resolver -+
+|KEY           VALUE     |
+|----------------------- |
+|database_url  [REDACTED]|
+|environment   development|
++ _ ----------- map: 1/2 +
 ```
 
 > [!NOTE]
@@ -1166,6 +1207,7 @@ scafctl run resolver -f env-config.yaml --show-sensitive
 
 Create a file called `feature-toggles.yaml`:
 
+<!-- tutorial-file: core/resolvers/feature-toggles.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -1188,7 +1230,7 @@ spec:
               value:
                 new_ui: false
                 dark_mode: true
-    
+
     ui_config:
       type: any
       resolve:
@@ -1201,6 +1243,7 @@ spec:
                   'version': _.features.new_ui ? 'v2' : 'v1'
                 }
 ```
+<!-- /tutorial-file -->
 
 ```shell
 scafctl run resolver -f feature-toggles.yaml -o json
@@ -1225,6 +1268,7 @@ Output:
 
 Create a file called `secrets.yaml`:
 
+<!-- tutorial-file: core/resolvers/secrets.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -1244,7 +1288,7 @@ spec:
           - provider: static
             inputs:
               value: "default-dev-password"
-    
+
     connection_string:
       sensitive: true
       type: string
@@ -1254,6 +1298,7 @@ spec:
             inputs:
               expression: "'postgres://app:' + _.db_password + '@db.example.com:5432/app'"
 ```
+<!-- /tutorial-file -->
 
 ```shell
 scafctl run resolver -f secrets.yaml
@@ -1262,12 +1307,12 @@ scafctl run resolver -f secrets.yaml
 Output:
 
 ```
-╭─ scafctl run resolver ──────╮
-│KEY                VALUE     │
-│────────────────────────────  │
-│connection_string  [REDACTED] │
-│db_password        [REDACTED] │
-╰ _ ──────────────── map: 1/2  ╯
++- scafctl run resolver ------+
+|KEY                VALUE     |
+|----------------------------  |
+|connection_string  [REDACTED] |
+|db_password        [REDACTED] |
++ _ ---------------- map: 1/2  +
 ```
 
 > [!NOTE]
@@ -1295,6 +1340,7 @@ Output:
 
 Create a file called `pipeline.yaml`:
 
+<!-- tutorial-file: core/resolvers/pipeline.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -1327,7 +1373,7 @@ spec:
                   name: "Diana"
                   email: "diana@example.com"
                   active: true
-    
+
     parsed_data:
       type: any
       resolve:
@@ -1352,6 +1398,7 @@ spec:
               expression: "size(__self) > 0"
               message: "No active users found"
 ```
+<!-- /tutorial-file -->
 
 ```shell
 scafctl run resolver -f pipeline.yaml -o json
@@ -1387,6 +1434,7 @@ When a resolver produces an array, the `transform.with.forEach` clause processes
 
 Save this as `foreach-demo.yaml`:
 
+<!-- tutorial-file: core/resolvers/foreach-demo.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -1412,6 +1460,7 @@ spec:
             inputs:
               expression: "num * 2"
 ```
+<!-- /tutorial-file -->
 
 Run it to see the result:
 
@@ -1435,7 +1484,7 @@ transform:
         expression: "num * 2"
 ```
 
-Input `[1, 2, 3, 4, 5]` → output `[4, 8]` (only even numbers, doubled).
+Input `[1, 2, 3, 4, 5]` -> output `[4, 8]` (only even numbers, doubled).
 
 To retain index alignment (`nil` in place of skipped items), set `keepSkipped: true`:
 
@@ -1453,6 +1502,7 @@ To filter an array produced by a resolver, use `forEach` in the transform phase 
 
 Save this as `foreach-filter-demo.yaml`:
 
+<!-- tutorial-file: core/resolvers/foreach-filter-demo.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -1490,6 +1540,7 @@ spec:
             inputs:
               expression: 'user'
 ```
+<!-- /tutorial-file -->
 
 By default, items where the `when` condition is `false` are removed from the output array. The result contains only matched items:
 
@@ -1548,9 +1599,9 @@ Solution: Check your input values meet the validation requirements.
 
 ## Next Steps
 
-- [Run Resolver Tutorial](run-resolver-tutorial.md) — Debug and inspect resolver execution
-- [Run Provider Tutorial](run-provider-tutorial.md) — Test providers in isolation
-- [Actions Tutorial](actions-tutorial.md) — Learn about workflows
-- [CEL Expressions Tutorial](cel-tutorial.md) — Master CEL expressions and extension functions
+- [Run Resolver Tutorial](run-resolver-tutorial.md) -- Debug and inspect resolver execution
+- [Run Provider Tutorial](run-provider-tutorial.md) -- Test providers in isolation
+- [Actions Tutorial](actions-tutorial.md) -- Learn about workflows
+- [CEL Expressions Tutorial](cel-tutorial.md) -- Master CEL expressions and extension functions
 - [Reference-Data Lookups](reference-data-lookups.md) -- Resolve values from curated taxonomy datasets
-- [Provider Reference](provider-reference.md) — Complete provider documentation
+- [Provider Reference](provider-reference.md) -- Complete provider documentation

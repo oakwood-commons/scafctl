@@ -1,0 +1,41 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: template-missing-keys
+  version: 1.0.0
+
+spec:
+  resolvers:
+    app:
+      type: any
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                name: "my-app"
+                # Note: no "owner" field here
+
+    # Explicit default mode -- missing keys render as <no value>
+    silent_mode:
+      type: string
+      dependsOn: [app]
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: "silent-mode"
+              missingKey: "default"
+              template: "App: {{ .app.name }}, Owner: {{ .app.owner }}"
+
+    # Error mode -- missing keys cause a failure
+    strict_mode:
+      type: string
+      dependsOn: [app]
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: "strict-mode"
+              missingKey: "error"
+              template: "App: {{ .app.name }}, Owner: {{ .app.owner }}"

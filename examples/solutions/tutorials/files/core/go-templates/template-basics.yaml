@@ -1,0 +1,25 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: template-basics
+  version: 1.0.0
+
+spec:
+  resolvers:
+    name:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "World"
+
+    greeting:
+      type: string
+      dependsOn: [name]
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: "greeting"
+              template: "Hello, {{ .name }}!"

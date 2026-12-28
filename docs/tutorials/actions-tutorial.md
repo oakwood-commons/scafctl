@@ -25,10 +25,19 @@ flowchart LR
 
 ## Quick Start
 
+> [!TIP]
+> **Skip manual copy-pasting:** Materialize all ready-to-run workflow lab files plus an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/actions
+> cd scafctl-tutorials/core/actions
+> ~~~
+
 ### 1. Hello World
 
-The simplest action workflow. Create a file called `hello-actions.yaml`:
+The simplest action workflow. Create a file called `hello-actions.yaml` (or use the one materialized above):
 
+<!-- tutorial-file: core/actions/hello-actions.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -57,6 +66,7 @@ spec:
           command:
             expr: "'echo ' + _.greeting"
 ```
+<!-- /tutorial-file -->
 
 Run it:
 ```shell
@@ -73,6 +83,7 @@ Hello, World!
 
 Actions can depend on other actions. Create a file called `build-pipeline.yaml`:
 
+<!-- tutorial-file: core/actions/build-pipeline.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -88,21 +99,22 @@ spec:
         provider: exec
         inputs:
           command: "echo Building..."
-      
+
       test:
         provider: exec
         dependsOn: [build]  # test runs AFTER build
         inputs:
           command: "echo Testing..."
-      
+
       deploy:
         provider: exec
         dependsOn: [test]   # deploy runs AFTER test
         inputs:
           command: "echo Deploying..."
 ```
+<!-- /tutorial-file -->
 
-This creates a linear chain: `build → test → deploy`
+This creates a linear chain: `build -> test -> deploy`
 
 Run it:
 
@@ -122,6 +134,7 @@ Deploying...
 
 Actions without dependencies (or with the same dependencies) run in parallel. Create a file called `parallel.yaml`:
 
+<!-- tutorial-file: core/actions/parallel.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -137,32 +150,33 @@ spec:
         provider: exec
         inputs:
           command: "echo Initializing..."
-      
+
       build:
         provider: exec
         dependsOn: [init]
         inputs:
           command: "echo Building..."
-      
+
       test:
         provider: exec
         dependsOn: [init]    # Same dependency as build
         inputs:
           command: "echo Testing..."  # Runs in PARALLEL with build
-      
+
       deploy:
         provider: exec
         dependsOn: [build, test]  # Waits for BOTH
         inputs:
           command: "echo Deploying..."
 ```
+<!-- /tutorial-file -->
 
 This creates a diamond pattern:
 
 ```
     init
     /  \
- build  test  ← run in parallel
+ build  test  <- run in parallel
     \  /
    deploy
 ```
@@ -184,10 +198,11 @@ Deploying...
 
 ## Conditions (`when`)
 
-Actions can be conditional — they only execute when a CEL expression evaluates to `true`. If the condition is `false`, the action is skipped.
+Actions can be conditional -- they only execute when a CEL expression evaluates to `true`. If the condition is `false`, the action is skipped.
 
 Create a file called `conditional-demo.yaml`:
 
+<!-- tutorial-file: core/actions/conditional-demo.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -214,8 +229,9 @@ spec:
       setup:
         provider: exec
         inputs:
-          command:
-            expr: "'echo Setting up for ' + _.environment"
+          command: echo
+          args:
+            - expr: "'Setting up for ' + _.environment"
 
       staging-deploy:
         provider: exec
@@ -237,9 +253,11 @@ spec:
         provider: exec
         dependsOn: [staging-deploy, prod-deploy]
         inputs:
-          command:
-            expr: "'echo Deployment to ' + _.environment + ' complete'"
+          command: echo
+          args:
+            - expr: "'Deployment to ' + _.environment + ' complete'"
 ```
+<!-- /tutorial-file -->
 
 ### Run with Default (staging)
 
@@ -277,10 +295,11 @@ Now `staging-deploy` is skipped and `prod-deploy` runs instead.
 
 ## ForEach
 
-ForEach expands a single action into multiple iterations — one for each item in an array. Each iteration can access the current element via `__item` and its index via `__index`.
+ForEach expands a single action into multiple iterations -- one for each item in an array. Each iteration can access the current element via `__item` and its index via `__index`.
 
 Create a file called `foreach-demo.yaml`:
 
+<!-- tutorial-file: core/actions/foreach-demo.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -292,8 +311,6 @@ spec:
   resolvers:
     targets:
       type: array
-      items:
-        type: string
       resolve:
         with:
           - provider: static
@@ -337,6 +354,7 @@ spec:
           command:
             expr: "'echo Verifying ' + string(size(_.targets)) + ' deployments...'"
 ```
+<!-- /tutorial-file -->
 
 ```shell
 scafctl run solution -f foreach-demo.yaml
@@ -362,7 +380,7 @@ The `deploy` action expands into three iterations -- one per target. With `concu
 | `item` | Alias for `__item` (e.g., `item: server` lets you use `server` instead) |
 | `index` | Alias for `__index` |
 | `concurrency` | Max parallel iterations (default: unlimited) |
-| `continueOnError` | bool or CEL condition — truthy continues when an iteration fails, falsy fails (replaces deprecated `onError`) |
+| `continueOnError` | bool or CEL condition -- truthy continues when an iteration fails, falsy fails (replaces deprecated `onError`) |
 
 ---
 
@@ -380,6 +398,7 @@ field also accepts a CEL condition (evaluated with the error bound as
 
 Create a file called `error-handling-demo.yaml`:
 
+<!-- tutorial-file: core/actions/error-handling-demo.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -410,6 +429,7 @@ spec:
         inputs:
           command: "echo 'Doing main work...'"
 ```
+<!-- /tutorial-file -->
 
 ```shell
 scafctl run solution -f error-handling-demo.yaml
@@ -525,6 +545,7 @@ Actions can access results from previously completed actions using `__actions`. 
 
 Create a file called `results-demo.yaml`:
 
+<!-- tutorial-file: core/actions/results-demo.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -557,6 +578,7 @@ spec:
           command:
             expr: "'echo Hello, ' + __actions['fetch-user'].results.name + '!'"
 ```
+<!-- /tutorial-file -->
 
 ```shell
 scafctl run solution -f results-demo.yaml
@@ -584,8 +606,9 @@ The `fetch-user` action uses the `cel` provider to return structured data. The `
 
 ### Action Aliases
 
-Referencing actions via `__actions['my-long-action-name'].results.field` can be verbose. You can declare an `alias` on an action to create a shorter top-level variable in CEL expressions.
+Referencing actions via `__actions['my-long-action-name'].results.field` can be verbose. You can declare an `alias` on an action to create a shorter top-level variable in CEL expressions (`alias-demo.yaml`):
 
+<!-- tutorial-file: core/actions/alias-demo.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -611,6 +634,7 @@ spec:
           command:
             expr: "'echo Deploying to ' + config.results.region"
 ```
+<!-- /tutorial-file -->
 
 With the alias `config`, you can write `config.results.region` instead of `__actions['fetch-configuration'].results.region`. The `__actions` form still works alongside aliases.
 
@@ -624,8 +648,9 @@ With the alias `config`, you can write `config.results.region` instead of `__act
 
 ### Opt-In Actions (`explicit: true`) and Listing Actions (`--list`)
 
-Task-runner files (`actions.yaml`) typically define independent tasks such as `build`, `lint`, `test`, and `release` that should only execute when explicitly named on the CLI. Set `explicit: true` on an action to exclude it from bare `scafctl run action` and `scafctl run solution` invocations:
+Task-runner files (`actions.yaml`) typically define independent tasks such as `build`, `lint`, `test`, and `release` that should only execute when explicitly named on the CLI. Set `explicit: true` on an action to exclude it from bare `scafctl run action` and `scafctl run solution` invocations (included in the lab folder as `repo-tasks.yaml`):
 
+<!-- tutorial-file: core/actions/repo-tasks.yaml -->
 ~~~yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -666,21 +691,23 @@ spec:
         inputs:
           command: "go test ./..."
 ~~~
+<!-- /tutorial-file -->
 
 Use `scafctl run action --list` (or `-l`) to inspect available actions without running resolvers, fetching plugins, or executing commands:
 
 ~~~shell
 # List available actions in the discovered actions.yaml or solution.yaml
 scafctl run action --list
+scafctl run action --list -f repo-tasks.yaml
 
 # Output as JSON for scripts or CI
-scafctl run action -l -o json
+scafctl run action -l -f repo-tasks.yaml -o json
 
 # Filter to default (non-explicit, un-gated) actions with CEL
-scafctl run action -l -w '_.default'
+scafctl run action -l -f repo-tasks.yaml -w '_.default'
 
 # Browse actions in the interactive TUI
-scafctl run action -l -i
+scafctl run action -l -f repo-tasks.yaml -i
 ~~~
 
 When **every** regular action in a workflow is marked `explicit: true`, running bare `scafctl run action` with no target names prints the available actions to stderr and exits with code `3` (`InvalidInput`) rather than silently doing nothing.
@@ -721,6 +748,9 @@ After resolvers run and before any action executes, the full resolver execution 
 
 ### Gate an Action on Resolver Success
 
+Create `execution-aware-demo.yaml`:
+
+<!-- tutorial-file: core/actions/execution-aware-demo.yaml -->
 ~~~yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -768,6 +798,7 @@ spec:
               ' (phase 1 resolver: environment, phase 2: deploy_target)'
           type: success
 ~~~
+<!-- /tutorial-file -->
 
 Run it:
 
@@ -778,11 +809,11 @@ scafctl run solution -f execution-aware-demo.yaml
 Output (staging environment, non-production path):
 
 ```
-💡 Deploying to staging -- resolver phases: 2
-✅ Deploying to staging-cluster (phase 1 resolver: environment, phase 2: deploy_target)
+[i] Deploying to staging -- resolver phases: 2
+[+] Deploying to staging-cluster (phase 1 resolver: environment, phase 2: deploy_target)
 ```
 
-The emoji prefixes come from the `message` provider's `type` field (`info` and `success`).
+The prefixes come from the `message` provider's `type` field (`info` and `success`).
 
 ### `__execution` vs `__actions`
 
@@ -792,7 +823,7 @@ The emoji prefixes come from the `message` provider's `type` field (`info` and `
 | `__actions["name"]` | Downstream actions only | Results from previously completed actions |
 
 > [!NOTE]
-> See `examples/solutions/execution-aware-actions/solution.yaml` for a complete working example.
+> Fetch the broader catalog example anytime with `scafctl get examples solutions/execution-aware-actions/solution.yaml`.
 
 ---
 
@@ -802,6 +833,7 @@ Actions can automatically retry on failure with configurable backoff strategies.
 
 Create a file called `retry-demo.yaml`:
 
+<!-- tutorial-file: core/actions/retry-demo.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -861,6 +893,7 @@ spec:
         inputs:
           command: "echo 'Retry + timeout succeeded'"
 ```
+<!-- /tutorial-file -->
 
 ```shell
 scafctl run solution -f retry-demo.yaml
@@ -968,12 +1001,13 @@ If the action exceeds its timeout, it fails with a timeout error. You can combin
 
 ## Exclusive Actions
 
-When two actions share a resource (a database, a file, an external API), they cannot safely run at the same time — even if the DAG would otherwise schedule them concurrently. Use `exclusive` to declare mutual exclusion without forcing a specific order.
+When two actions share a resource (a database, a file, an external API), they cannot safely run at the same time -- even if the DAG would otherwise schedule them concurrently. Use `exclusive` to declare mutual exclusion without forcing a specific order.
 
 ### Basic Example
 
 Create `exclusive-demo.yaml`:
 
+<!-- tutorial-file: core/actions/exclusive-demo.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -1002,8 +1036,9 @@ spec:
           - updateDatabase
           - migrateDatabase
         inputs:
-          command: "echo 'Done — notifying team'"
+          command: "echo 'Done -- notifying team'"
 ```
+<!-- /tutorial-file -->
 
 Both database actions are eligible to run at the same time (neither depends on the other), but `exclusive: [migrateDatabase]` on `updateDatabase` forces the executor to run one and then the other.
 
@@ -1019,7 +1054,7 @@ scafctl run solution -f exclusive-demo.yaml
 |------|--------|
 | **One-way** | Only the declaring action needs `exclusive`. The listed action does not need a reciprocal declaration. |
 | **No ordering** | `exclusive` does not imply `dependsOn`. The actions may execute in any order, just not simultaneously. |
-| **ForEach expansion** | If `deploy` declares `exclusive: [migrate]`, all expanded instances (`deploy[0]`, `deploy[1]`, …) individually exclude `migrate`. |
+| **ForEach expansion** | If `deploy` declares `exclusive: [migrate]`, all expanded instances (`deploy[0]`, `deploy[1]`, ...) individually exclude `migrate`. |
 | **Same section only** | Referenced actions must be in the same section (`workflow.actions`). Cross-section exclusion (e.g., `workflow.finally`) is not supported. |
 | **No self-reference** | Listing an action's own name is a validation error. |
 
@@ -1040,6 +1075,7 @@ Finally actions **always run**, even if main actions fail. This is essential for
 
 Create a file called `finally-demo.yaml`:
 
+<!-- tutorial-file: core/actions/finally-demo.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -1090,6 +1126,7 @@ spec:
         inputs:
           command: "echo Workflow complete, cleanup finished"
 ```
+<!-- /tutorial-file -->
 
 ```shell
 scafctl run solution -f finally-demo.yaml
@@ -1110,12 +1147,12 @@ The finally actions run after all main actions complete. If `run-tests` failed, 
 ### Finally Rules
 
 - Finally actions run **after all main actions** (whether they succeeded or failed)
-- Finally actions can only use `dependsOn` to reference **other finally actions** — not main actions. Using `dependsOn: [main-action]` inside `finally` is a validation error.
+- Finally actions can only use `dependsOn` to reference **other finally actions** -- not main actions. Using `dependsOn: [main-action]` inside `finally` is a validation error.
 - To **read results from a main action** inside a finally action, use `__actions.<name>` in `inputs` or `when`. The scheduler does not need a dependency entry because structural ordering already guarantees all main actions finish first. The reference appears in `crossSectionRefs` on the rendered graph for traceability.
 - ForEach is **not allowed** in the finally section
 
 ```yaml
-# ✅ Valid: read a main action result from finally via __actions
+# [ok] Valid: read a main action result from finally via __actions
 finally:
   upload-logs:
     provider: exec
@@ -1123,14 +1160,14 @@ finally:
       command:
         expr: "'echo upload: test outcome=' + string(__actions.run-tests.status)"
 
-# ✅ Valid: order two finally actions with dependsOn
+# [ok] Valid: order two finally actions with dependsOn
   notify:
     provider: exec
     dependsOn: [upload-logs]
     inputs:
       command: "echo done"
 
-# ❌ Invalid: dependsOn cannot cross sections
+# [fail] Invalid: dependsOn cannot cross sections
   bad-action:
     provider: exec
     dependsOn: [run-tests]   # validation error: run-tests is in workflow.actions
@@ -1274,18 +1311,18 @@ Run a solution (resolvers + actions):
 
 ```shell
 # Basic execution
-scafctl run solution -f hello-world.yaml
+scafctl run solution -f hello-actions.yaml
 
 # Control progress display (auto|tty|plain|none; bare --progress forces tty)
-scafctl run solution -f hello-world.yaml --progress
-scafctl run solution -f hello-world.yaml --progress=plain
-scafctl run solution -f hello-world.yaml --progress=none
+scafctl run solution -f hello-actions.yaml --progress
+scafctl run solution -f hello-actions.yaml --progress=plain
+scafctl run solution -f hello-actions.yaml --progress=none
 
 # Show full sequential action transcript (==>, done:, skipped:)
-scafctl run solution -f hello-world.yaml --verbose
+scafctl run solution -f hello-actions.yaml --verbose
 
 # JSON output (for scripts/pipelines)
-scafctl run solution -f hello-world.yaml -o json
+scafctl run solution -f hello-actions.yaml -o json
 
 # Override resolver values
 scafctl run solution -f conditional-demo.yaml -r environment=prod
@@ -1294,7 +1331,7 @@ scafctl run solution -f conditional-demo.yaml -r environment=prod
 scafctl run solution -f foreach-demo.yaml --max-action-concurrency=2
 
 # Dry-run (show plan without executing)
-scafctl run solution -f hello-world.yaml --dry-run
+scafctl run solution -f hello-actions.yaml --dry-run
 
 # Run resolvers only (skip actions, for debugging)
 scafctl run resolver -f conditional-demo.yaml -r environment=staging
@@ -1306,7 +1343,7 @@ scafctl run resolver config -f conditional-demo.yaml -r environment=staging
 scafctl run action setup -f conditional-demo.yaml
 
 # List available actions without executing resolvers or actions
-scafctl run action --list -f conditional-demo.yaml
+scafctl run action --list -f repo-tasks.yaml
 
 # Force all resolvers to execute even when scoping to specific actions
 scafctl run action setup --resolve-all -f conditional-demo.yaml
@@ -1320,13 +1357,13 @@ Generate an executor-ready artifact:
 
 ```shell
 # Render to JSON (default)
-scafctl render -f hello-world.yaml
+scafctl render -f hello-actions.yaml
 
 # Render to YAML
-scafctl render -f hello-world.yaml -o yaml
+scafctl render -f hello-actions.yaml -o yaml
 
 # Write to file
-scafctl render -f hello-world.yaml -o json > graph.json
+scafctl render -f hello-actions.yaml -o json > graph.json
 ```
 
 ### Working Directory Override
@@ -1479,19 +1516,17 @@ workflow:
 
 ## Examples
 
-See the [examples/actions/](../examples/actions/) directory for complete working examples:
+Run the lab files in `scafctl-tutorials/core/actions/`, or browse additional embedded examples with `scafctl get examples --category actions`:
 
-- `hello-world.yaml` - Simplest action workflow
-- `sequential-chain.yaml` - Linear dependencies
-- `parallel-with-deps.yaml` - Diamond pattern
-- `foreach-deploy.yaml` - Multi-target deployment
-- `error-handling.yaml` - OnError continue
-- `retry-backoff.yaml` - Retry strategies
-- `conditional-retry.yaml` - Conditional retry with retryIf
-- `conditional-execution.yaml` - When conditions
-- `finally-cleanup.yaml` - Cleanup actions
-- `action-alias.yaml` - Action aliases for shorter expression references
-- `complex-workflow.yaml` - Full CI/CD example
+- `hello-actions.yaml` - Simplest action workflow
+- `build-pipeline.yaml` - Linear dependencies
+- `parallel.yaml` - Diamond pattern
+- `foreach-demo.yaml` - Multi-target deployment
+- `error-handling-demo.yaml` - `continueOnError` error handling
+- `retry-demo.yaml` - Retry strategies
+- `conditional-demo.yaml` - `when` conditions
+- `finally-demo.yaml` - Cleanup actions
+- `alias-demo.yaml` - Action aliases for shorter expression references
 
 ## Troubleshooting
 
@@ -1533,7 +1568,7 @@ actions:
 
 ## Next Steps
 
-- [Authentication Tutorial](auth-tutorial.md) — Set up authentication for your workflows
-- [CEL Expressions Tutorial](cel-tutorial.md) — Master CEL expressions and extension functions
-- [Resolver Tutorial](resolver-tutorial.md) — Deep dive into resolvers
-- [Provider Reference](provider-reference.md) — Complete provider documentation
+- [Authentication Tutorial](auth-tutorial.md) -- Set up authentication for your workflows
+- [CEL Expressions Tutorial](cel-tutorial.md) -- Master CEL expressions and extension functions
+- [Resolver Tutorial](resolver-tutorial.md) -- Deep dive into resolvers
+- [Provider Reference](provider-reference.md) -- Complete provider documentation

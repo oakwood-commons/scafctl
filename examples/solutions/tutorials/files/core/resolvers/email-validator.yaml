@@ -1,0 +1,29 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: email-validator
+  version: 1.0.0
+
+spec:
+  resolvers:
+    email:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            continueOnError: true
+            inputs:
+              key: email
+          - provider: static
+            inputs:
+              value: "user@example.com"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              match: "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$"
+              message: "Invalid email format"
+          - provider: validation
+            inputs:
+              expression: "!__self.endsWith('.test')"
+              message: "Test emails not allowed"

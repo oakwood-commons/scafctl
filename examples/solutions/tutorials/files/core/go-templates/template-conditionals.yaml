@@ -1,0 +1,57 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: template-conditionals
+  version: 1.0.0
+
+spec:
+  resolvers:
+    environment:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+          - provider: static
+            inputs:
+              value: "development"
+
+    app_name:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "my-service"
+
+    deployment_config:
+      type: string
+      dependsOn: [environment, app_name]
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: "deploy-config"
+              template: |
+                # Deployment config for {{ .app_name }}
+                environment: {{ .environment }}
+                {{ if eq .environment "production" }}
+                replicas: 5
+                logging: warn
+                resources:
+                  cpu: "2"
+                  memory: "4Gi"
+                {{ else if eq .environment "staging" }}
+                replicas: 2
+                logging: info
+                resources:
+                  cpu: "1"
+                  memory: "2Gi"
+                {{ else }}
+                replicas: 1
+                logging: debug
+                resources:
+                  cpu: "500m"
+                  memory: "512Mi"
+                {{ end }}

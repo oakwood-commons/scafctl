@@ -1,0 +1,37 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: calls-demo
+  version: 1.0.0
+
+spec:
+  calls:
+    greet:
+      provider: cel
+      args:
+        salutation:
+          type: string
+          default: Hello
+        name:
+          type: string
+          required: true
+      inputs:
+        expression: '_.args.salutation + ", " + _.args.name + "!"'
+
+  resolvers:
+    english:
+      type: string
+      resolve:
+        with:
+          - call: greet
+            args:
+              name: World
+
+    spanish:
+      type: string
+      resolve:
+        with:
+          - call: greet
+            args:
+              salutation: Hola
+              name: Mundo

@@ -1,0 +1,23 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: alias-demo
+  version: 1.0.0
+
+spec:
+  resolvers: {}
+  workflow:
+    actions:
+      fetch-configuration:
+        alias: config
+        provider: cel
+        inputs:
+          expression: |
+            {"region": "us-east-1", "env": "production"}
+
+      deploy:
+        provider: exec
+        dependsOn: [fetch-configuration]
+        inputs:
+          command:
+            expr: "'echo Deploying to ' + config.results.region"

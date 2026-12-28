@@ -1,0 +1,27 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: param-demo
+  version: 1.0.0
+spec:
+  resolvers:
+    env:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: environment
+    config_url:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                rslvr: env
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "'https://config.' + __self + '.example.com'"

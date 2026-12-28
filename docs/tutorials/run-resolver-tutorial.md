@@ -5,7 +5,7 @@ weight: 25
 
 # Run Resolver Tutorial
 
-This tutorial covers the `scafctl run resolver` command — a debugging and inspection tool for executing resolvers without running actions. You'll learn how to run all resolvers, target specific resolvers, inspect execution metadata, skip phases, and visualize dependencies.
+This tutorial covers the `scafctl run resolver` command -- a debugging and inspection tool for executing resolvers without running actions. You'll learn how to run all resolvers, target specific resolvers, inspect execution metadata, skip phases, and visualize dependencies.
 
 ## Prerequisites
 
@@ -33,12 +33,21 @@ This tutorial covers the `scafctl run resolver` command — a debugging and insp
 
 ## Run All Resolvers
 
+> [!TIP]
+> **Skip manual copy-pasting:** Materialize the ready-to-run lab files (`demo.yaml`, `dep-demo.yaml`, `plan-aware.yaml`, `phases-demo.yaml`, `param-demo.yaml`, `params.yaml`, `param-default-demo.yaml`, and `param-string-demo.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/run-resolver
+> cd scafctl-tutorials/core/run-resolver
+> ~~~
+
 The simplest usage runs all resolvers in a solution file.
 
 ### Step 1: Create a Solution File
 
-Create a file called `demo.yaml`:
+Create a file called `demo.yaml` (or use the one materialized above):
 
+<!-- tutorial-file: core/run-resolver/demo.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -69,6 +78,7 @@ spec:
             inputs:
               value: my-app
 ```
+<!-- /tutorial-file -->
 
 ### Step 2: Run All Resolvers
 
@@ -80,7 +90,7 @@ Output:
 
 ```
 KEY          VALUE
-───────────────────────
+-----------------------
 app_name     my-app
 environment  production
 region       us-west-2
@@ -103,7 +113,7 @@ Output:
 ```
 
 > [!NOTE]
-> **Tip**: Unlike `run solution`, this command never executes actions — it's safe for inspection.
+> **Tip**: Unlike `run solution`, this command never executes actions -- it's safe for inspection.
 
 ---
 
@@ -144,6 +154,7 @@ Output:
 
 Create a file called `dep-demo.yaml` with a solution that has dependencies:
 
+<!-- tutorial-file: core/run-resolver/dep-demo.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -180,6 +191,7 @@ spec:
             inputs:
               value: not-needed
 ```
+<!-- /tutorial-file -->
 
 Running just `endpoint` automatically includes `base_url` (its dependency):
 
@@ -209,7 +221,7 @@ scafctl run resolver nonexistent -f demo.yaml
 Output:
 
 ```
- ❌ unknown resolver(s): nonexistent (available: app_name, environment, region)
+ [fail] unknown resolver(s): nonexistent (available: app_name, environment, region)
 ```
 
 ---
@@ -323,6 +335,9 @@ This is useful for:
 
 ### Using `__plan` in a `when` Condition
 
+Create `plan-aware.yaml`:
+
+<!-- tutorial-file: core/run-resolver/plan-aware.yaml -->
 ~~~yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -361,6 +376,7 @@ spec:
                 'endpoint runs in phase ' + string(__plan['endpoint'].phase) +
                 ' and depends on: ' + __plan['endpoint'].dependsOn[0]
 ~~~
+<!-- /tutorial-file -->
 
 Run it:
 
@@ -385,7 +401,7 @@ Output:
 `__plan` is computed from the static dependency graph **before any resolver runs** -- it reflects the declared structure, not runtime values. Use it for topology checks. For runtime values from other resolvers, use `_` (e.g., `_.base_url`).
 
 > [!NOTE]
-> See `examples/resolvers/plan-aware.yaml` for a complete working example.
+> See `plan-aware.yaml` in the `core/run-resolver` lab folder (or run `scafctl get examples resolvers/plan-aware.yaml`) for a complete working example.
 
 ---
 
@@ -401,6 +417,7 @@ Resolvers execute through three ordered phases: **resolve -> transform -> valida
 
 Create a file called `phases-demo.yaml`. This example resolves a port number, transforms it by adding `8000`, then validates the result is within the valid port range. The input value of `60000` is intentionally too high -- after the transform, the result (`68000`) exceeds the valid range:
 
+<!-- tutorial-file: core/run-resolver/phases-demo.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -428,6 +445,7 @@ spec:
               expression: "__self >= 1024 && __self <= 65535"
               message: "Port must be between 1024 and 65535"
 ```
+<!-- /tutorial-file -->
 
 Running the resolver reports a validation failure because the transformed value (`68000`) exceeds the valid port range -- but the value is still shown:
 
@@ -495,10 +513,10 @@ Output:
 }
 ```
 
-This reveals the provider returned `60000` — confirming the root cause is the input value, not the transform logic.
+This reveals the provider returned `60000` -- confirming the root cause is the input value, not the transform logic.
 
 > [!WARNING]
-> **Note**: `--skip-transform` implies skipping validation because validating a pre-transform value is misleading — validation rules are written against the expected final shape.
+> **Note**: `--skip-transform` implies skipping validation because validating a pre-transform value is misleading -- validation rules are written against the expected final shape.
 
 ---
 
@@ -510,7 +528,7 @@ When your primary intent is to **gate on validation** rather than inspect values
 scafctl validate resolver -f phases-demo.yaml -o json
 ```
 
-The resolved values are still printed and diagnostics still appear on stderr, but the command exits `2` when any resolver fails validation or when lint reports an error (or a warning under `--strict`). Use `run resolver` for day-to-day troubleshooting (exit `0`) and `validate resolver` when a non-zero exit on validation or lint failure is the goal. To validate a whole solution as a gate without focusing on resolvers, use [`scafctl validate solution`](../../design/cli/#validation-gate).
+The resolved values are still printed and diagnostics still appear on stderr, but the command exits `2` when any resolver fails validation or when lint reports an error (or a warning under `--strict`). Use `run resolver` for day-to-day troubleshooting (exit `0`) and `validate resolver` when a non-zero exit on validation or lint failure is the goal. To validate a whole solution as a gate without focusing on resolvers, use [`scafctl validate solution`](../design/cli.md#validation-gate-validate-and-functional-testing-test).
 
 ---
 
@@ -583,13 +601,13 @@ scafctl run resolver --graph --graph-format=json -f dep-demo.yaml | ConvertFrom-
 
 The JSON output includes:
 - **nodes**: List of resolvers with name, type, phase, provider, and conditional flag
-- **edges**: Dependency relationships (`from` → `to` with dependency type)
+- **edges**: Dependency relationships (`from` -> `to` with dependency type)
 - **phases**: Phase groups showing which resolvers execute together
 - **stats**: Graph metrics including total resolvers, phases, edges, max depth, and **critical path**
 
 ### Critical Path
 
-The graph stats include a **critical path** — the longest chain of dependencies that determines the minimum sequential execution depth. This helps identify bottlenecks:
+The graph stats include a **critical path** -- the longest chain of dependencies that determines the minimum sequential execution depth. This helps identify bottlenecks:
 
 ```shell
 scafctl run resolver --graph --graph-format=json -f dep-demo.yaml -e '_.stats.criticalPath'
@@ -707,19 +725,19 @@ Resolvers marked with `sensitive: true` will have their values replaced in the s
 The command supports all standard output formats:
 
 ```shell
-# Table (default) — human-readable bordered table
+# Table (default) -- human-readable bordered table
 scafctl run resolver -f demo.yaml
 
-# JSON — for scripting and piping
+# JSON -- for scripting and piping
 scafctl run resolver -f demo.yaml -o json
 
-# YAML — for configuration contexts
+# YAML -- for configuration contexts
 scafctl run resolver -f demo.yaml -o yaml
 
-# Quiet — suppress output (useful for exit code checks)
+# Quiet -- suppress output (useful for exit code checks)
 scafctl run resolver -f demo.yaml -o quiet
 
-# Interactive TUI — explore and search results
+# Interactive TUI -- explore and search results
 scafctl run resolver -f demo.yaml -i
 
 # CEL expression filtering
@@ -777,8 +795,8 @@ This lets you progressively narrow down which resolver is producing unexpected o
 
 Parameters can be passed in two equivalent ways:
 
-1. **Positional `key=value`** (recommended) — after resolver names or on their own
-2. **Explicit `-r` flag** — repeatable flag for each parameter
+1. **Positional `key=value`** (recommended) -- after resolver names or on their own
+2. **Explicit `-r` flag** -- repeatable flag for each parameter
 
 Both forms can be mixed freely.
 
@@ -786,76 +804,60 @@ Both forms can be mixed freely.
 {{< shell-pane "bash" >}}
 ```bash
 # Positional key=value syntax (recommended)
-scafctl run resolver -f parameterized.yaml env=staging
+scafctl run resolver -f param-demo.yaml environment=staging
 
 # Load parameters from file (positional)
-scafctl run resolver -f parameterized.yaml @params.yaml
+scafctl run resolver -f param-demo.yaml @params.yaml
 
 # Load parameters from stdin (pipe YAML or JSON)
-echo '{"env": "prod"}' | scafctl run resolver -f parameterized.yaml @-
+echo '{"environment": "prod"}' | scafctl run resolver -f param-demo.yaml @-
 
 # Pipe parameters from another command
-cat params.yaml | scafctl run resolver -f parameterized.yaml -r @-
+cat params.yaml | scafctl run resolver -f param-demo.yaml -r @-
 
 # Pipe raw stdin into a single parameter
-echo hello | scafctl run resolver -f parameterized.yaml message=@-
-
-# Read a file's raw content into a parameter
-scafctl run resolver -f parameterized.yaml body=@content.txt
-
-# Multiple positional parameters
-scafctl run resolver -f parameterized.yaml env=prod region=us-east1
-
-# Mix resolver names and parameters — bare words are names, key=value are params
-scafctl run resolver db auth -f parameterized.yaml env=prod
+echo staging | scafctl run resolver -f param-demo.yaml environment=@-
 
 # Explicit -r flag (still supported)
-scafctl run resolver -f parameterized.yaml -r env=staging
+scafctl run resolver -f param-demo.yaml -r environment=staging
 
 # Load parameters from file with -r
-scafctl run resolver -f parameterized.yaml -r @params.yaml
-
-# Mix both forms (-r values and positional values are combined)
-scafctl run resolver -f parameterized.yaml -r env=prod region=us-east1
+scafctl run resolver -f param-demo.yaml -r @params.yaml
 ```
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
 ```powershell
 # Positional key=value syntax (recommended)
-scafctl run resolver -f parameterized.yaml env=staging
+scafctl run resolver -f param-demo.yaml environment=staging
 
-# Load parameters from file — wrap @file in single quotes to avoid splatting operator
-scafctl run resolver -f parameterized.yaml '@params.yaml'
+# Load parameters from file -- wrap @file in single quotes to avoid splatting operator
+scafctl run resolver -f param-demo.yaml '@params.yaml'
 
 # Load parameters from stdin (pipe YAML or JSON)
-'{"env": "prod"}' | scafctl run resolver -f parameterized.yaml '@-'
+'{"environment": "prod"}' | scafctl run resolver -f param-demo.yaml '@-'
 
 # Pipe parameters from another command
-Get-Content params.yaml | scafctl run resolver -f parameterized.yaml -r '@-'
+Get-Content params.yaml | scafctl run resolver -f param-demo.yaml -r '@-'
 
 # Pipe raw stdin into a single parameter
-'hello' | scafctl run resolver -f parameterized.yaml 'message=@-'
-
-# Read a file's raw content into a parameter
-scafctl run resolver -f parameterized.yaml 'body=@content.txt'
-
-# Multiple positional parameters
-scafctl run resolver -f parameterized.yaml env=prod region=us-east1
-
-# Mix resolver names and parameters
-scafctl run resolver db auth -f parameterized.yaml env=prod
+'staging' | scafctl run resolver -f param-demo.yaml 'environment=@-'
 
 # Explicit -r flag (still supported)
-scafctl run resolver -f parameterized.yaml -r env=staging
+scafctl run resolver -f param-demo.yaml -r environment=staging
 
 # Load parameters from file with -r
-scafctl run resolver -f parameterized.yaml -r '@params.yaml'
-
-# Mix both forms
-scafctl run resolver -f parameterized.yaml -r env=prod region=us-east1
+scafctl run resolver -f param-demo.yaml -r '@params.yaml'
 ```
 {{< /shell-pane >}}
 {{< /shell-toggle >}}
+
+Sample `params.yaml` included in the lab folder:
+
+<!-- tutorial-file: core/run-resolver/params.yaml -->
+```yaml
+environment: staging
+```
+<!-- /tutorial-file -->
 
 ### Dynamic Help Text
 
@@ -867,13 +869,14 @@ scafctl run resolver -f param-demo.yaml --help
 ```
 
 This appends a table showing which resolvers accept CLI parameters, their types,
-and descriptions — making it easy to discover what inputs a solution expects
+and descriptions -- making it easy to discover what inputs a solution expects
 without reading the YAML file.
 
 ### Example with Parameter Provider
 
 Create a file called `param-demo.yaml`:
 
+<!-- tutorial-file: core/run-resolver/param-demo.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -903,6 +906,7 @@ spec:
             inputs:
               expression: "'https://config.' + __self + '.example.com'"
 ```
+<!-- /tutorial-file -->
 
 ```shell
 scafctl run resolver -f param-demo.yaml environment=staging -o json
@@ -926,6 +930,7 @@ provider.
 
 Create a file called `param-default-demo.yaml`:
 
+<!-- tutorial-file: core/run-resolver/param-default-demo.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -943,6 +948,7 @@ spec:
               key: environment
               default: development
 ```
+<!-- /tutorial-file -->
 
 Running without `-r` uses the default:
 
@@ -987,7 +993,7 @@ closest valid key when a typo is detected:
 ```shell
 # Typo: "envronment" instead of "environment"
 scafctl run resolver -f param-demo.yaml envronment=staging
-# Error: solution does not accept input "envronment" — did you mean "environment"?
+# Error: solution does not accept input "envronment" -- did you mean "environment"?
 
 # Completely unknown key
 scafctl run resolver -f param-demo.yaml unknown=value
@@ -1043,6 +1049,7 @@ resolver fails with a clear error rather than silently returning the wrong type.
 
 Create a file called `param-string-demo.yaml`:
 
+<!-- tutorial-file: core/run-resolver/param-string-demo.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -1076,6 +1083,7 @@ spec:
               type: csv
               default: us-east-1
 ```
+<!-- /tutorial-file -->
 
 ```shell
 scafctl run resolver -f param-string-demo.yaml billingId=00042 regions=us-east-1,us-west-2 -o json
@@ -1177,10 +1185,10 @@ Metrics are displayed on stderr after execution completes.
 
 ## What's Next?
 
-- [Resolver Tutorial](resolver-tutorial.md) — Learn resolver fundamentals
-- [Actions Tutorial](actions-tutorial.md) — Execute actions after resolvers
-- [CEL Tutorial](cel-tutorial.md) — Filter and transform resolver output
-- [Snapshots Tutorial](snapshots-tutorial.md) — Deeper dive into snapshot analysis
+- [Resolver Tutorial](resolver-tutorial.md) -- Learn resolver fundamentals
+- [Actions Tutorial](actions-tutorial.md) -- Execute actions after resolvers
+- [CEL Tutorial](cel-tutorial.md) -- Filter and transform resolver output
+- [Snapshots Tutorial](snapshots-tutorial.md) -- Deeper dive into snapshot analysis
 
 ---
 
@@ -1237,7 +1245,7 @@ scafctl run res -f solution.yaml
 
 ## Next Steps
 
-- [Run Provider Tutorial](run-provider-tutorial.md) — Test providers in isolation
-- [Actions Tutorial](actions-tutorial.md) — Learn about workflows
-- [Resolver Tutorial](resolver-tutorial.md) — Deep dive into resolvers
-- [Provider Reference](provider-reference.md) — Complete provider documentation
+- [Run Provider Tutorial](run-provider-tutorial.md) -- Test providers in isolation
+- [Actions Tutorial](actions-tutorial.md) -- Learn about workflows
+- [Resolver Tutorial](resolver-tutorial.md) -- Deep dive into resolvers
+- [Provider Reference](provider-reference.md) -- Complete provider documentation

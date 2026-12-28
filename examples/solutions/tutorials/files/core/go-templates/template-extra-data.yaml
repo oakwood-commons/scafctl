@@ -1,0 +1,41 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: template-extra-data
+  version: 1.0.0
+
+spec:
+  resolvers:
+    app_name:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "my-service"
+
+    version:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "2.1.0"
+
+    release_notes:
+      type: string
+      dependsOn: [app_name, version]
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: "release-notes"
+              template: |
+                Release: {{ .app_name }} v{{ .version }}
+                Build: #{{ .build_number }}
+                Branch: {{ .branch }}
+                Maintainer: {{ .maintainer }}
+              data:
+                build_number: "1547"
+                branch: "main"
+                maintainer: "platform-team"

@@ -5,27 +5,35 @@ weight: 42
 
 # Eval Tutorial
 
-This tutorial covers using the `scafctl eval` command group to test CEL expressions, render Go templates, and validate solution files — all without running a full solution.
+This tutorial covers using the `scafctl eval` command group to test CEL expressions, render Go templates, and validate solution files -- all without running a full solution.
 
 ## Overview
 
 The `eval` commands are developer tools for quick iteration:
 
-- **`eval cel`** — Evaluate CEL expressions with inline or file-based data
-- **`eval template`** — Render Go templates against JSON/YAML data
+- **`eval cel`** -- Evaluate CEL expressions with inline or file-based data
+- **`eval template`** -- Render Go templates against JSON/YAML data
 
 For solution file validation, use the separate **`scafctl validate`** command (covered in [Section 3](#3-validating-solution-files-with-scafctl-validate) below).
 
 ```
-┌──────────────┐         ┌──────────────┐         ┌──────────────┐
-│  Expression  │  ────►  │  scafctl     │  ────►  │   Result     │
-│  or Template │         │    eval      │         │   (stdout)   │
-└──────────────┘         └──────────────┘         └──────────────┘
++--------------+         +--------------+         +--------------+
+|  Expression  |  ---->  |  scafctl     |  ---->  |   Result     |
+|  or Template |         |    eval      |         |   (stdout)   |
++--------------+         +--------------+         +--------------+
 ```
 
 These commands are especially useful when writing or debugging resolver expressions, action templates, and solution configurations.
 
 ## 1. Evaluating CEL Expressions
+
+> [!TIP]
+> **Skip manual copy-pasting:** Materialize the file-backed fixtures (`data.json`, `greeting.tmpl`, `config.tmpl`, `values.json`, and `sample-solution.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=core/eval
+> cd scafctl-tutorials/core/eval
+> ~~~
 
 ### Basic Usage
 
@@ -68,13 +76,10 @@ The data is available under `_`, just like in solution resolvers.
 
 ### Using Data Files
 
-For larger datasets, use `-f` / `--file`:
+For larger datasets, use `-f` / `--file` with `data.json`:
 
-{{< shell-toggle >}}
-{{< shell-pane "bash" >}}
-```bash
-# Create a data file
-cat > data.json << 'EOF'
+<!-- tutorial-file: core/eval/data.json -->
+```json
 {
   "items": [
     {"name": "item-a", "active": true},
@@ -82,32 +87,15 @@ cat > data.json << 'EOF'
     {"name": "item-c", "active": true}
   ]
 }
-EOF
+```
+<!-- /tutorial-file -->
 
+```shell
 # Filter active items
 scafctl eval cel --expression '_.items.filter(i, i.active).map(i, i.name)' --file data.json
-# [item-a item-c]
+# item-a
+# item-c
 ```
-{{< /shell-pane >}}
-{{< shell-pane "powershell" >}}
-```powershell
-# Create a data file
-@'
-{
-  "items": [
-    {"name": "item-a", "active": true},
-    {"name": "item-b", "active": false},
-    {"name": "item-c", "active": true}
-  ]
-}
-'@ | Set-Content -Path data.json
-
-# Filter active items
-scafctl eval cel --expression '_.items.filter(i, i.active).map(i, i.name)' --file data.json
-# [item-a item-c]
-```
-{{< /shell-pane >}}
-{{< /shell-toggle >}}
 
 ### Output Formats
 
@@ -165,31 +153,26 @@ scafctl eval template --template '{{.name}} has {{.count}} items' `
 
 ### Template Files
 
-For multi-line templates, use `--template-file`:
+For multi-line templates, use `--template-file` with `greeting.tmpl`:
+
+<!-- tutorial-file: core/eval/greeting.tmpl -->
+```gotmpl
+Hello, {{.name}}!
+You have {{len .items}} items:
+{{range .items}}- {{.}}
+{{end}}
+```
+<!-- /tutorial-file -->
 
 {{< shell-toggle >}}
 {{< shell-pane "bash" >}}
-```bash
-cat > greeting.tmpl << 'EOF'
-Hello, {{.name}}!
-You have {{len .items}} items:
-{{range .items}}- {{.}}
-{{end}}
-EOF
-
+~~~bash
 scafctl eval template --template-file greeting.tmpl \
   --data '{"name": "Alice", "items": ["task-1", "task-2", "task-3"]}'
-```
+~~~
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
 ~~~powershell
-@'
-Hello, {{.name}}!
-You have {{len .items}} items:
-{{range .items}}- {{.}}
-{{end}}
-'@ | Set-Content -Path greeting.tmpl
-
 scafctl eval template --template-file greeting.tmpl `
   --data '{"name": "Alice", "items": ["task-1", "task-2", "task-3"]}'
 ~~~
@@ -198,7 +181,27 @@ scafctl eval template --template-file greeting.tmpl `
 
 ### Data Files
 
-Combine template files with data files:
+Combine template files (`config.tmpl`) with data files (`values.json`):
+
+<!-- tutorial-file: core/eval/config.tmpl -->
+```gotmpl
+service: {{ .service }}
+environment: {{ .environment }}
+port: {{ .port }}
+replicas: {{ .replicas }}
+```
+<!-- /tutorial-file -->
+
+<!-- tutorial-file: core/eval/values.json -->
+```json
+{
+  "service": "billing-api",
+  "environment": "staging",
+  "port": 8080,
+  "replicas": 3
+}
+```
+<!-- /tutorial-file -->
 
 ```shell
 scafctl eval template --template-file config.tmpl --file values.json
@@ -212,15 +215,13 @@ Save rendered output to a file:
 {{< shell-pane "bash" >}}
 ```bash
 scafctl eval template --template-file config.tmpl \
-  --file values.json \
-  -o json > generated-config.yaml
+  --file values.json > generated-config.yaml
 ```
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
 ~~~powershell
 scafctl eval template --template-file config.tmpl `
-  --file values.json `
-  -o json > generated-config.yaml
+  --file values.json > generated-config.yaml
 ~~~
 {{< /shell-pane >}}
 {{< /shell-toggle >}}
@@ -237,16 +238,54 @@ While `eval cel` and `eval template` test individual expressions and templates, 
 
 ### Basic Validation
 
-Check a solution file for schema errors and validation findings:
+Check a solution file (`sample-solution.yaml`) for schema errors and validation findings:
+
+<!-- tutorial-file: core/eval/sample-solution.yaml -->
+```yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: eval-sample
+  version: 1.0.0
+  description: Sample solution for practicing scafctl validate
+
+spec:
+  resolvers:
+    environment:
+      description: Target deployment environment
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+              default: staging
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: '__self in ["dev", "staging", "prod"]'
+              message: "environment must be dev, staging, or prod"
+
+    endpoint:
+      description: Computed service endpoint
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "'https://' + _.environment + '.api.example.com'"
+```
+<!-- /tutorial-file -->
 
 ```shell
-scafctl validate -f solution.yaml
+scafctl validate -f sample-solution.yaml
 ```
 
 Get structured validation results:
 
 ```shell
-scafctl validate -f solution.yaml -o json
+scafctl validate -f sample-solution.yaml -o json
 ```
 
 ### Filter by Severity
@@ -255,7 +294,7 @@ Only show findings at or above a minimum severity level:
 
 ```shell
 # Show only warnings and errors (skip info)
-scafctl validate -f solution.yaml --severity warning
+scafctl validate -f sample-solution.yaml --severity warning
 ```
 
 ### Quick Validation in Scripts
@@ -265,7 +304,7 @@ Use quiet mode for CI/CD pipelines -- returns exit code only (0 = clean, non-zer
 {{< shell-toggle >}}
 {{< shell-pane "bash" >}}
 ```bash
-if scafctl validate -f solution.yaml -o quiet; then
+if scafctl validate -f sample-solution.yaml -o quiet; then
   echo "Valid!"
 else
   echo "Validation failed"
@@ -275,7 +314,7 @@ fi
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
 ```powershell
-scafctl validate -f solution.yaml -o quiet
+scafctl validate -f sample-solution.yaml -o quiet
 if ($LASTEXITCODE -eq 0) { Write-Host "Valid!" } else { Write-Host "Validation failed"; exit 1 }
 ```
 {{< /shell-pane >}}
@@ -310,8 +349,8 @@ When building a new resolver, iterate quickly with `eval cel`:
 scafctl eval cel --expression '"Hello, " + _.name' --data '{"name": "World"}'
 
 # 2. Add complexity
-scafctl eval cel --expression '_.items.filter(i, i.enabled).map(i, i.name).join(", ")' \
-  --file real-data.json
+scafctl eval cel --expression '_.items.filter(i, i.active).map(i, i.name).join(", ")' \
+  --file data.json
 
 # 3. Once working, copy to solution YAML
 ```
@@ -322,8 +361,8 @@ scafctl eval cel --expression '_.items.filter(i, i.enabled).map(i, i.name).join(
 scafctl eval cel --expression '"Hello, " + _.name' --data '{"name": "World"}'
 
 # 2. Add complexity
-scafctl eval cel --expression '_.items.filter(i, i.enabled).map(i, i.name).join(", ")' `
-  --file real-data.json
+scafctl eval cel --expression '_.items.filter(i, i.active).map(i, i.name).join(", ")' `
+  --file data.json
 
 # 3. Once working, copy to solution YAML
 ~~~
@@ -336,10 +375,10 @@ Preview template output before integrating into actions:
 
 ```shell
 # Test with known data
-scafctl eval template --template-file deploy.tmpl --data '{"env": "staging", "replicas": 3}'
+scafctl eval template --template-file greeting.tmpl --data '{"name": "Alice", "items": ["task-1", "task-2"]}'
 
-# Test with real resolver output (from a snapshot)
-scafctl eval template --template-file deploy.tmpl --file snapshot.json
+# Test with a JSON data file
+scafctl eval template --template-file config.tmpl --file values.json
 ```
 
 ### Pre-commit Validation
@@ -362,7 +401,7 @@ scafctl validate -f . -o quiet
 
 ## Next Steps
 
-- [CEL Expressions Tutorial](cel-tutorial.md) — Deep dive into CEL expression syntax and custom functions
-- [Go Templates Tutorial](go-templates-tutorial.md) — Go template syntax and scafctl template functions
-- [Resolver Tutorial](resolver-tutorial.md) — Use expressions in resolvers
-- [Functional Testing Tutorial](functional-testing.md) — Automated solution testing
+- [CEL Expressions Tutorial](cel-tutorial.md) -- Deep dive into CEL expression syntax and custom functions
+- [Go Templates Tutorial](go-templates-tutorial.md) -- Go template syntax and scafctl template functions
+- [Resolver Tutorial](resolver-tutorial.md) -- Use expressions in resolvers
+- [Functional Testing Tutorial](functional-testing.md) -- Automated solution testing

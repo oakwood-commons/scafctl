@@ -1,0 +1,49 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: template-whitespace
+  version: 1.0.0
+
+spec:
+  resolvers:
+    services:
+      type: array
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                - name: api
+                  port: 8080
+                - name: worker
+                  port: 9090
+                - name: scheduler
+                  port: 9100
+
+    without_trim:
+      type: string
+      dependsOn: [services]
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: "no-trim"
+              template: |
+                services:
+                {{ range .services }}
+                  - {{ .name }}
+                {{ end }}
+
+    with_trim:
+      type: string
+      dependsOn: [services]
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: "trimmed"
+              template: |
+                services:
+                {{- range .services }}
+                  - {{ .name }}
+                {{- end }}

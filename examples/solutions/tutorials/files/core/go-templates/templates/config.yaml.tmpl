@@ -1,0 +1,26 @@
+# Generated Configuration
+# Application: {{ .app_name }}
+# Environment: {{ .environment }}
+
+server:
+  host: {{ .server.host }}
+  port: {{ .server.port }}
+  {{- if .server.tls_enabled }}
+  tls:
+    enabled: true
+  {{- end }}
+
+database:
+  host: {{ .database.host }}
+  port: {{ .database.port }}
+  name: {{ .database.name }}
+  {{- if eq .environment "production" }}
+  pool_size: 20
+  {{- else }}
+  pool_size: 5
+  {{- end }}
+
+features:
+{{- range $key, $value := .features }}
+  {{ $key }}: {{ $value }}
+{{- end }}

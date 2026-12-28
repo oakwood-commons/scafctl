@@ -1,0 +1,28 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: error-handling-demo
+  version: 1.0.0
+
+spec:
+  resolvers: {}
+
+  workflow:
+    actions:
+      optional-cleanup:
+        description: Optional cleanup that might fail
+        provider: exec
+        continueOnError: true
+        inputs:
+          command: "echo 'Attempting optional cleanup...' && exit 1"
+
+      required-setup:
+        provider: exec
+        inputs:
+          command: "echo 'Running required setup...'"
+
+      main-work:
+        provider: exec
+        dependsOn: [optional-cleanup, required-setup]
+        inputs:
+          command: "echo 'Doing main work...'"

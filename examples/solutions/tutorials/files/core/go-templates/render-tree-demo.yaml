@@ -1,0 +1,54 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: render-tree-demo
+  version: 1.0.0
+
+spec:
+  resolvers:
+    vars:
+      type: any
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                appName: myapp
+                replicas: 3
+
+    templateFiles:
+      type: any
+      resolve:
+        with:
+          - provider: directory
+            inputs:
+              operation: list
+              path: ./render-tree
+              recursive: true
+              filterGlob: "*.tmpl"
+              includeContent: true
+
+    rendered:
+      type: any
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              operation: render-tree
+              entries:
+                expr: '_.templateFiles.entries'
+              data:
+                rslvr: vars
+
+  workflow:
+    defaultOutputDir: ./output
+    actions:
+      write-output:
+        provider: file
+        inputs:
+          operation: write-tree
+          basePath: .
+          entries:
+            rslvr: rendered
+          outputPath: >-
+            {{ if .__fileDir }}{{ .__fileDir }}/{{ end }}{{ .__fileStem }}

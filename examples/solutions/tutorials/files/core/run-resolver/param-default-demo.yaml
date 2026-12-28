@@ -1,0 +1,15 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: param-default-demo
+  version: 1.0.0
+spec:
+  resolvers:
+    env:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: environment
+              default: development

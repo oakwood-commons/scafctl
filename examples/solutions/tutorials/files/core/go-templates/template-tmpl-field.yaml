@@ -1,0 +1,41 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: template-tmpl-field
+  version: 1.0.0
+
+spec:
+  resolvers:
+    project:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "my-app"
+
+    environment:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "staging"
+
+  workflow:
+    actions:
+      # Using tmpl -- clean string interpolation
+      deploy-tmpl:
+        description: Deploy with tmpl
+        provider: exec
+        inputs:
+          command:
+            tmpl: "echo 'Deploying {{ .project }} to {{ .environment }}'"
+
+      # The equivalent using expr (CEL) -- more verbose
+      deploy-expr:
+        description: Deploy with expr
+        provider: exec
+        inputs:
+          command:
+            expr: "'echo Deploying ' + _.project + ' to ' + _.environment"

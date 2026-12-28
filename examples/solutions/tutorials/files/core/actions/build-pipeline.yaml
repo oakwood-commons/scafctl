@@ -1,0 +1,26 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: build-pipeline
+  version: 1.0.0
+
+spec:
+  resolvers: {}
+  workflow:
+    actions:
+      build:
+        provider: exec
+        inputs:
+          command: "echo Building..."
+
+      test:
+        provider: exec
+        dependsOn: [build]  # test runs AFTER build
+        inputs:
+          command: "echo Testing..."
+
+      deploy:
+        provider: exec
+        dependsOn: [test]   # deploy runs AFTER test
+        inputs:
+          command: "echo Deploying..."

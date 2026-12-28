@@ -1,0 +1,36 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: plan-aware
+  version: 1.0.0
+spec:
+  resolvers:
+    base_url:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: https://api.example.com
+
+    endpoint:
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "_.base_url + '/v2/data'"
+
+    # Only resolve if endpoint actually has dependencies
+    # (guards against misconfiguration where endpoint was made standalone)
+    endpoint_info:
+      type: string
+      when:
+        expr: "__plan['endpoint'].dependencyCount > 0"
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                'endpoint runs in phase ' + string(__plan['endpoint'].phase) +
+                ' and depends on: ' + __plan['endpoint'].dependsOn[0]
