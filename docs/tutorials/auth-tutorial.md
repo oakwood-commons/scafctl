@@ -230,8 +230,8 @@ You can also set a default client ID via the scafctl configuration file under `a
 > **Important -- Redirect URI registration:** When using a custom client ID with the
 > interactive (browser) login flow, the app registration must have `http://localhost`
 > registered as a redirect URI. Without it, Entra returns AADSTS500113 and the CLI
-> times out. In the Azure portal, go to **App registrations → your app →
-> Authentication → Add a platform → Mobile and desktop applications** and add
+> times out. In the Azure portal, go to **App registrations -> your app ->
+> Authentication -> Add a platform -> Mobile and desktop applications** and add
 > `http://localhost`.
 >
 > If you cannot modify the app registration, use `--flow device-code` instead
@@ -839,7 +839,7 @@ login time the host performs an HTTPS GET, runs a CEL transform to normalize the
 response into a list of `{name, url}` entries, and caches the result for the
 configured TTL:
 
-```yaml
+~~~yaml
 auth:
   handlers:
     openshift:
@@ -858,7 +858,7 @@ auth:
               "url": _[k].apiServerURL,
             })
           ttl: 1h
-```
+~~~
 
 The transform must return a list of objects, each with a non-empty `name` and
 `url`; any other shape fails with a clear "transform shape" error. Entries may
@@ -868,7 +868,7 @@ also carry optional per-cluster OIDC metadata (`audience`, `authType`, `caData`,
 
 For the full transform contract, caching behavior, authenticated inventory
 endpoints, and troubleshooting, see the
-[hostname resolution example](../../examples/auth/hostname-resolution.md) and the
+[hostname resolution example](https://github.com/oakwood-commons/scafctl/blob/main/examples/auth/hostname-resolution.md) and the
 [hostname resolution design doc](../design/hostname-resolution.md).
 
 ### Multi-Cluster Token Routing
@@ -924,10 +924,10 @@ This initiates a browser-based login:
 ### Example Output
 
 ```
-→ Opening browser for authentication...
+-> Opening browser for authentication...
   If the browser does not open, visit: https://github.com/login/oauth/authorize?...
 
-✓ Authentication successful!
+[ok] Authentication successful!
   Name:     The Octocat
   Username: octocat
   Email:    octocat@github.com
@@ -1001,7 +1001,7 @@ Enter the code: ABCD-1234
 
 Waiting for authentication...
 
-✓ Authentication successful!
+[ok] Authentication successful!
   Name:     The Octocat
   Username: octocat
   Email:    octocat@github.com
@@ -1145,7 +1145,7 @@ scafctl auth login github --flow github-app
 ### Example Output
 
 ```
-✓ Authentication successful!
+[ok] Authentication successful!
   App:             my-automation-app
   Installation ID: 67890
   Flow:            GitHub App
@@ -1158,9 +1158,9 @@ The private key can be provided from multiple sources (checked in priority order
 
 | Source | Config Field | Env Var | Security |
 | -------- | ------------- | --------- | ---------- |
-| Inline PEM | `privateKey` | `SCAFCTL_GITHUB_APP_PRIVATE_KEY` | ⚠️ Least secure -- key visible in config/env |
-| File path | `privateKeyPath` | `SCAFCTL_GITHUB_APP_PRIVATE_KEY_PATH` | ✅ Good -- key in a file with restricted permissions |
-| Secret store | `privateKeySecretName` | -- | ✅ Best -- key encrypted by OS keychain |
+| Inline PEM | `privateKey` | `SCAFCTL_GITHUB_APP_PRIVATE_KEY` | [warn] Least secure -- key visible in config/env |
+| File path | `privateKeyPath` | `SCAFCTL_GITHUB_APP_PRIVATE_KEY_PATH` | [ok] Good -- key in a file with restricted permissions |
+| Secret store | `privateKeySecretName` | -- | [ok] Best -- key encrypted by OS keychain |
 
 > [!WARNING]
 > **Security recommendation:** Prefer `privateKeySecretName` (encrypted secret store) or `privateKeyPath` (file with `chmod 600`) over inline `privateKey`. When the inline method is used, scafctl logs a warning recommending a more secure alternative.
@@ -1178,9 +1178,11 @@ scafctl auth login github --flow github-app
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
 ```powershell
-$env:SCAFCTL_GITHUB_APP_PRIVATE_KEY = ""-----BEGIN"
+$env:SCAFCTL_GITHUB_APP_PRIVATE_KEY = @"
+-----BEGIN RSA PRIVATE KEY-----
 MIIEpAIBAAKCAQEA...
------END RSA PRIVATE KEY-----"
+-----END RSA PRIVATE KEY-----
+"@
 scafctl auth login github --flow github-app
 ```
 {{< /shell-pane >}}
@@ -1538,8 +1540,8 @@ Over time the token cache can accumulate expired access tokens. Use `scafctl aut
 # Remove expired cache entries across all handlers
 scafctl auth token purge
 # Output:
-# ✓ Purged 2 expired access token(s) from entra.
-# ✓ Purged 0 expired access token(s) from github.
+# [ok] Purged 2 expired access token(s) from entra.
+# [ok] Purged 0 expired access token(s) from github.
 
 # Purge only for a specific handler
 scafctl auth token purge gcp
@@ -1551,12 +1553,21 @@ scafctl auth token purge gcp
 
 ## Using Auth in HTTP Providers
 
+> [!TIP]
+> **Ready-made lab files:** Materialize `graph-example.yaml`, `github-repos.yaml`, and `custom-oauth2-handler.yaml` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=operations/auth
+> cd scafctl-tutorials/operations/auth
+> ~~~
+
 The HTTP provider supports automatic authentication via the `authProvider` and `scope` properties.
 
 ### Basic Example
 
-Create a file called `graph-example.yaml`:
+Create a file called `graph-example.yaml` (or use the one materialized above):
 
+<!-- tutorial-file: operations/auth/graph-example.yaml -->
 ```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -1577,6 +1588,7 @@ spec:
               authProvider: entra
               scope: "https://graph.microsoft.com/.default"
 ```
+<!-- /tutorial-file -->
 
 Run it (requires prior authentication via `scafctl auth login entra`):
 
@@ -1686,13 +1698,20 @@ spec:
 ### GitHub API Example
 
 Use the GitHub auth handler to authenticate API requests. Note that `scope` is not
-needed for GitHub -- scopes are fixed at login time:
+needed for GitHub -- scopes are fixed at login time (`github-repos.yaml` in the `operations/auth` lab folder):
 
+<!-- tutorial-file: operations/auth/github-repos.yaml -->
 ```yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: github-repos
+  version: 1.0.0
+
 spec:
   resolvers:
     repos:
-      type: object
+      type: array
       resolve:
         with:
           - provider: http
@@ -1700,7 +1719,14 @@ spec:
               url: "https://api.github.com/user/repos?per_page=10&sort=updated"
               method: GET
               authProvider: github
+              autoParseJson: true
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "__self.body"
 ```
+<!-- /tutorial-file -->
 
 Run it (requires prior authentication):
 
@@ -1951,7 +1977,7 @@ users:
 ```
 
 For a complete, copy-pasteable walkthrough see the
-[kubectl exec credential example](../../examples/auth/kubectl-exec-credential.md).
+[kubectl exec credential example](https://github.com/oakwood-commons/scafctl/blob/main/examples/auth/kubectl-exec-credential.md).
 
 [k8s-exec]: https://kubernetes.io/docs/reference/access-authn-authz/authentication/#client-go-credential-plugins
 
@@ -2046,7 +2072,7 @@ scafctl kube logout prod --keep-credentials
 
 Both commands support structured output (`-o json`, `-o yaml`) for automation.
 For a complete walkthrough see the
-[Kubernetes login / logout example](../../examples/auth/kube-login.md).
+[Kubernetes login / logout example](https://github.com/oakwood-commons/scafctl/blob/main/examples/auth/kube-login.md).
 
 ### OpenShift: One Command, OAuth or Entra (auto-routing)
 
@@ -2187,7 +2213,7 @@ Use `--clip` to copy the token directly to your clipboard without it appearing i
 
 ```shell
 scafctl auth token entra --scope "https://management.azure.com/.default" --clip
-# Output: ✓ Token copied to clipboard (expires in 58m42s).
+# Output: [ok] Token copied to clipboard (expires in 58m42s).
 ```
 
 ### Inspecting Scoped Token Claims in Resolvers
@@ -2220,10 +2246,10 @@ resolve:
 
 | | `auth token` | `identity` provider (scoped) |
 | - | --- | --- |
-| Returns the raw token | ✅ | ❌ (token is never exposed) |
-| Parses JWT claims | ❌ | ✅ |
-| Usable inside a resolver pipeline | ❌ | ✅ |
-| Dry-run support | N/A | ✅ |
+| Returns the raw token | Yes | No (token is never exposed) |
+| Parses JWT claims | No | Yes |
+| Usable inside a resolver pipeline | No | Yes |
+| Dry-run support | N/A | Yes |
 
 When the access token is opaque (not a decodable JWT -- common with Microsoft
 Graph tokens), `claims` will be `null` and a warning is emitted. Token metadata
@@ -2422,7 +2448,7 @@ scafctl auth logout --all --dry-run
 ### Example Output
 
 ```
-✓ Successfully logged out from Microsoft Entra ID.
+[ok] Successfully logged out from Microsoft Entra ID.
 ```
 
 ---
@@ -2471,17 +2497,17 @@ scafctl auth diagnose -o json
 ### Example Output
 
 ```
-✅ [ok]   auth registry: registered handlers: [entra gcp github]
-⚠️  [warn] config file: config file not found -- using built-in defaults
-✅ [ok]   env GITHUB_TOKEN: GitHub personal access token -- set
-✅ [ok]   env gcp: gcloud ADC: gcloud Application Default Credentials file found
-✅ [ok]   entra: authenticated: authenticated as "user@example.com", expires in 58m
-⚠️  [warn] entra: token cache: 3 cached token(s), 1 expired
-✅ [ok]   gcp: authenticated: authenticated as "gcloud ADC (application default credentials)"
-✅ [ok]   gcp: token cache: 1 cached token(s)
-⚠️  [warn] github: authenticated: not authenticated -- run 'scafctl auth login github'
+[ok]   auth registry: registered handlers: [entra gcp github]
+[warn] config file: config file not found -- using built-in defaults
+[ok]   env GITHUB_TOKEN: GitHub personal access token -- set
+[ok]   env gcp: gcloud ADC: gcloud Application Default Credentials file found
+[ok]   entra: authenticated: authenticated as "user@example.com", expires in 58m
+[warn] entra: token cache: 3 cached token(s), 1 expired
+[ok]   gcp: authenticated: authenticated as "gcloud ADC (application default credentials)"
+[ok]   gcp: token cache: 1 cached token(s)
+[warn] github: authenticated: not authenticated -- run 'scafctl auth login github'
 
-⚠️ Diagnostics complete: 3 warning(s), 5 ok (no failures)
+[warn] Diagnostics complete: 3 warning(s), 5 ok (no failures)
 ```
 
 ### Exit Codes
@@ -2587,7 +2613,7 @@ This means the app registration does not have a redirect URI matching `http://lo
 
 **Fix options:**
 
-1. **Register the redirect URI** (recommended): In the Azure portal, go to **App registrations → your app → Authentication → Add a platform → Mobile and desktop applications**, then add `http://localhost`.
+1. **Register the redirect URI** (recommended): In the Azure portal, go to **App registrations -> your app -> Authentication -> Add a platform -> Mobile and desktop applications**, then add `http://localhost`.
 
 2. **Use a specific port**: If the app registration only allows a specific URI like `http://localhost:8400`:
 
@@ -2772,15 +2798,46 @@ printf '%s' "$CLIENT_SECRET" | scafctl auth oauth2 add my-api \
   --default-flow client_credentials \
   --client-secret-stdin
 
-# Or load a single-handler YAML definition (no outer 'auth.customOAuth2' wrapper;
-# see examples/auth/custom-oauth2-handler.yaml)
-scafctl auth oauth2 add --from-file examples/auth/custom-oauth2-handler.yaml
+# Or load a single-handler YAML definition (custom-oauth2-handler.yaml in operations/auth)
+scafctl auth oauth2 add --from-file custom-oauth2-handler.yaml
 
 # List or remove configured custom OAuth2 handlers (secrets are redacted)
 scafctl auth oauth2 list
 scafctl auth oauth2 list -o json
 scafctl auth oauth2 remove my-api
 ```
+
+Sample single-handler definition (`custom-oauth2-handler.yaml`):
+
+<!-- tutorial-file: operations/auth/custom-oauth2-handler.yaml -->
+```yaml
+# Standalone custom OAuth2 handler definition for:
+#   scafctl auth oauth2 add --from-file custom-oauth2-handler.yaml
+#
+# Unlike config.yaml, a --from-file definition is a single CustomOAuth2Config
+# object (no outer 'auth.customOAuth2' wrapper).
+
+name: custom-ar
+displayName: "Custom Artifact Registry"
+tokenURL: "https://idp.example.com/oauth2/token"
+clientID: "ar-client"
+clientSecret: "secret://ar-client-secret"
+defaultFlow: client_credentials
+scopes:
+  - "registry:catalog:*"
+registry: "us-docker.pkg.dev"
+registryUsername: "oauth2accesstoken"
+verifyURL: "https://idp.example.com/oauth2/userinfo"
+identityFields:
+  username: "preferred_username"
+  email: "email"
+  name: "name"
+tokenExchange:
+  url: "https://us-docker.pkg.dev/v2/token?service=us-docker.pkg.dev"
+  method: GET
+  tokenJSONPath: "token"
+```
+<!-- /tutorial-file -->
 
 This writes the corresponding entry under `auth.customOAuth2` in
 `~/.config/scafctl/config.yaml`:

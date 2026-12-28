@@ -1,0 +1,42 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: state-demo
+  version: 1.0.0
+
+state:
+  enabled: true
+  load:
+    provider: file
+    inputs:
+      path: "state-demo.json"
+  save:
+    - extends: load
+
+spec:
+  resolvers:
+    username:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: "username"
+
+    region:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: "region"
+              default: "us-east-1"
+
+    team:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: "team"
+              default: "default"

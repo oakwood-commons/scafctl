@@ -1,0 +1,11 @@
+version: 1
+telemetry:
+  enabled: true
+  endpoint: "https://otel-gateway.example.com"
+  protocol: "http/protobuf"
+  caFile: "/etc/ssl/certs/internal-ca.pem"
+  headers:
+    X-Tenant: "platform"
+  authProvider: "entra"              # or "entra@work" for a named profile
+  authScope: "api://otel/.default"
+  shutdownTimeout: "1500ms"

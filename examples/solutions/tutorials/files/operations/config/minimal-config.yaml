@@ -1,0 +1,9 @@
+version: 1
+settings:
+  defaultCatalog: "local"
+logging:
+  level: "none"
+catalogs:
+  - name: local
+    type: filesystem
+    path: ~/scafctl-catalog/

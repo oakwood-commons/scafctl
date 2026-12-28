@@ -1,0 +1,23 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: github-repos
+  version: 1.0.0
+
+spec:
+  resolvers:
+    repos:
+      type: array
+      resolve:
+        with:
+          - provider: http
+            inputs:
+              url: "https://api.github.com/user/repos?per_page=10&sort=updated"
+              method: GET
+              authProvider: github
+              autoParseJson: true
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "__self.body"

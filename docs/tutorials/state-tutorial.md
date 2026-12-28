@@ -64,12 +64,21 @@ The state file stores several things:
 
 ## Your First Stateful Solution
 
+> [!TIP]
+> **Ready-made lab files:** Materialize `state-demo.yaml`, `state-immutable.yaml`, `state-dynamic.yaml`, and `deploy-app.yaml` into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=operations/state
+> cd scafctl-tutorials/operations/state
+> ~~~
+
 Let's create a solution that remembers your inputs across runs.
 
 ### Step 1: Create the Solution File
 
-Create a file called `state-demo.yaml`:
+Create a file called `state-demo.yaml` (or use the one materialized above):
 
+<!-- tutorial-file: operations/state/state-demo.yaml -->
 ~~~yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -103,9 +112,7 @@ spec:
           - provider: parameter
             inputs:
               key: "region"
-          - provider: static
-            inputs:
-              value: "us-east-1"
+              default: "us-east-1"
 
     team:
       type: string
@@ -114,10 +121,9 @@ spec:
           - provider: parameter
             inputs:
               key: "team"
-          - provider: static
-            inputs:
-              value: "default"
+              default: "default"
 ~~~
+<!-- /tutorial-file -->
 
 ### Step 2: Run the Solution
 
@@ -257,6 +263,7 @@ This is useful for values that must never change once established (e.g., resourc
 
 Create a file called `state-immutable.yaml`:
 
+<!-- tutorial-file: operations/state/state-immutable.yaml -->
 ~~~yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -291,10 +298,9 @@ spec:
           - provider: parameter
             inputs:
               key: "region"
-          - provider: static
-            inputs:
-              value: "us-east-1"
+              default: "us-east-1"
 ~~~
+<!-- /tutorial-file -->
 
 Immutable locks live only in a **full-format** document, and they only work if the saved document is read back -- so a solution with immutable resolvers needs a `load` block and a full-format save target (lint warns on `state-requires-load` / `state-requires-full-save` otherwise). The `extends: load` target defaults to the `full` format.
 
@@ -367,6 +373,7 @@ Use Go templates in load inputs to create per-project state files.
 
 Create a file called `state-dynamic.yaml`:
 
+<!-- tutorial-file: operations/state/state-dynamic.yaml -->
 ~~~yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -401,10 +408,9 @@ spec:
           - provider: parameter
             inputs:
               key: "region"
-          - provider: static
-            inputs:
-              value: "us-east-1"
+              default: "us-east-1"
 ~~~
+<!-- /tutorial-file -->
 
 ### Step 2: Run with Different Projects
 
@@ -416,8 +422,8 @@ scafctl run resolver -f state-dynamic.yaml -r project=backend -r region=eu-west-
 Each project gets its own state file with its own parameter history:
 
 ~~~text
-<solution-dir>/deploy/frontend.json
-<solution-dir>/deploy/backend.json
+./deploy/frontend.json
+./deploy/backend.json
 ~~~
 
 ---
@@ -832,6 +838,7 @@ document that target receives:
 
 ### Example: Full State Locally, Intent Published
 
+<!-- tutorial-file: operations/state/deploy-app.yaml -->
 ~~~yaml
 apiVersion: scafctl.io/v1
 kind: Solution
@@ -871,11 +878,12 @@ spec:
             inputs:
               key: "cluster_id"
 ~~~
+<!-- /tutorial-file -->
 
 Run it:
 
 ~~~shell
-scafctl run resolver -f ./deploy-app.yaml -r app_name=my-app
+scafctl run resolver -f ./deploy-app.yaml -r app_name=my-app -r cluster_id=cls-001
 ~~~
 
 Two files are written: `.scafctl/state.json` (everything, including the
