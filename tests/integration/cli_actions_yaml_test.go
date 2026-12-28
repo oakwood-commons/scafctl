@@ -569,6 +569,7 @@ func TestIntegration_RepoActionsYAML_LintAndStructure(t *testing.T) {
 		"vscode-package",
 		"vscode-publish",
 		"preview-authpage",
+		"sync-tutorials",
 	}
 	assert.ElementsMatch(t, expectedPublic, listedNames, "default --list output must match public actions and exclude internal helpers")
 

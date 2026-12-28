@@ -54,6 +54,12 @@ const solutionKind = "Solution"
 // derived from the enclosing directory name rather than "solution".
 const genericSolutionBasename = "solution"
 
+// tutorialsPayloadDir holds tutorial lab YAML fixtures embedded for the
+// tutorials catalog solution. Scan skips this subtree so payload fixtures do
+// not duplicate runnable example names while exact-path Read/MatchExamples
+// lookups still resolve files inside it.
+const tutorialsPayloadDir = "solutions/tutorials/files"
+
 // Example represents a runnable example solution in the listing. Fields are
 // sourced from the solution's own metadata block (not the filename), so the
 // listing reflects what the author declared.
@@ -109,6 +115,9 @@ func Scan(category string) ([]Example, error) {
 			return walkErr
 		}
 		if d.IsDir() {
+			if relFromRoot(fpath, root) == tutorialsPayloadDir {
+				return fs.SkipDir
+			}
 			return nil
 		}
 
@@ -118,6 +127,10 @@ func Scan(category string) ([]Example, error) {
 		}
 
 		relPath := relFromRoot(fpath, root)
+
+		if strings.HasPrefix(relPath, tutorialsPayloadDir+"/") {
+			return nil
+		}
 
 		// Skip intentionally invalid/demo examples that exist to trigger errors
 		// or stress lint rules -- they are not runnable reference examples.

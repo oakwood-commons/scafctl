@@ -187,6 +187,7 @@ Complete solutions demonstrating real-world use cases.
 | [message-demo/](solutions/message-demo/) | Message provider -- styled terminal output with templates |
 | [state-immutable/](solutions/state-immutable/) | Immutable resolver values -- locked and verified across runs |
 | [state-persist/](solutions/state-persist/) | Persisted resolvers + `state` provider -- read a prior run's saved value |
+| [tutorials/](solutions/tutorials/) | Catalog solution that dynamically discovers and materializes OS-native tutorial lab workspaces |
 | [taskfile-discovery.yaml](solutions/taskfile-discovery.yaml) | Auto-discovery of `taskfile.yaml` named solutions without `-f` |
 
 ---

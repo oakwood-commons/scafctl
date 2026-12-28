@@ -18,6 +18,14 @@ flowchart LR
 
 ## 1. Quick Start
 
+> [!TIP]
+> **Ready-made lab files:** Materialize the sample scaffold (`my-app.yaml`) and customized generator (`project-generator.yaml`) into `./scafctl-tutorials/` with:
+>
+> ~~~shell
+> scafctl run solution tutorials track=getting-started/02-scaffolding
+> cd scafctl-tutorials/getting-started/02-scaffolding
+> ~~~
+
 ### Generate a Basic Solution
 
 {{< shell-toggle >}}
@@ -37,23 +45,89 @@ scafctl new solution my-app `
 {{< /shell-pane >}}
 {{< /shell-toggle >}}
 
-This generates a valid solution file with:
+This generates a valid solution file (`my-app.yaml`) with:
 - Correct `apiVersion` and `kind`
-- Metadata with name, version, and description
-- A sample resolver using the `static` provider
-- An example workflow action
+- Metadata with name and description
+- A validated `inputName` parameter resolver and a `processed` CEL transform resolver
+- An example `hello` message action
+- A starter `spec.testing.cases` test suite
+
+<!-- tutorial-file: getting-started/02-scaffolding/my-app.yaml -->
+```yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: my-app
+  description: My application configuration
+  tags:
+    - scaffold
+
+spec:
+  resolvers:
+    # User-provided input (override with -r inputName=your-value)
+    inputName:
+      type: string
+      description: "A user-provided input value"
+      example: "my-value"
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: inputName
+              default: "my-value"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: 'size(__self) >= 1 && size(__self) <= 100'
+            message: "Input must be between 1 and 100 characters"
+    # Transformed value
+    processed:
+      type: string
+      description: "A value processed through a transform"
+      dependsOn:
+        - inputName
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "'raw-data'"
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: '__self.upperAscii()'
+
+  workflow:
+    actions:
+      # Example action
+      hello:
+        provider: message
+        description: "A simple action"
+        inputs:
+          message:
+            expr: "'Hello, ' + _.inputName + ' - processed: ' + _.processed"
+
+  testing:
+    cases:
+      # Verify resolvers produce expected values
+      basic-resolve:
+        description: "Verify resolvers resolve successfully"
+        command: [run, resolver]
+        args: ["-o", "json", "-r", "inputName=test-value"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.inputName == "test-value"
+```
+<!-- /tutorial-file -->
 
 ### Verify the Output
 
-Immediately validate the generated file:
+Immediately validate, test, and run the generated file:
 
 ```shell
 scafctl validate -f my-app.yaml
-```
-
-Run it:
-
-```shell
+scafctl test -f my-app.yaml
 scafctl run solution -f my-app.yaml
 ```
 
@@ -182,24 +256,117 @@ scafctl new solution deploy-pipeline `
 
 ### Adding Tests After Scaffolding
 
-Once your solution works, add functional tests:
+Once your solution works, add functional tests. For multi-file or file-writing scaffolds, combine `spec.workflow.defaultOutputDir` with `file` actions and inline `spec.testing.cases` (see `project-generator.yaml` in the lab folder):
 
-{{< shell-toggle >}}
-{{< shell-pane "bash" >}}
-```bash
-# Validate the solution
-scafctl validate -f my-solution.yaml
+<!-- tutorial-file: getting-started/02-scaffolding/project-generator.yaml -->
+```yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: project-generator
+  version: "0.1.0"
+  description: Customized scaffolded solution that generates an environment config file
+  tags:
+    - scaffold
 
-# Use the MCP server to generate test scaffolding (if using AI tools)
-# Or see the Functional Testing Tutorial for manual test writing
+spec:
+  resolvers:
+    appName:
+      type: string
+      description: "Application name"
+      example: "billing-api"
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: appName
+              default: "my-app"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: 'size(__self) >= 1 && size(__self) <= 64'
+              message: "appName must be between 1 and 64 characters"
+
+    environment:
+      type: string
+      description: "Target environment"
+      example: "dev"
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: environment
+              default: "dev"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: '__self in ["dev", "staging", "prod"]'
+              message: "environment must be dev, staging, or prod"
+
+    renderedConfig:
+      type: string
+      description: "Rendered YAML configuration payload"
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: app-config
+              template: |
+                app: {{ .appName }}
+                environment: {{ .environment }}
+
+  workflow:
+    defaultOutputDir: ./output
+    actions:
+      writeConfig:
+        provider: file
+        description: "Write the rendered application configuration file"
+        inputs:
+          operation: write
+          path: config.yaml
+          content:
+            rslvr: renderedConfig
+
+      summary:
+        provider: message
+        description: "Report where the generated config was written"
+        dependsOn:
+          - writeConfig
+        inputs:
+          type: success
+          message:
+            expr: '"Generated config.yaml for " + _.appName + " in " + __outputDir'
+
+  testing:
+    cases:
+      default-generate:
+        description: "Verify default generation writes config.yaml"
+        command: [run, solution]
+        assertions:
+          - expression: __exitCode == 0
+          - contains: "Generated config.yaml for my-app"
+          - expression: '"output/config.yaml" in __files && __files["output/config.yaml"].exists'
+
+      prod-resolvers:
+        description: "Verify resolvers render prod parameters"
+        command: [run, resolver]
+        args: ["-o", "json", "appName=billing-api", "environment=prod"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.appName == "billing-api"
+          - expression: __output.environment == "prod"
 ```
-{{< /shell-pane >}}
-{{< shell-pane "powershell" >}}
-```powershell
-scafctl validate -f my-solution.yaml
+<!-- /tutorial-file -->
+
+Validate, test, and run the customized scaffold:
+
+```shell
+scafctl validate -f project-generator.yaml
+scafctl test -f project-generator.yaml
+scafctl run solution -f project-generator.yaml appName=billing-api environment=prod
 ```
-{{< /shell-pane >}}
-{{< /shell-toggle >}}
 
 ## 5. Workflow
 
