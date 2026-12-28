@@ -21,9 +21,7 @@ spec:
           - provider: parameter
             inputs:
               key: version
-          - provider: static
-            inputs:
-              value: dev
+              default: dev
       validate:
         with:
           - provider: validation

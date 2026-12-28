@@ -1539,9 +1539,7 @@ spec:
           - provider: parameter
             inputs:
               key: version
-          - provider: static
-            inputs:
-              value: dev
+              default: dev
       validate:
         with:
           - provider: validation
@@ -1693,9 +1691,7 @@ spec:
           - provider: parameter
             inputs:
               key: env
-          - provider: static
-            inputs:
-              value: dev
+              default: dev
 
     region:
       description: Target cloud region

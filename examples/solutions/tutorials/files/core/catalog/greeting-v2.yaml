@@ -14,9 +14,7 @@ spec:
           - provider: parameter
             inputs:
               key: name
-          - provider: static
-            inputs:
-              value: World
+              default: World
     timestamp:
       description: Current UTC timestamp
       type: string

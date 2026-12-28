@@ -62,9 +62,7 @@ spec:
           - provider: parameter
             inputs:
               key: name
-          - provider: static
-            inputs:
-              value: World
+              default: World
     message:
       description: Formatted greeting message
       type: string
@@ -375,9 +373,7 @@ spec:
           - provider: parameter
             inputs:
               key: name
-          - provider: static
-            inputs:
-              value: World
+              default: World
     timestamp:
       description: Current UTC timestamp
       type: string
@@ -1054,9 +1050,7 @@ spec:
           - provider: parameter
             inputs:
               key: environment
-          - provider: static
-            inputs:
-              value: dev
+              default: dev
 
     config:
       type: any

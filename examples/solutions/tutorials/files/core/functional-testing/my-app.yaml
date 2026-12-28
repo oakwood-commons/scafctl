@@ -21,9 +21,7 @@ spec:
           - provider: parameter
             inputs:
               key: env
-          - provider: static
-            inputs:
-              value: dev
+              default: dev
 
     region:
       description: Target cloud region
