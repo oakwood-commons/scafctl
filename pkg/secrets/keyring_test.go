@@ -4,13 +4,17 @@
 package secrets
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -515,6 +519,21 @@ func TestChainKeyring_Get(t *testing.T) {
 		assert.ErrorIs(t, err, ErrKeyringAccess)
 	})
 
+	t.Run("genuine hard error fails closed even when a lower backend holds a key", func(t *testing.T) {
+		kr1 := newMockKeyringForTest()
+		kr1.getErr = NewKeyringError("get", errors.New("symlinked keychain path"))
+		kr2 := newMockKeyringForTest()
+		require.NoError(t, kr2.Set("service", "account", "fallback-value"))
+
+		chain := newChainKeyring(
+			keyringEntry{keyring: kr1, backend: KeyringBackendOS},
+			keyringEntry{keyring: kr2, backend: KeyringBackendFile},
+		)
+
+		_, err := chain.Get("service", "account")
+		assert.ErrorIs(t, err, ErrKeyringAccess)
+	})
+
 	t.Run("unavailable backend falls through to a lower backend's not-found", func(t *testing.T) {
 		// Regression for issue 683: an UNAVAILABLE OS keyring (missing Secret
 		// Service) must fall through so a lower backend's clean ErrKeyNotFound
@@ -636,6 +655,30 @@ func TestChainKeyring_Set(t *testing.T) {
 		_, getErr := fileKr.Get("service", "account")
 		assert.ErrorIs(t, getErr, ErrKeyNotFound)
 	})
+
+	t.Run("returns joined skip errors when every backend is unavailable or read-only", func(t *testing.T) {
+		osKr := newMockKeyringForTest()
+		osKr.setErr = ErrKeyringUnavailable
+		envKr := newEnvKeyring("SCAFCTL_SECRET_KEY_UNSET_FOR_TEST")
+
+		chain := newChainKeyring(
+			keyringEntry{keyring: osKr, backend: KeyringBackendOS},
+			keyringEntry{keyring: envKr, backend: KeyringBackendEnv},
+		)
+
+		err := chain.Set(KeyringService, KeyringMasterKeyAccount, "value")
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrKeyringUnavailable)
+		assert.ErrorIs(t, err, ErrKeyringReadOnly)
+	})
+
+	t.Run("returns ErrKeyringAccess when chain has no keyrings", func(t *testing.T) {
+		chain := newChainKeyring()
+		err := chain.Set(KeyringService, KeyringMasterKeyAccount, "value")
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrKeyringAccess)
+		assert.Contains(t, err.Error(), "no keyrings configured")
+	})
 }
 
 func TestIsOSKeyringUnavailable(t *testing.T) {
@@ -683,6 +726,16 @@ func TestIsOSKeyringUnavailable(t *testing.T) {
 			name: "dbus connection refused is unavailable",
 			err:  errors.New("dial unix /run/user/1000/bus: connect: connection refused"),
 			want: true,
+		},
+		{
+			name: "macOS missing default keychain message is unavailable",
+			err:  errors.New("security: SecKeychainCopyDomainDefault user: A default keychain could not be found."),
+			want: true,
+		},
+		{
+			name: "macOS locked or ACL-denied keychain message is NOT unavailable (fails closed)",
+			err:  errors.New("security: SecKeychainItemCopyContent: User interaction is not allowed."),
+			want: false,
 		},
 		{
 			name: "permission denied is NOT unavailable (genuine hard failure)",
@@ -795,4 +848,683 @@ func TestCorruptedSecretError_Error_And_Unwrap(t *testing.T) {
 	cs := NewCorruptedSecretError("mysecret", "json", cause)
 	assert.Contains(t, cs.Error(), "mysecret")
 	assert.Equal(t, cause, cs.Unwrap())
+}
+
+type fakeFileInfo struct {
+	mode fs.FileMode
+}
+
+func (f fakeFileInfo) Name() string       { return "keychain" }
+func (f fakeFileInfo) Size() int64        { return 0 }
+func (f fakeFileInfo) Mode() fs.FileMode  { return f.mode }
+func (f fakeFileInfo) ModTime() time.Time { return time.Time{} }
+func (f fakeFileInfo) IsDir() bool        { return f.mode.IsDir() }
+func (f fakeFileInfo) Sys() any           { return nil }
+
+func TestCheckDarwinKeychainAvailable(t *testing.T) {
+	t.Parallel()
+
+	const testHome = "/Users/tester"
+	loginDBPath := filepath.Join(testHome, "Library", "Keychains", "login.keychain-db")
+	loginLegacyPath := filepath.Join(testHome, "Library", "Keychains", "login.keychain")
+	customPath := "/tmp/custom-ci/ci.keychain-db"
+
+	tests := []struct {
+		name               string
+		op                 string
+		homeDir            func() (string, error)
+		stat               func(string) (fs.FileInfo, error)
+		defaultKeychain    func(context.Context) ([]byte, error)
+		wantErrIs          error
+		wantDefaultCalled  bool
+		wantErrMsgContains string
+	}{
+		{
+			name:    "login.keychain-db regular file succeeds for get via fast path with zero subprocesses",
+			op:      "get",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat: func(p string) (fs.FileInfo, error) {
+				if p == loginDBPath {
+					return fakeFileInfo{mode: 0o600}, nil
+				}
+				return nil, fs.ErrNotExist
+			},
+			defaultKeychain: func(context.Context) ([]byte, error) {
+				return nil, errors.New("should not invoke security subprocess")
+			},
+			wantDefaultCalled: false,
+		},
+		{
+			name:    "login.keychain-db regular file succeeds for delete via fast path with zero subprocesses",
+			op:      "delete",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat: func(p string) (fs.FileInfo, error) {
+				if p == loginDBPath {
+					return fakeFileInfo{mode: 0o600}, nil
+				}
+				return nil, fs.ErrNotExist
+			},
+			defaultKeychain: func(context.Context) ([]byte, error) {
+				return nil, errors.New("should not invoke security subprocess")
+			},
+			wantDefaultCalled: false,
+		},
+		{
+			name:    "legacy login.keychain regular file succeeds for get via fast path with zero subprocesses",
+			op:      "get",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat: func(p string) (fs.FileInfo, error) {
+				if p == loginLegacyPath {
+					return fakeFileInfo{mode: 0o600}, nil
+				}
+				return nil, fs.ErrNotExist
+			},
+			defaultKeychain: func(context.Context) ([]byte, error) {
+				return nil, errors.New("should not invoke security subprocess")
+			},
+			wantDefaultCalled: false,
+		},
+		{
+			name:    "set validates default keychain even when login.keychain-db exists as regular file",
+			op:      "set",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat: func(p string) (fs.FileInfo, error) {
+				if p == loginDBPath {
+					return fakeFileInfo{mode: 0o600}, nil
+				}
+				return nil, fs.ErrNotExist
+			},
+			defaultKeychain: func(context.Context) ([]byte, error) {
+				return []byte("    \"" + loginDBPath + "\"\n"), nil
+			},
+			wantDefaultCalled: true,
+		},
+		{
+			name:    "set fails unavailable when login.keychain-db exists but configured custom default keychain is missing",
+			op:      "set",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat: func(p string) (fs.FileInfo, error) {
+				if p == loginDBPath {
+					return fakeFileInfo{mode: 0o600}, nil
+				}
+				return nil, fs.ErrNotExist
+			},
+			defaultKeychain: func(context.Context) ([]byte, error) {
+				return []byte("    \"" + customPath + "\"\n"), nil
+			},
+			wantErrIs:         ErrKeyringUnavailable,
+			wantDefaultCalled: true,
+		},
+		{
+			name:    "set fails closed when login.keychain-db exists and configured custom default keychain is a symlink",
+			op:      "set",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat: func(p string) (fs.FileInfo, error) {
+				switch p {
+				case loginDBPath:
+					return fakeFileInfo{mode: 0o600}, nil
+				case customPath:
+					return fakeFileInfo{mode: fs.ModeSymlink | 0o777}, nil
+				default:
+					return nil, fs.ErrNotExist
+				}
+			},
+			defaultKeychain: func(context.Context) ([]byte, error) {
+				return []byte("    \"" + customPath + "\"\n"), nil
+			},
+			wantErrIs:          ErrKeyringAccess,
+			wantDefaultCalled:  true,
+			wantErrMsgContains: "not a regular file",
+		},
+		{
+			name:    "login.keychain-db permission error fails closed without invoking security",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat: func(p string) (fs.FileInfo, error) {
+				if p == loginDBPath {
+					return nil, fs.ErrPermission
+				}
+				return nil, fs.ErrNotExist
+			},
+			defaultKeychain: func(context.Context) ([]byte, error) {
+				return nil, errors.New("should not invoke security subprocess")
+			},
+			wantErrIs:          ErrKeyringAccess,
+			wantDefaultCalled:  false,
+			wantErrMsgContains: "login.keychain-db",
+		},
+		{
+			name:    "login.keychain-db directory fails closed",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat: func(p string) (fs.FileInfo, error) {
+				if p == loginDBPath {
+					return fakeFileInfo{mode: fs.ModeDir | 0o700}, nil
+				}
+				return nil, fs.ErrNotExist
+			},
+			wantErrIs:          ErrKeyringAccess,
+			wantDefaultCalled:  false,
+			wantErrMsgContains: "not a regular file",
+		},
+		{
+			name:    "login.keychain-db symlink fails closed",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat: func(p string) (fs.FileInfo, error) {
+				if p == loginDBPath {
+					return fakeFileInfo{mode: fs.ModeSymlink | 0o777}, nil
+				}
+				return nil, fs.ErrNotExist
+			},
+			wantErrIs:          ErrKeyringAccess,
+			wantDefaultCalled:  false,
+			wantErrMsgContains: "not a regular file",
+		},
+		{
+			name:    "login.keychain-db named pipe fails closed",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat: func(p string) (fs.FileInfo, error) {
+				if p == loginDBPath {
+					return fakeFileInfo{mode: fs.ModeNamedPipe | 0o600}, nil
+				}
+				return nil, fs.ErrNotExist
+			},
+			wantErrIs:          ErrKeyringAccess,
+			wantDefaultCalled:  false,
+			wantErrMsgContains: "not a regular file",
+		},
+		{
+			name:    "legacy login.keychain symlink fails closed",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat: func(p string) (fs.FileInfo, error) {
+				if p == loginLegacyPath {
+					return fakeFileInfo{mode: fs.ModeSymlink | 0o777}, nil
+				}
+				return nil, fs.ErrNotExist
+			},
+			wantErrIs:          ErrKeyringAccess,
+			wantDefaultCalled:  false,
+			wantErrMsgContains: "not a regular file",
+		},
+		{
+			name:    "legacy login.keychain permission error fails closed",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat: func(p string) (fs.FileInfo, error) {
+				if p == loginLegacyPath {
+					return nil, fs.ErrPermission
+				}
+				return nil, fs.ErrNotExist
+			},
+			wantErrIs:         ErrKeyringAccess,
+			wantDefaultCalled: false,
+		},
+		{
+			name:    "homeDir error returns ErrKeyringUnavailable",
+			homeDir: func() (string, error) { return "", errors.New("$HOME is not defined") },
+			stat: func(string) (fs.FileInfo, error) {
+				return nil, fs.ErrNotExist
+			},
+			wantErrIs:         ErrKeyringUnavailable,
+			wantDefaultCalled: false,
+		},
+		{
+			name:    "empty homeDir returns ErrKeyringUnavailable",
+			homeDir: func() (string, error) { return "   ", nil },
+			stat: func(string) (fs.FileInfo, error) {
+				return nil, fs.ErrNotExist
+			},
+			wantErrIs:         ErrKeyringUnavailable,
+			wantDefaultCalled: false,
+		},
+		{
+			name:    "missing security binary returns ErrKeyringUnavailable",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat:    func(string) (fs.FileInfo, error) { return nil, fs.ErrNotExist },
+			defaultKeychain: func(ctx context.Context) ([]byte, error) {
+				_, hasDeadline := ctx.Deadline()
+				assert.True(t, hasDeadline)
+				return nil, exec.ErrNotFound
+			},
+			wantErrIs:         ErrKeyringUnavailable,
+			wantDefaultCalled: true,
+		},
+		{
+			name:    "missing default keychain message returns ErrKeyringUnavailable",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat:    func(string) (fs.FileInfo, error) { return nil, fs.ErrNotExist },
+			defaultKeychain: func(context.Context) ([]byte, error) {
+				return []byte("security: SecKeychainCopyDomainDefault user: A default keychain could not be found.\n"), errors.New("exit status 1")
+			},
+			wantErrIs:         ErrKeyringUnavailable,
+			wantDefaultCalled: true,
+		},
+		{
+			name:    "empty default-keychain output returns ErrKeyringUnavailable",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat:    func(string) (fs.FileInfo, error) { return nil, fs.ErrNotExist },
+			defaultKeychain: func(context.Context) ([]byte, error) {
+				return []byte("\n  \n"), nil
+			},
+			wantErrIs:         ErrKeyringUnavailable,
+			wantDefaultCalled: true,
+		},
+		{
+			name:    "default-keychain none output returns ErrKeyringUnavailable",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat:    func(string) (fs.FileInfo, error) { return nil, fs.ErrNotExist },
+			defaultKeychain: func(context.Context) ([]byte, error) {
+				return []byte("    \"none\"\n"), nil
+			},
+			wantErrIs:         ErrKeyringUnavailable,
+			wantDefaultCalled: true,
+		},
+		{
+			name:    "default-keychain timeout fails closed with ErrKeyringAccess",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat:    func(string) (fs.FileInfo, error) { return nil, fs.ErrNotExist },
+			defaultKeychain: func(context.Context) ([]byte, error) {
+				return nil, context.DeadlineExceeded
+			},
+			wantErrIs:         ErrKeyringAccess,
+			wantDefaultCalled: true,
+		},
+		{
+			name:    "default-keychain permission error fails closed with ErrKeyringAccess",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat:    func(string) (fs.FileInfo, error) { return nil, fs.ErrNotExist },
+			defaultKeychain: func(context.Context) ([]byte, error) {
+				return nil, fs.ErrPermission
+			},
+			wantErrIs:         ErrKeyringAccess,
+			wantDefaultCalled: true,
+		},
+		{
+			name:    "unexpected default-keychain failure fails closed with ErrKeyringAccess and includes output",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat:    func(string) (fs.FileInfo, error) { return nil, fs.ErrNotExist },
+			defaultKeychain: func(context.Context) ([]byte, error) {
+				return []byte("security: internal error"), errors.New("exit status 2")
+			},
+			wantErrIs:          ErrKeyringAccess,
+			wantDefaultCalled:  true,
+			wantErrMsgContains: "security: internal error",
+		},
+		{
+			name:    "custom default keychain regular file succeeds",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat: func(p string) (fs.FileInfo, error) {
+				if p == customPath {
+					return fakeFileInfo{mode: 0o600}, nil
+				}
+				return nil, fs.ErrNotExist
+			},
+			defaultKeychain: func(context.Context) ([]byte, error) {
+				return []byte("    \"" + customPath + "\"\n"), nil
+			},
+			wantDefaultCalled: true,
+		},
+		{
+			name:    "custom default keychain missing on disk returns ErrKeyringUnavailable",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat:    func(string) (fs.FileInfo, error) { return nil, fs.ErrNotExist },
+			defaultKeychain: func(context.Context) ([]byte, error) {
+				return []byte("    \"" + customPath + "\"\n"), nil
+			},
+			wantErrIs:         ErrKeyringUnavailable,
+			wantDefaultCalled: true,
+		},
+		{
+			name:    "custom default keychain permission error fails closed with ErrKeyringAccess",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat: func(p string) (fs.FileInfo, error) {
+				if p == customPath {
+					return nil, fs.ErrPermission
+				}
+				return nil, fs.ErrNotExist
+			},
+			defaultKeychain: func(context.Context) ([]byte, error) {
+				return []byte("    \"" + customPath + "\"\n"), nil
+			},
+			wantErrIs:         ErrKeyringAccess,
+			wantDefaultCalled: true,
+		},
+		{
+			name:    "custom default keychain directory fails closed with ErrKeyringAccess",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat: func(p string) (fs.FileInfo, error) {
+				if p == customPath {
+					return fakeFileInfo{mode: fs.ModeDir | 0o700}, nil
+				}
+				return nil, fs.ErrNotExist
+			},
+			defaultKeychain: func(context.Context) ([]byte, error) {
+				return []byte("    \"" + customPath + "\"\n"), nil
+			},
+			wantErrIs:          ErrKeyringAccess,
+			wantDefaultCalled:  true,
+			wantErrMsgContains: "not a regular file",
+		},
+		{
+			name:    "custom default keychain symlink fails closed with ErrKeyringAccess",
+			homeDir: func() (string, error) { return testHome, nil },
+			stat: func(p string) (fs.FileInfo, error) {
+				if p == customPath {
+					return fakeFileInfo{mode: fs.ModeSymlink | 0o777}, nil
+				}
+				return nil, fs.ErrNotExist
+			},
+			defaultKeychain: func(context.Context) ([]byte, error) {
+				return []byte("    \"" + customPath + "\"\n"), nil
+			},
+			wantErrIs:          ErrKeyringAccess,
+			wantDefaultCalled:  true,
+			wantErrMsgContains: "not a regular file",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			defaultCalled := false
+			ops := darwinKeychainOps{
+				homeDir: tt.homeDir,
+				stat:    tt.stat,
+				defaultKeychain: func(ctx context.Context) ([]byte, error) {
+					defaultCalled = true
+					if tt.defaultKeychain != nil {
+						return tt.defaultKeychain(ctx)
+					}
+					return nil, nil
+				},
+			}
+
+			op := tt.op
+			if op == "" {
+				op = "set"
+			}
+			err := checkDarwinKeychainAvailable(op, ops)
+			assert.Equal(t, tt.wantDefaultCalled, defaultCalled)
+			if tt.wantErrIs != nil {
+				require.Error(t, err)
+				assert.ErrorIs(t, err, tt.wantErrIs)
+				if tt.wantErrMsgContains != "" {
+					assert.Contains(t, err.Error(), tt.wantErrMsgContains)
+				}
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestOSKeyring_WithOps(t *testing.T) {
+	t.Run("preflight unavailable skips backend calls and Delete is idempotent", func(t *testing.T) {
+		var called bool
+		kr := &OSKeyring{
+			ops: &osKeyringOps{
+				preflight: func(string) error {
+					return fmt.Errorf("%w: no default keychain", ErrKeyringUnavailable)
+				},
+				get: func(string, string) (string, error) {
+					called = true
+					return "", nil
+				},
+				set: func(string, string, string) error {
+					called = true
+					return nil
+				},
+				delete: func(string, string) error {
+					called = true
+					return nil
+				},
+			},
+		}
+
+		_, getErr := kr.Get(KeyringService, KeyringMasterKeyAccount)
+		assert.ErrorIs(t, getErr, ErrKeyringUnavailable)
+		assert.ErrorIs(t, kr.Set(KeyringService, KeyringMasterKeyAccount, "v"), ErrKeyringUnavailable)
+		assert.NoError(t, kr.Delete(KeyringService, KeyringMasterKeyAccount))
+		assert.False(t, called, "backend ops must not run when preflight reports ErrKeyringUnavailable")
+	})
+
+	t.Run("preflight access error fails closed on Get, Set, and Delete", func(t *testing.T) {
+		kr := &OSKeyring{
+			ops: &osKeyringOps{
+				preflight: func(op string) error {
+					return NewKeyringError(op, fs.ErrPermission)
+				},
+			},
+		}
+
+		_, getErr := kr.Get(KeyringService, KeyringMasterKeyAccount)
+		assert.ErrorIs(t, getErr, ErrKeyringAccess)
+		assert.ErrorIs(t, kr.Set(KeyringService, KeyringMasterKeyAccount, "v"), ErrKeyringAccess)
+		assert.ErrorIs(t, kr.Delete(KeyringService, KeyringMasterKeyAccount), ErrKeyringAccess)
+	})
+
+	t.Run("Delete treats ErrKeyringUnavailable and unavailable markers as idempotent while failing closed on permission errors", func(t *testing.T) {
+		krUnavail := &OSKeyring{
+			ops: &osKeyringOps{
+				preflight: func(string) error { return nil },
+				delete: func(string, string) error {
+					return errors.New("security: SecKeychainCopyDomainDefault user: A default keychain could not be found.")
+				},
+			},
+		}
+		assert.NoError(t, krUnavail.Delete(KeyringService, KeyringMasterKeyAccount))
+
+		krPerm := &OSKeyring{
+			ops: &osKeyringOps{
+				preflight: func(string) error { return nil },
+				delete: func(string, string) error {
+					return fs.ErrPermission
+				},
+			},
+		}
+		assert.ErrorIs(t, krPerm.Delete(KeyringService, KeyringMasterKeyAccount), ErrKeyringAccess)
+	})
+
+	t.Run("chainKeyring preserves os -> env -> file precedence and falls through on unavailable OS", func(t *testing.T) {
+		envVar := "TEST_CHAIN_PRECEDENCE_KEY"
+		t.Setenv(envVar, "env-key")
+
+		osAvailable := &OSKeyring{
+			ops: &osKeyringOps{
+				preflight: func(string) error { return nil },
+				get:       func(string, string) (string, error) { return "os-key", nil },
+				set:       func(string, string, string) error { return nil },
+				delete:    func(string, string) error { return nil },
+			},
+		}
+		chainAvail := newChainKeyring(
+			keyringEntry{keyring: osAvailable, backend: KeyringBackendOS},
+			keyringEntry{keyring: newEnvKeyring(envVar), backend: KeyringBackendEnv},
+			keyringEntry{keyring: newFileKeyring(t.TempDir()), backend: KeyringBackendFile},
+		)
+		got, err := chainAvail.Get(KeyringService, KeyringMasterKeyAccount)
+		require.NoError(t, err)
+		assert.Equal(t, "os-key", got)
+		assert.Equal(t, KeyringBackendOS, chainAvail.Backend())
+
+		osUnavailable := &OSKeyring{
+			ops: &osKeyringOps{
+				preflight: func(string) error { return ErrKeyringUnavailable },
+			},
+		}
+		fileDir := t.TempDir()
+		chainFallback := newChainKeyring(
+			keyringEntry{keyring: osUnavailable, backend: KeyringBackendOS},
+			keyringEntry{keyring: newEnvKeyring("TEST_UNSET_ENV_KEY_FOR_CHAIN"), backend: KeyringBackendEnv},
+			keyringEntry{keyring: newFileKeyring(fileDir), backend: KeyringBackendFile},
+		)
+		require.NoError(t, chainFallback.Set(KeyringService, KeyringMasterKeyAccount, "file-key"))
+		assert.Equal(t, KeyringBackendFile, chainFallback.Backend())
+		gotFile, err := chainFallback.Get(KeyringService, KeyringMasterKeyAccount)
+		require.NoError(t, err)
+		assert.Equal(t, "file-key", gotFile)
+	})
+
+	t.Run("post-preflight Get, Set, and Delete map backend errors accurately", func(t *testing.T) {
+		krNotFound := &OSKeyring{
+			ops: &osKeyringOps{
+				preflight: func(string) error { return nil },
+				get:       func(string, string) (string, error) { return "", keyring.ErrNotFound },
+				delete:    func(string, string) error { return keyring.ErrNotFound },
+			},
+		}
+		_, getErr := krNotFound.Get(KeyringService, KeyringMasterKeyAccount)
+		assert.ErrorIs(t, getErr, ErrKeyNotFound)
+		assert.NoError(t, krNotFound.Delete(KeyringService, KeyringMasterKeyAccount))
+
+		krUnavailMarker := &OSKeyring{
+			ops: &osKeyringOps{
+				preflight: func(string) error { return nil },
+				get: func(string, string) (string, error) {
+					return "", errors.New("security: SecKeychainCopyDomainDefault user: A default keychain could not be found.")
+				},
+				set: func(string, string, string) error {
+					return errors.New("The name org.freedesktop.secrets was not provided by any .service files")
+				},
+				delete: func(string, string) error {
+					return ErrKeyringUnavailable
+				},
+			},
+		}
+		_, getUnavailErr := krUnavailMarker.Get(KeyringService, KeyringMasterKeyAccount)
+		assert.ErrorIs(t, getUnavailErr, ErrKeyringUnavailable)
+		assert.ErrorIs(t, krUnavailMarker.Set(KeyringService, KeyringMasterKeyAccount, "v"), ErrKeyringUnavailable)
+		assert.NoError(t, krUnavailMarker.Delete(KeyringService, KeyringMasterKeyAccount))
+
+		krLocked := &OSKeyring{
+			ops: &osKeyringOps{
+				preflight: func(string) error { return nil },
+				get: func(string, string) (string, error) {
+					return "", errors.New("security: SecKeychainItemCopyContent: User interaction is not allowed.")
+				},
+				set: func(string, string, string) error {
+					return errors.New("security: SecKeychainItemAdd: User interaction is not allowed.")
+				},
+				delete: func(string, string) error {
+					return errors.New("security: SecKeychainItemDelete: User interaction is not allowed.")
+				},
+			},
+		}
+		_, getLockedErr := krLocked.Get(KeyringService, KeyringMasterKeyAccount)
+		assert.ErrorIs(t, getLockedErr, ErrKeyringAccess)
+		assert.ErrorIs(t, krLocked.Set(KeyringService, KeyringMasterKeyAccount, "v"), ErrKeyringAccess)
+		assert.ErrorIs(t, krLocked.Delete(KeyringService, KeyringMasterKeyAccount), ErrKeyringAccess)
+	})
+
+	t.Run("nil and zero-value OSKeyring resolve default ops without panicking", func(t *testing.T) {
+		keyring.MockInit()
+		t.Cleanup(keyring.MockRestore)
+
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		kcDir := filepath.Join(home, "Library", "Keychains")
+		require.NoError(t, os.MkdirAll(kcDir, 0o700))
+		loginDB := filepath.Join(kcDir, "login.keychain-db")
+		require.NoError(t, os.WriteFile(loginDB, []byte{}, 0o600))
+
+		var nilKR *OSKeyring
+		require.NoError(t, keyring.Set(KeyringService, KeyringMasterKeyAccount, "nil-val"))
+		gotNil, err := nilKR.Get(KeyringService, KeyringMasterKeyAccount)
+		require.NoError(t, err)
+		assert.Equal(t, "nil-val", gotNil)
+		assert.NoError(t, nilKR.Delete(KeyringService, KeyringMasterKeyAccount))
+		_, err = nilKR.Get(KeyringService, KeyringMasterKeyAccount)
+		assert.ErrorIs(t, err, ErrKeyNotFound)
+
+		var zero OSKeyring
+		require.NoError(t, keyring.Set(KeyringService, KeyringMasterKeyAccount, "zero-val"))
+		got, err := zero.Get(KeyringService, KeyringMasterKeyAccount)
+		require.NoError(t, err)
+		assert.Equal(t, "zero-val", got)
+		require.NoError(t, zero.Delete(KeyringService, KeyringMasterKeyAccount))
+		_, err = zero.Get(KeyringService, KeyringMasterKeyAccount)
+		assert.ErrorIs(t, err, ErrKeyNotFound)
+
+		t.Setenv("HOME", "")
+		if runtime.GOOS == "darwin" {
+			assert.ErrorIs(t, nilKR.Set(KeyringService, KeyringMasterKeyAccount, "nil-val"), ErrKeyringUnavailable)
+			assert.ErrorIs(t, zero.Set(KeyringService, KeyringMasterKeyAccount, "zero-val"), ErrKeyringUnavailable)
+		} else {
+			require.NoError(t, nilKR.Set(KeyringService, KeyringMasterKeyAccount, "nil-val"))
+			require.NoError(t, zero.Set(KeyringService, KeyringMasterKeyAccount, "zero-val"))
+		}
+
+		// Instance-injected Darwin preflight ops exercise Set/Get/Delete with default mock keyring ops.
+		injected := &OSKeyring{
+			ops: &osKeyringOps{
+				preflight: func(op string) error {
+					return checkDarwinKeychainAvailable(op, darwinKeychainOps{
+						homeDir: func() (string, error) { return home, nil },
+						stat:    os.Lstat,
+						defaultKeychain: func(context.Context) ([]byte, error) {
+							return []byte("    \"" + loginDB + "\"\n"), nil
+						},
+					})
+				},
+			},
+		}
+		require.NoError(t, injected.Set(KeyringService, KeyringMasterKeyAccount, "injected-val"))
+		gotInjected, err := injected.Get(KeyringService, KeyringMasterKeyAccount)
+		require.NoError(t, err)
+		assert.Equal(t, "injected-val", gotInjected)
+		require.NoError(t, injected.Delete(KeyringService, KeyringMasterKeyAccount))
+	})
+
+	if runtime.GOOS == "darwin" {
+		t.Run("darwin real preflight detects missing, symlinked, and present login keychain without GUI prompt", func(t *testing.T) {
+			keyring.MockInit()
+			t.Cleanup(keyring.MockRestore)
+
+			emptyHome := t.TempDir()
+			t.Setenv("HOME", emptyHome)
+			err := defaultOSKeyringPreflight("set")
+			assert.ErrorIs(t, err, ErrKeyringUnavailable)
+
+			// Symlinked keychain paths (both pointing to a file and dangling) must fail closed with ErrKeyringAccess.
+			kcDir := filepath.Join(emptyHome, "Library", "Keychains")
+			require.NoError(t, os.MkdirAll(kcDir, 0o700))
+			realTarget := filepath.Join(t.TempDir(), "real.keychain-db")
+			require.NoError(t, os.WriteFile(realTarget, []byte{}, 0o600))
+			loginDB := filepath.Join(kcDir, "login.keychain-db")
+			require.NoError(t, os.Symlink(realTarget, loginDB))
+			assert.ErrorIs(t, defaultOSKeyringPreflight("set"), ErrKeyringAccess)
+			require.NoError(t, os.Remove(loginDB))
+
+			require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "missing.keychain-db"), loginDB))
+			assert.ErrorIs(t, defaultOSKeyringPreflight("set"), ErrKeyringAccess)
+			require.NoError(t, os.Remove(loginDB))
+
+			require.NoError(t, os.WriteFile(loginDB, []byte{}, 0o600))
+			assert.NoError(t, defaultOSKeyringPreflight("get"))
+		})
+	}
+}
+
+func BenchmarkDarwinKeychainPreflight_FastPath(b *testing.B) {
+	home := b.TempDir()
+	kcDir := filepath.Join(home, "Library", "Keychains")
+	if err := os.MkdirAll(kcDir, 0o700); err != nil {
+		b.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(kcDir, "login.keychain-db"), []byte{}, 0o600); err != nil {
+		b.Fatal(err)
+	}
+
+	ops := darwinKeychainOps{
+		homeDir: func() (string, error) { return home, nil },
+		stat:    os.Lstat,
+		defaultKeychain: func(context.Context) ([]byte, error) {
+			return nil, errors.New("unexpected fallback")
+		},
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if err := checkDarwinKeychainAvailable("get", ops); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

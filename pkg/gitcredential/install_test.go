@@ -15,6 +15,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 )
 
 func TestInstallAndUninstall_GitConfigOrderingForeignGuardAndShim(t *testing.T) {
@@ -380,6 +381,9 @@ func TestInstallAndUninstall_GitConfigOrderingForeignGuardAndShim(t *testing.T) 
 }
 
 func TestResolveGitConfigTarget_GlobalEnvAndXDG(t *testing.T) {
+	zkeyring.MockInit()
+	t.Cleanup(zkeyring.MockRestore)
+
 	ctx := context.Background()
 	tmpHome := t.TempDir()
 	xdgDir := filepath.Join(tmpHome, "xdg")

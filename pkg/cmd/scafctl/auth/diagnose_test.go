@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -32,21 +34,49 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	// Isolate cache, data, config, and OS keyring so tests never read or mutate
-	// the developer's host directories or OS keychain.
+	os.Exit(runIsolatedAuthTests(m))
+}
+
+func runIsolatedAuthTests(m *testing.M) int {
+	// Isolate HOME, XDG directories, and OS keyring so tests never read or
+	// mutate the developer's host directories or OS keychain.
+	sandboxDir, err := os.MkdirTemp("", "scafctl-auth-test-sandbox-*")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "creating auth test sandbox: %v\n", err)
+		return 1
+	}
+	defer os.RemoveAll(sandboxDir)
+
+	homeDir := filepath.Join(sandboxDir, "home")
+	kcDir := filepath.Join(homeDir, "Library", "Keychains")
+	cacheDir := filepath.Join(sandboxDir, "cache")
+	dataDir := filepath.Join(sandboxDir, "data")
+	cfgDir := filepath.Join(sandboxDir, "config")
+	stateDir := filepath.Join(sandboxDir, "state")
+	for _, dir := range []string{kcDir, cacheDir, dataDir, cfgDir, stateDir} {
+		if mkErr := os.MkdirAll(dir, 0o700); mkErr != nil {
+			fmt.Fprintf(os.Stderr, "creating sandbox directory %s: %v\n", dir, mkErr)
+			return 1
+		}
+	}
+	if writeErr := os.WriteFile(filepath.Join(kcDir, "login.keychain-db"), []byte{}, 0o600); writeErr != nil {
+		fmt.Fprintf(os.Stderr, "creating sandbox keychain marker: %v\n", writeErr)
+		return 1
+	}
+
+	_ = os.Setenv("HOME", homeDir)
+	_ = os.Setenv("USERPROFILE", homeDir)
+	_ = os.Setenv("XDG_CACHE_HOME", cacheDir)
+	_ = os.Setenv("XDG_DATA_HOME", dataDir)
+	_ = os.Setenv("XDG_CONFIG_HOME", cfgDir)
+	_ = os.Setenv("XDG_STATE_HOME", stateDir)
+	_ = os.Setenv("SCAFCTL_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	_ = os.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/scafctl-test-no-dbus")
+	_ = os.Unsetenv("SCAFCTL_SECRETS_DIR")
+	_ = os.Unsetenv("SCAFCTL_REQUIRE_SECURE_KEYRING")
+
 	zkeyring.MockInit()
-	cacheDir, _ := os.MkdirTemp("", "scafctl-auth-test-cache")
-	dataDir, _ := os.MkdirTemp("", "scafctl-auth-test-data")
-	cfgDir, _ := os.MkdirTemp("", "scafctl-auth-test-config")
-	if cacheDir != "" {
-		_ = os.Setenv("XDG_CACHE_HOME", cacheDir)
-	}
-	if dataDir != "" {
-		_ = os.Setenv("XDG_DATA_HOME", dataDir)
-	}
-	if cfgDir != "" {
-		_ = os.Setenv("XDG_CONFIG_HOME", cfgDir)
-	}
+	defer zkeyring.MockRestore()
 	xdg.Reload()
 
 	// Replace the clock skew check with a fast, offline stub so tests
@@ -60,14 +90,7 @@ func TestMain(m *testing.M) {
 		}
 	}
 
-	code := m.Run()
-
-	for _, dir := range []string{cacheDir, dataDir, cfgDir} {
-		if dir != "" {
-			_ = os.RemoveAll(dir)
-		}
-	}
-	os.Exit(code)
+	return m.Run()
 }
 
 func TestCommandDiagnose_Structure(t *testing.T) {

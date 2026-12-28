@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"testing"
 
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
@@ -184,9 +185,12 @@ func TestNewHelper_ScopesNativeStoreToBinaryNameAndContextStore(t *testing.T) {
 
 func TestNewHelper_RejectsInsecureContextStoreWhenRequireSecureKeyringEnabled(t *testing.T) {
 	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
-	t.Cleanup(func() { zkeyring.MockInit() })
+	t.Cleanup(zkeyring.MockRestore)
 
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
+	t.Setenv("USERPROFILE", tmpDir)
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmpDir, "data"))
 	t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "false")
 	insecureStore, err := secrets.New(secrets.WithBinaryName("mycli"))
 	require.NoError(t, err)

@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
 )
@@ -379,7 +380,13 @@ func TestRunSecretsStoreCheck(t *testing.T) {
 // seeded env-backend master key and asserts it is read-only: it reports the key
 // as found and never writes a master.key file to the data dir.
 func TestProbeSecretsStore_ReadOnly(t *testing.T) {
+	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
+	t.Cleanup(zkeyring.MockRestore)
+
+	fakeHome := t.TempDir()
 	dataHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
 	t.Setenv("XDG_DATA_HOME", dataHome)
 
 	key := make([]byte, 32)
@@ -392,12 +399,8 @@ func TestProbeSecretsStore_ReadOnly(t *testing.T) {
 
 	require.NoError(t, res.err, "seeded env key should probe without a hard error")
 	assert.True(t, res.found, "seeded env key should be found")
-	// The default keyring prefers the OS backend ahead of the env backend, so on a
-	// host that already has a master key in the OS keyring the probe resolves "os";
-	// otherwise it falls through to the seeded env key. Either is a correct, read-only
-	// result -- the invariant under test is the read-only proof below.
-	assert.Contains(t, []string{secrets.KeyringBackendOS, secrets.KeyringBackendEnv}, res.backend,
-		"os or env backend should satisfy the read")
+	assert.Equal(t, secrets.KeyringBackendEnv, res.backend,
+		"env backend should satisfy the read when OS keyring is unavailable")
 
 	// Read-only proof: no master.key file was created under the isolated data dir.
 	masterKey := filepath.Join(dataHome, "scafctl", "master.key")

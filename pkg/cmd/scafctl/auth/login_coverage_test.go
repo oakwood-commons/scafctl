@@ -1021,7 +1021,10 @@ func TestBridgeAuthToRegistryPostLogin_RequireSecureKeyringFailsClosed(t *testin
 	})
 	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
 
+	fakeHome := t.TempDir()
 	cfgHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
 	t.Setenv("XDG_CONFIG_HOME", cfgHome)
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	t.Setenv("MYCLI_REQUIRE_SECURE_KEYRING", "")

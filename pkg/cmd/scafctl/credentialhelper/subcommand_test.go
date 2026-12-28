@@ -16,6 +16,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 )
 
 func TestShimContentWithOptions_SubcommandAndQuoting(t *testing.T) {
@@ -93,7 +94,12 @@ func TestFormatGetError_SubcommandPrefix(t *testing.T) {
 }
 
 func TestNewHelper_UsesEmbedderBinaryFromContext(t *testing.T) {
+	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
+	t.Cleanup(zkeyring.MockRestore)
+
 	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
 	t.Setenv("XDG_DATA_HOME", tmp)
 	t.Setenv("ACME_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("k"), 32)))
 

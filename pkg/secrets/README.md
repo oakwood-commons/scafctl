@@ -133,7 +133,7 @@ Invalid examples: `.hidden`, `-invalid`, `my..secret`
 - **Storage:** a three-tier fallback chain, tried in order:
   1. **OS keychain** (service: `scafctl`, account: `master-key`) -- most secure.
   2. **`SCAFCTL_SECRET_KEY` environment variable** (base64-encoded) -- explicit intent, e.g. CI.
-  3. **`master.key` file** (mode `0600`, in the data directory) -- automatic last-resort fallback so first-run works on headless/WSL/CI Linux where the OS Secret Service (`org.freedesktop.secrets`) is absent.
+  3. **`master.key` file** (mode `0600`, in the data directory) -- automatic last-resort fallback so first-run works on headless/WSL/CI Linux (where `org.freedesktop.secrets` is absent) and headless or isolated macOS sessions (where no default user keychain exists).
 - **`requireSecureKeyring`** (config `settings.requireSecureKeyring` / `SCAFCTL_REQUIRE_SECURE_KEYRING`): when enabled, initialization fails rather than silently degrading to the env or file backend.
 
 ### Secret Files
@@ -168,8 +168,9 @@ if err != nil {
         // Cannot access OS keychain
     case errors.Is(err, secrets.ErrKeyringUnavailable):
         // OS keyring provider is entirely absent (e.g. no Secret Service on
-        // headless/WSL/CI Linux); the chain falls through to the env/file
-        // backend automatically, so this is normally handled internally.
+        // headless/WSL/CI Linux, or no default user keychain on headless/isolated
+        // macOS); the chain falls through to the env/file backend automatically,
+        // so this is normally handled internally.
     default:
         // Other error (filesystem, etc.)
     }
@@ -231,7 +232,8 @@ In CI environments where OS keychain access is unavailable:
    `SCAFCTL_SECRET_KEY` is available, the store transparently generates and
    persists a `master.key` file (mode `0600`) in the data directory. This means
    first-run on headless/WSL/CI Linux (where `org.freedesktop.secrets` is
-   absent) no longer fails hard. Note that a per-run ephemeral filesystem will
+   absent) or headless/isolated macOS sessions (where no default user keychain
+   exists) no longer fails hard. Note that a per-run ephemeral filesystem will
    generate a fresh key each run, so prefer option 1 when secrets must survive
    across CI jobs.
 

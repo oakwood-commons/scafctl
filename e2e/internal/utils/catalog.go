@@ -66,6 +66,8 @@ type Isolation struct {
 // run in parallel.
 func NewIsolatedEnv() Isolation {
 	tmpDir := GinkgoT().TempDir()
+	homeDir := filepath.Join(tmpDir, "home")
+	gomega.Expect(os.MkdirAll(homeDir, 0o700)).To(gomega.Succeed())
 
 	configDir := filepath.Join(tmpDir, "scafctl")
 	gomega.Expect(os.MkdirAll(configDir, 0o755)).To(gomega.Succeed())
@@ -76,14 +78,18 @@ func NewIsolatedEnv() Isolation {
 	return Isolation{
 		Root: tmpDir,
 		Env: []string{
+			"HOME=" + homeDir,
+			"USERPROFILE=" + homeDir,
 			"XDG_DATA_HOME=" + tmpDir,
 			"XDG_CACHE_HOME=" + tmpDir,
 			"XDG_CONFIG_HOME=" + tmpDir,
+			"DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/scafctl-e2e-no-dbus",
 			// Pin the secret store to this temp dir and a deterministic
 			// master key so a host-set SCAFCTL_SECRETS_DIR / OS-keyring key
 			// cannot leak the suite out of its sandbox (see the const block).
 			secretsDirEnvVar + "=" + filepath.Join(tmpDir, "scafctl", "secrets"),
 			secretKeyEnvVar + "=" + testMasterKey,
+			"SCAFCTL_REQUIRE_SECURE_KEYRING=false",
 		},
 	}
 }

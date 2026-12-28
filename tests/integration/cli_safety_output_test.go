@@ -27,17 +27,23 @@ import (
 func isolatedSafetyEnv(t *testing.T) (string, map[string]string) {
 	t.Helper()
 	root := t.TempDir()
+	homeDir := filepath.Join(root, "home")
 	dataHome := filepath.Join(root, "data")
 	cfgHome := filepath.Join(root, "config")
 	cacheHome := filepath.Join(root, "cache")
+	require.NoError(t, os.MkdirAll(homeDir, 0o700))
 	require.NoError(t, os.MkdirAll(dataHome, 0o700))
 	require.NoError(t, os.MkdirAll(cfgHome, 0o700))
 	require.NoError(t, os.MkdirAll(cacheHome, 0o700))
 
 	return root, map[string]string{
+		"HOME":                           homeDir,
+		"USERPROFILE":                    homeDir,
 		"XDG_DATA_HOME":                  dataHome,
 		"XDG_CONFIG_HOME":                cfgHome,
 		"XDG_CACHE_HOME":                 cacheHome,
+		"DBUS_SESSION_BUS_ADDRESS":       "unix:path=/nonexistent/scafctl-test-no-dbus",
+		"SCAFCTL_SECRETS_DIR":            "",
 		"SCAFCTL_SECRET_KEY":             "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
 		"SCAFCTL_REQUIRE_SECURE_KEYRING": "false",
 		"NO_COLOR":                       "",

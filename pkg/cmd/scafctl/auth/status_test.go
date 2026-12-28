@@ -664,6 +664,8 @@ func isolateAuthStatusXDG(t *testing.T) {
 	t.Setenv("HOME", fakeHome)
 	t.Setenv("USERPROFILE", fakeHome)
 	t.Setenv("DOCKER_CONFIG", dockerDir)
+	t.Setenv("SCAFCTL_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	t.Setenv("MYCLI_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
 }
 
 func TestCommandStatus_MixedAuthenticatedAndUnauthenticatedHandlers(t *testing.T) {

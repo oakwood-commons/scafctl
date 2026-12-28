@@ -80,7 +80,7 @@ func TestIntegration_MCPInit(t *testing.T) {
 		fakeHome := t.TempDir()
 		env["HOME"] = fakeHome
 		env["USERPROFILE"] = fakeHome
-		env["SCAFCTL_SECRET_KEY"] = "integration-test-secret-key"
+		env["SCAFCTL_SECRET_KEY"] = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 		workDir := t.TempDir()
 
 		// --help documents flags
@@ -124,7 +124,7 @@ func TestIntegration_MCPInit(t *testing.T) {
 			"USERPROFILE":        fakeHome,
 			"XDG_DATA_HOME":      env["XDG_DATA_HOME"],
 			"XDG_CACHE_HOME":     env["XDG_CACHE_HOME"],
-			"SCAFCTL_SECRET_KEY": "integration-test-secret-key",
+			"SCAFCTL_SECRET_KEY": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
 		}
 		cfgFlag := filepath.Join(env["XDG_CONFIG_HOME"], "scafctl", "config.yaml")
 		_, stderr, exitCode = runScafctlIsolatedEnv(t, []string{"XDG_CONFIG_HOME"}, noXDGEnv, "-C", workDir, "--config", cfgFlag, "mcp", "init", "--target", "opencode", "--scope", "user")

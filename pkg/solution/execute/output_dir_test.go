@@ -19,9 +19,13 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 )
 
 func TestResolveUserOutputDir(t *testing.T) {
+	zkeyring.MockInit()
+	t.Cleanup(zkeyring.MockRestore)
+
 	t.Run("empty returns empty without creating dir", func(t *testing.T) {
 		got, err := ResolveUserOutputDir(context.Background(), "", false)
 		require.NoError(t, err)

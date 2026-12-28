@@ -250,7 +250,7 @@ scafctl encrypts all cached secrets (auth tokens, master keys) using AES-256-GCM
 
 ### Requiring the Secure Keyring
 
-When the OS keyring is unavailable (e.g., headless CI, containers), scafctl falls back to a file-based or environment-variable-based master key with a logged warning. To **prevent this insecure fallback**, enable `requireSecureKeyring`:
+When the OS keyring is unavailable (e.g., headless CI, containers, or isolated macOS sessions without a default user keychain), scafctl falls back to a file-based or environment-variable-based master key with a logged warning. To **prevent this insecure fallback**, enable `requireSecureKeyring`:
 
 ```yaml
 # config.yaml

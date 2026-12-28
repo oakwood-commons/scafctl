@@ -408,7 +408,10 @@ func TestInferDefaultScope(t *testing.T) {
 }
 
 func TestReadOnlyStoreAndCatalogAuth_NeverRefreshOrCreateLocks(t *testing.T) {
+	fakeHome := t.TempDir()
 	secretsDir := filepath.Join(t.TempDir(), "secrets")
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
 	t.Setenv("MYCLI_SECRETS_DIR", secretsDir)
 	t.Setenv("MYCLI_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
 

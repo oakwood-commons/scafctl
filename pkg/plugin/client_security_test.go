@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 )
 
 func TestWithSecretScope(t *testing.T) {
@@ -148,6 +149,9 @@ func TestNewAuthHandlerClient_EnforcesSecretScope(t *testing.T) {
 }
 
 func TestSafePluginEnv_OnlyAllowedKeys(t *testing.T) {
+	zkeyring.MockInit()
+	t.Cleanup(zkeyring.MockRestore)
+
 	// Set some dangerous env vars for the test
 	t.Setenv("PATH", "/usr/bin:/bin")
 	t.Setenv("HOME", "/home/test")

@@ -53,6 +53,7 @@ func TestCommandSecrets(t *testing.T) {
 	assert.Contains(t, cmd.Aliases, "secret")
 	assert.NotEmpty(t, cmd.Short)
 	assert.True(t, cmd.SilenceUsage)
+	assert.Contains(t, cmd.Long, "macOS")
 	assert.NotNil(t, cmd.RunE, "parent secrets command needs a help-only RunE so NoArgs rejects unknown subcommands")
 	subCmds := cmd.Commands()
 	require.Len(t, subCmds, 8, "should have 8 subcommands")
@@ -74,6 +75,7 @@ func TestCommandSecrets(t *testing.T) {
 	embedderCmd := CommandSecrets(embedderParams, ioStreams, "mycli")
 	assert.Contains(t, embedderCmd.Long, "MYCLI_SECRET_KEY")
 	assert.Contains(t, embedderCmd.Long, "MYCLI_REQUIRE_SECURE_KEYRING")
+	assert.Contains(t, embedderCmd.Long, "macOS")
 	assert.NotContains(t, embedderCmd.Long, "SCAFCTL_")
 }
 
@@ -232,11 +234,18 @@ func TestCommandExport(t *testing.T) {
 }
 
 func TestRunExport_ExecutionAndValidation(t *testing.T) {
+	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
+	t.Cleanup(zkeyring.MockRestore)
+
 	tmpDir := t.TempDir()
 	t.Cleanup(func() { xdg.Reload() })
+	t.Setenv("HOME", tmpDir)
+	t.Setenv("USERPROFILE", tmpDir)
 	t.Setenv("XDG_DATA_HOME", tmpDir)
 	t.Setenv("XDG_CONFIG_HOME", tmpDir)
+	t.Setenv("SCAFCTL_SECRETS_DIR", "")
 	t.Setenv("SCAFCTL_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	t.Setenv("SCAFCTL_REQUIRE_SECURE_KEYRING", "false")
 	xdg.Reload()
 
 	cliParams := settings.NewCliParams()
@@ -964,7 +973,12 @@ func TestCommandSecrets_UnknownSubcommandErrors(t *testing.T) {
 
 func TestNewStoreFromContext_EmbedderEnvAndConfig(t *testing.T) {
 	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
+	t.Cleanup(zkeyring.MockRestore)
+
+	fakeHome := t.TempDir()
 	dataHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
 	t.Setenv("XDG_DATA_HOME", dataHome)
 	t.Setenv("MYCLI_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
 	t.Setenv("MYCLI_SECRETS_DIR", "")

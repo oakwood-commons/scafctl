@@ -701,8 +701,11 @@ func TestResolveNativeCredentialStoreForWrite(t *testing.T) {
 	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
 	t.Cleanup(func() { zkeyring.MockInit() })
 
+	fakeHome := t.TempDir()
 	cfgHome := t.TempDir()
 	dataHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
 	t.Setenv("XDG_CONFIG_HOME", cfgHome)
 	t.Setenv("XDG_DATA_HOME", dataHome)
 	t.Setenv("MYCLI_SECRET_KEY", "")
@@ -799,6 +802,10 @@ func TestResolveNativeCredentialStoreForWrite(t *testing.T) {
 func TestResolveNativeCredentialStoreForLogout(t *testing.T) {
 	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
 	t.Cleanup(func() { zkeyring.MockInit() })
+
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
 
 	t.Run("fails closed when targeted encrypted secret exists on disk and store cannot open", func(t *testing.T) {
 		cfgHome := t.TempDir()

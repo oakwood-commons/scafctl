@@ -60,7 +60,8 @@ func CommandSecrets(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 
 		The master encryption key is stored in your OS keychain when available
 		(macOS Keychain, Windows Credential Manager, or the Linux Secret Service).
-		When no OS keychain is available (common on headless, WSL, or CI Linux),
+		When no OS keychain is available (common on headless, WSL, or CI Linux, or
+		headless/isolated macOS sessions without a default user keychain),
 		the key falls back to the SCAFCTL_SECRET_KEY environment variable, and then
 		to a 0600-permission file under the data directory (master.key). File and
 		environment backends are less secure than the OS keychain; set

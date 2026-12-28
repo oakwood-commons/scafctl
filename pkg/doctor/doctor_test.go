@@ -47,6 +47,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/update"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 )
 
 type countingHTTPDoer struct {
@@ -139,10 +140,15 @@ func writeExecutableFixture(t *testing.T, destPath string, content []byte) {
 
 func isolatedXDG(t *testing.T) string {
 	t.Helper()
+	zkeyring.MockInit()
+	t.Cleanup(zkeyring.MockRestore)
 	cfgHome := t.TempDir()
 	dataHome := t.TempDir()
 	cacheHome := t.TempDir()
 	fakeHome := t.TempDir()
+	kcDir := filepath.Join(fakeHome, "Library", "Keychains")
+	require.NoError(t, os.MkdirAll(kcDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(kcDir, "login.keychain-db"), []byte{}, 0o600))
 	t.Setenv("XDG_CONFIG_HOME", cfgHome)
 	t.Setenv("XDG_CONFIG_DIRS", "")
 	t.Setenv("XDG_DATA_HOME", dataHome)
@@ -1897,8 +1903,13 @@ func TestRun_MultiCategoryWorkspaceVarsShellMCPAndAuthInfo(t *testing.T) {
 }
 
 func TestRun_RelocatedXDGConfigHomeUserMCP(t *testing.T) {
+	zkeyring.MockInit()
+	t.Cleanup(zkeyring.MockRestore)
 	relocCfg := t.TempDir()
 	fakeHome := t.TempDir()
+	kcDir := filepath.Join(fakeHome, "Library", "Keychains")
+	require.NoError(t, os.MkdirAll(kcDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(kcDir, "login.keychain-db"), []byte{}, 0o600))
 	t.Setenv("XDG_CONFIG_HOME", relocCfg)
 	t.Setenv("HOME", fakeHome)
 	t.Setenv("USERPROFILE", fakeHome)

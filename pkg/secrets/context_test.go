@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 )
 
 func TestStoreContext(t *testing.T) {
@@ -151,7 +152,13 @@ func TestReadOnlyView(t *testing.T) {
 	})
 
 	t.Run("UsableContextStore unwraps ReadOnlyView over implicit and auto-scoped built-in stores", func(t *testing.T) {
+		zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
+		t.Cleanup(zkeyring.MockRestore)
+
+		fakeHome := t.TempDir()
 		dataHome := t.TempDir()
+		t.Setenv("HOME", fakeHome)
+		t.Setenv("USERPROFILE", fakeHome)
 		t.Setenv("XDG_DATA_HOME", dataHome)
 		t.Setenv("SCAFCTL_SECRETS_DIR", "")
 		t.Setenv("SCAFCTL_SECRET_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32)))

@@ -29,6 +29,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 )
 
 func TestListDetails_AllSourcesAndPolicyGuards(t *testing.T) {
@@ -723,12 +724,16 @@ func TestAuthHandlerRemoteCatalogs_IncludesNonDefaultConfiguredCatalogsInResolut
 }
 
 func TestIncludeCatalog_ExplicitBinaryNameOverridesContextSettingsForRemoteCredentials(t *testing.T) {
+	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
+	t.Cleanup(zkeyring.MockRestore)
+
 	xdgRoot := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(xdgRoot, "config"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(xdgRoot, "cache"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(xdgRoot, "data"))
 	t.Setenv("DOCKER_CONFIG", filepath.Join(xdgRoot, "empty-docker"))
 	t.Setenv("HOME", filepath.Join(xdgRoot, "home"))
+	t.Setenv("USERPROFILE", filepath.Join(xdgRoot, "home"))
 	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(xdgRoot, "runtime"))
 	t.Setenv("SCAFCTL_REGISTRY_USERNAME", "")
 	t.Setenv("SCAFCTL_REGISTRY_PASSWORD", "")

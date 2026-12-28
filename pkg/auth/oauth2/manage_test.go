@@ -901,10 +901,13 @@ func TestCommittedExampleCustomOAuth2HandlerYAML(t *testing.T) {
 
 func TestAddCustomOAuth2_FallbackStoreHonorsBinaryNameAndRequireSecureKeyring(t *testing.T) {
 	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
-	t.Cleanup(func() { zkeyring.MockInit() })
+	t.Cleanup(zkeyring.MockRestore)
 
+	fakeHome := t.TempDir()
 	dataHome := t.TempDir()
 	cfgDir := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
 	t.Setenv("XDG_DATA_HOME", dataHome)
 	t.Setenv("XDG_CONFIG_HOME", cfgDir)
 

@@ -5293,9 +5293,12 @@ func BenchmarkHandler_PAT_GetToken(b *testing.B) {
 
 func TestNew_DirectEmbedderFallbackUsesBinaryName(t *testing.T) {
 	zkeyring.MockInit()
-	t.Cleanup(func() { zkeyring.MockInit() })
+	t.Cleanup(zkeyring.MockRestore)
 
+	fakeHome := t.TempDir()
 	dataHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
 	t.Setenv("XDG_DATA_HOME", dataHome)
 
 	h, err := New(config.CustomOAuth2Config{
@@ -5313,6 +5316,13 @@ func TestNew_DirectEmbedderFallbackUsesBinaryName(t *testing.T) {
 }
 
 func TestHandler_WithReadOnlyTokens_NonMutatingAndCredentials(t *testing.T) {
+	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
+	t.Cleanup(zkeyring.MockRestore)
+
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+
 	ctx := context.Background()
 	roCtx := auth.WithReadOnlyTokens(ctx)
 

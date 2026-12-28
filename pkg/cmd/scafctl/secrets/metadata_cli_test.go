@@ -75,8 +75,12 @@ func (s *storeOnlyStub) KeyringBackend() string         { return "custom" }
 
 func TestSecretsMetadataCLI_SetListDeleteExportImportGet(t *testing.T) {
 	zkeyring.MockInitWithError(zkeyring.ErrUnsupportedPlatform)
+	t.Cleanup(zkeyring.MockRestore)
+
 	dataHome := t.TempDir()
 	t.Cleanup(func() { xdg.Reload() })
+	t.Setenv("HOME", dataHome)
+	t.Setenv("USERPROFILE", dataHome)
 	t.Setenv("XDG_DATA_HOME", dataHome)
 	t.Setenv("XDG_CONFIG_HOME", dataHome)
 	t.Setenv("MYCLI_SECRETS_DIR", "")

@@ -127,7 +127,9 @@ func setupEmbedXDG(t *testing.T, base string) *os.Root {
 	t.Setenv("XDG_DATA_HOME", filepath.Join(base, "data"))
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(base, "cache"))
 	t.Setenv("HOME", filepath.Join(base, "home"))
-	t.Setenv("ACME_SECRET_KEY", "embed-integration-secret-key")
+	t.Setenv("USERPROFILE", filepath.Join(base, "home"))
+	t.Setenv("ACME_SECRET_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+	t.Setenv("ACME_REQUIRE_SECURE_KEYRING", "false")
 	require.NoError(t, os.MkdirAll(filepath.Join(base, "home"), 0o700))
 
 	root, err := os.OpenRoot(base)

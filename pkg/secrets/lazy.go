@@ -67,7 +67,8 @@ func (l *lazyStore) satisfiesSecure() bool {
 		return false
 	}
 	if loaded := l.ptr.Load(); loaded != nil {
-		return loaded.keyringBackend != KeyringBackendFile && loaded.keyringBackend != KeyringBackendEnv
+		backend := loaded.KeyringBackend()
+		return backend != KeyringBackendFile && backend != KeyringBackendEnv
 	}
 	if l.nonChainKeyring {
 		return true

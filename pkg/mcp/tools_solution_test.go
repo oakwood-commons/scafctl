@@ -24,6 +24,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	zkeyring "github.com/zalando/go-keyring"
 )
 
 func TestHandleListSolutions(t *testing.T) {
@@ -3002,6 +3003,9 @@ spec:
 }
 
 func TestHandleRenderSolution_OutputDirAndDefaultOutputDir(t *testing.T) {
+	zkeyring.MockInit()
+	t.Cleanup(zkeyring.MockRestore)
+
 	srv, err := NewServer(WithServerVersion("test"))
 	require.NoError(t, err)
 
@@ -3059,6 +3063,7 @@ spec:
 
 	t.Run("returns invalid input error when tilde output_dir cannot expand HOME", func(t *testing.T) {
 		t.Setenv("HOME", "")
+		t.Setenv("USERPROFILE", "")
 		req := mcp.CallToolRequest{}
 		req.Params.Name = "render_solution"
 		req.Params.Arguments = map[string]any{

@@ -15,6 +15,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/mcp/initconfig"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/stretchr/testify/assert"
@@ -190,6 +191,7 @@ func TestCommandInit_ExecutionAndOutputFormats(t *testing.T) {
 		rootCmd, cleanup := scafctl.Root(&scafctl.RootOptions{
 			BinaryName:         "mycli",
 			ConfigPath:         cfgFile,
+			SecretStore:        secrets.NewMockStore(),
 			IOStreams:          ioStreams,
 			MCPSkillSupplement: supplement,
 			ExitFunc:           func(_ int) {},
@@ -230,10 +232,11 @@ func TestCommandInit_ExecutionAndOutputFormats(t *testing.T) {
 		} {
 			caseDir := t.TempDir()
 			caseRoot, caseCleanup := scafctl.Root(&scafctl.RootOptions{
-				BinaryName: tc.rawBin,
-				ConfigPath: cfgFile,
-				IOStreams:  ioStreams,
-				ExitFunc:   func(_ int) {},
+				BinaryName:  tc.rawBin,
+				ConfigPath:  cfgFile,
+				SecretStore: secrets.NewMockStore(),
+				IOStreams:   ioStreams,
+				ExitFunc:    func(_ int) {},
 			})
 			defer caseCleanup()
 

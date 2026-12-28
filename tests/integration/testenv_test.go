@@ -37,9 +37,20 @@ settings:
 		t.Fatalf("failed to write test config: %v", err)
 	}
 
+	homeDir := filepath.Join(tmpDir, "home")
+	if err := os.MkdirAll(homeDir, 0o700); err != nil {
+		t.Fatalf("failed to create home dir: %v", err)
+	}
+
 	return map[string]string{
-		"XDG_DATA_HOME":   tmpDir,
-		"XDG_CACHE_HOME":  tmpDir,
-		"XDG_CONFIG_HOME": tmpDir,
+		"HOME":                           homeDir,
+		"USERPROFILE":                    homeDir,
+		"XDG_DATA_HOME":                  tmpDir,
+		"XDG_CACHE_HOME":                 tmpDir,
+		"XDG_CONFIG_HOME":                tmpDir,
+		"DBUS_SESSION_BUS_ADDRESS":       "unix:path=/nonexistent/scafctl-test-no-dbus",
+		"SCAFCTL_SECRETS_DIR":            "",
+		"SCAFCTL_SECRET_KEY":             "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+		"SCAFCTL_REQUIRE_SECURE_KEYRING": "false",
 	}
 }
