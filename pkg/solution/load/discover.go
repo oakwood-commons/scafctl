@@ -52,6 +52,7 @@ type Discovery struct {
 	Path          string `json:"path" yaml:"path" doc:"Absolute path of the discovered solution file" maxLength:"4096" example:"/work/solution.yaml"`
 	IsActionFile  bool   `json:"isActionFile" yaml:"isActionFile" doc:"True when the discovered file is an action file"`
 	AlternatePath string `json:"alternatePath,omitempty" yaml:"alternatePath,omitempty" doc:"A complementary solution or action file found alongside the discovered one" maxLength:"4096" example:"/work/actions.yaml"`
+	ProjectRoot   string `json:"projectRoot,omitempty" yaml:"projectRoot,omitempty" doc:"Enclosing project root directory when an action file is discovered in a parent directory" maxLength:"4096" example:"/work"`
 }
 
 // DiscoverLoader finds a solution file in default locations and loads it via a
@@ -61,8 +62,10 @@ type Discovery struct {
 type DiscoverLoader struct {
 	files                   *FileLoader
 	statFunc                fs.StatFunc
+	evalSymlinks            func(string) (string, error)
 	mode                    settings.DiscoveryMode
 	risk                    DiscoveryRisk
+	walkParents             bool
 	customActionFiles       []string
 	additionalSolutionFiles []string
 	actionFileNames         []string
@@ -118,6 +121,17 @@ func WithDiscoveryRisk(risk DiscoveryRisk) DiscoverOption {
 	}
 }
 
+// WithWalkParents enables walking parent directories for action file names
+// when auto-discovery in settings.DiscoveryModeAction finds no matches in the
+// starting directory. Walk-up stops after checking a directory containing a
+// .git entry or upon reaching the filesystem root. Has no effect in other
+// discovery modes.
+func WithWalkParents(walk bool) DiscoverOption {
+	return func(l *DiscoverLoader) {
+		l.walkParents = walk
+	}
+}
+
 // NewDiscoverLoader returns a DiscoverLoader that searches the default folders
 // and file names for binaryName (see settings.SolutionFoldersFor and
 // settings.FileNamesForMode) and loads the chosen match with files.
@@ -131,8 +145,9 @@ func NewDiscoverLoader(files *FileLoader, binaryName string, opts ...DiscoverOpt
 		binaryName = settings.CliBinaryName
 	}
 	l := &DiscoverLoader{
-		files:    files,
-		statFunc: os.Stat,
+		files:        files,
+		statFunc:     os.Stat,
+		evalSymlinks: filepath.EvalSymlinks,
 	}
 	for _, opt := range opts {
 		opt(l)
@@ -189,9 +204,16 @@ func (l *DiscoverLoader) Discover(ctx context.Context) ([]Discovery, error) {
 		log.V(1).Info("no solution files found; falling back to action files", "folders", l.folders, "fileNames", l.fallbackFileNames)
 		found = l.searchFolders(ctx, base, l.fallbackFileNames, seen)
 	}
+	if len(found) == 0 && l.walkParents && l.mode == settings.DiscoveryModeAction {
+		found = l.walkParentActionFiles(ctx, base, seen)
+	}
 
 	if len(found) == 0 {
-		err := fmt.Errorf("%w in %s (searched: %s)", ErrNoSolutionFound, base, strings.Join(l.candidates(), ", "))
+		msg := "%w in %s (searched: %s)"
+		if l.walkParents && l.mode == settings.DiscoveryModeAction {
+			msg = "%w in %s or parent directories (searched: %s)"
+		}
+		err := fmt.Errorf(msg, ErrNoSolutionFound, base, strings.Join(l.candidates(), ", "))
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		return nil, err
@@ -208,6 +230,9 @@ func (l *DiscoverLoader) Discover(ctx context.Context) ([]Discovery, error) {
 				return 1
 			}
 		})
+		if l.walkParents && found[0].IsActionFile && found[0].ProjectRoot == "" {
+			l.assignDiscoveryFolderRoot(base, found)
+		}
 	}
 	found[0].AlternatePath = l.alternatePath(found)
 
@@ -215,8 +240,106 @@ func (l *DiscoverLoader) Discover(ctx context.Context) ([]Discovery, error) {
 		attribute.String("solution.path", found[0].Path),
 		attribute.Int("solution.discovery.matches", len(found)),
 	)
+	if found[0].ProjectRoot != "" {
+		span.SetAttributes(attribute.String("solution.discovery.project_root", found[0].ProjectRoot))
+	}
 	log.V(1).Info("found solution files", "paths", discoveryPaths(found))
 	return found, nil
+}
+
+// walkParentActionFiles walks upward from the symlink-resolved base directory
+// looking exclusively for action file names across l.folders. It returns
+// matches from the nearest ancestor directory with ProjectRoot set to that
+// directory (or its enclosing directory when matched directly inside a
+// configured discovery folder without a .git boundary), stopping after checking
+// a directory containing a .git entry, upon context cancellation, or at the
+// filesystem root. If symlink resolution fails, it refuses lexical traversal
+// and returns nil.
+func (l *DiscoverLoader) walkParentActionFiles(ctx context.Context, base string, seen map[string]struct{}) []Discovery {
+	actionNames := l.effectiveActionFileNames()
+	if len(actionNames) == 0 {
+		return nil
+	}
+	log := logger.FromContext(ctx).WithValues("base", base, "mode", l.mode.String())
+	resolvedBase, err := l.evalSymlinks(base)
+	if err != nil {
+		log.V(1).Info("skipping parent action discovery after symlink resolution error", "error", err)
+		return nil
+	}
+	dir := filepath.Clean(resolvedBase)
+	for ctx.Err() == nil {
+		if l.hasGitBoundary(dir) {
+			log.V(1).Info("reached .git boundary during parent action discovery", "dir", dir)
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+		matches := l.searchFolders(ctx, dir, actionNames, seen)
+		if len(matches) > 0 {
+			projectRoot := l.projectRootForMatch(dir, matches[0].Path)
+			for i := range matches {
+				matches[i].ProjectRoot = projectRoot
+			}
+			log.V(1).Info("discovered action file in parent directory", "projectRoot", projectRoot, "path", matches[0].Path)
+			return matches
+		}
+	}
+	return nil
+}
+
+// assignDiscoveryFolderRoot sets ProjectRoot to the enclosing project directory
+// when action discovery begins directly inside a configured discovery folder
+// (such as .scafctl or scafctl) that does not itself mark a .git boundary.
+func (l *DiscoverLoader) assignDiscoveryFolderRoot(base string, found []Discovery) {
+	resolvedBase, err := l.evalSymlinks(base)
+	if err != nil {
+		return
+	}
+	dir := filepath.Clean(resolvedBase)
+	cleanBase := filepath.Clean(base)
+	matchDir := filepath.Dir(found[0].Path)
+	if matchDir != dir && matchDir != cleanBase {
+		return
+	}
+	if root := l.projectRootForMatch(dir, filepath.Join(dir, filepath.Base(found[0].Path))); root != dir {
+		for i := range found {
+			if found[i].IsActionFile {
+				found[i].ProjectRoot = root
+			}
+		}
+	}
+}
+
+// projectRootForMatch returns the project root directory for an action file
+// discovered while evaluating dir. When the file lives directly inside a
+// non-empty configured discovery folder (e.g. .scafctl/ or scafctl/) that has
+// no .git boundary of its own, the enclosing parent directory is the project
+// root rather than the configuration folder itself.
+func (l *DiscoverLoader) projectRootForMatch(dir, matchPath string) string {
+	if !l.hasGitBoundary(dir) && filepath.Dir(matchPath) == dir && l.isDiscoveryFolder(filepath.Base(dir)) {
+		parent := filepath.Dir(dir)
+		if parent != dir {
+			return parent
+		}
+	}
+	return dir
+}
+
+func (l *DiscoverLoader) isDiscoveryFolder(name string) bool {
+	if name == "" {
+		return false
+	}
+	return slices.Contains(l.folders, name)
+}
+
+// hasGitBoundary reports whether dir contains a .git directory or file
+// (git worktrees and submodules store .git as a regular file).
+func (l *DiscoverLoader) hasGitBoundary(dir string) bool {
+	_, err := l.statFunc(filepath.Join(dir, ".git"))
+	return err == nil
 }
 
 // searchFolders searches l.folders x fileNames under base, skipping duplicate
@@ -327,7 +450,7 @@ func DiscoverPath(ctx context.Context, risk DiscoveryRisk, opts ...DiscoverOptio
 	if risk == DiscoveryRiskHigh && len(found) > 1 {
 		return "", ambiguous(found)
 	}
-	reportDiscovery(ctx, found[0].Path, discoveryPaths(found[1:]))
+	reportDiscovery(ctx, found[0], discoveryPaths(found[1:]))
 	return found[0].Path, nil
 }
 
@@ -338,7 +461,7 @@ func ReportDiscovery(ctx context.Context, ms *MaterializedSolution) {
 	if ms == nil || ms.Discovery == nil {
 		return
 	}
-	reportDiscovery(ctx, ms.Discovery.Path, ms.OtherMatches)
+	reportDiscovery(ctx, *ms.Discovery, ms.OtherMatches)
 }
 
 // ReportCatalogStatus writes catalog pull or local-catalog status for ms to
@@ -371,7 +494,7 @@ func ReportCatalogStatus(ctx context.Context, ms *MaterializedSolution) {
 
 // reportDiscovery writes the verbose lines for the chosen path and the other
 // matches. No-op when ctx has no writer.
-func reportDiscovery(ctx context.Context, path string, others []string) {
+func reportDiscovery(ctx context.Context, d Discovery, others []string) {
 	w := writer.FromContext(ctx)
 	if w == nil {
 		return
@@ -379,7 +502,11 @@ func reportDiscovery(ctx context.Context, path string, others []string) {
 	if len(others) > 0 {
 		w.Verbosef("Multiple solution files found (also: %s); using first match", strings.Join(others, ", "))
 	}
-	w.Verbosef("Using %s", path)
+	if d.ProjectRoot != "" {
+		w.Verbosef("Using %s (project root: %s)", d.Path, d.ProjectRoot)
+	} else {
+		w.Verbosef("Using %s", d.Path)
+	}
 }
 
 // ReportSource writes the verbose "Loading solution from" line for c to the

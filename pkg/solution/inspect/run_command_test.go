@@ -1451,3 +1451,41 @@ func TestBuildRunCommand_DisplayNameSensitiveAndEffectiveType(t *testing.T) {
 	assert.Nil(t, byName["apiKey"].Example)
 	assert.Equal(t, "int", byName["count"].Type)
 }
+
+func TestBuildRunCommand_WithCwd(t *testing.T) {
+	t.Parallel()
+
+	sol := &solution.Solution{
+		Metadata: solution.Metadata{Name: "cwd-tasks"},
+		Spec: solution.Spec{
+			Workflow: &action.Workflow{
+				Actions: map[string]*action.Action{
+					"build": {Provider: "message"},
+					"deploy": {
+						Provider: "message",
+						Explicit: true,
+					},
+				},
+			},
+		},
+	}
+
+	info, err := BuildRunCommand(sol, "/repo root/actions.yaml", "scafctl", WithCwd("/repo root"))
+	require.NoError(t, err)
+	assert.Equal(t, "scafctl run solution -f '/repo root/actions.yaml' --cwd '/repo root'", info.Command)
+	require.Len(t, info.ExplicitActions, 1)
+	assert.Equal(t, "scafctl run solution -f '/repo root/actions.yaml' --cwd '/repo root' --action deploy", info.ExplicitActions[0].Command)
+
+	entries := BuildActionList(t.Context(), sol, "/repo root/actions.yaml", "scafctl", WithCwd("/repo root"))
+	require.Len(t, entries, 2)
+	assert.Equal(t, "scafctl run solution -f '/repo root/actions.yaml' --cwd '/repo root'", entries[0].Command)
+	assert.Equal(t, "scafctl run action deploy -f '/repo root/actions.yaml' --cwd '/repo root'", entries[1].Command)
+
+	noSourceInfo, err := BuildRunCommand(sol, "", "scafctl", WithCwd("/repo"))
+	require.NoError(t, err)
+	assert.Equal(t, "scafctl run solution --cwd /repo", noSourceInfo.Command)
+	noSourceEntries := BuildActionList(t.Context(), sol, "", "scafctl", WithCwd("/repo"))
+	require.Len(t, noSourceEntries, 2)
+	assert.Equal(t, "scafctl run solution --cwd /repo", noSourceEntries[0].Command)
+	assert.Equal(t, "scafctl run action deploy --cwd /repo", noSourceEntries[1].Command)
+}

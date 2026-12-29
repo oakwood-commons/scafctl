@@ -146,7 +146,7 @@ SOLUTION SOURCE:
   Solutions can be loaded from:
   - Local file: Use -f/--file flag (e.g., -f ./solution.yaml, or -f - for stdin)
   - Catalog, registry, or URL: Use -s/--solution flag (e.g., -s my-app, -s my-app@1.2.3, -s https://example.com/solution.yaml)
-  - Auto-discovery: If no source is specified, searches for actions.yaml or solution.yaml in current directory
+  - Auto-discovery: If no source is specified, searches for actions.yaml or solution.yaml in current directory (walking up to the repository root for actions.yaml when run from a subfolder without --cwd)
 
 ACTION SELECTION:
   Pass action names (or aliases) as positional arguments to execute only those
@@ -428,6 +428,7 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 	if err != nil {
 		return o.exitWithCode(ctx, fmt.Errorf("failed to get working directory: %w", err), exitcode.GeneralError)
 	}
+	callerCwd := originalCwd
 	o.invokingCwd = originalCwd
 
 	// Decide where the solution comes from: -f/-s, a solution reference in the
@@ -437,6 +438,15 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 	sel, err := loader.Select(ctx, explicitSource, o.Names, load.ArgsAreNames, o.sourceOptions()...)
 	if err != nil {
 		return o.exitWithCode(ctx, err, prepare.ErrorExitCode(err))
+	}
+	walkedProjectRoot := sel.DiscoveredProjectRoot()
+	if walkedProjectRoot != "" {
+		ctx = provider.WithWorkingDirectory(ctx, walkedProjectRoot)
+		originalCwd = walkedProjectRoot
+		o.invokingCwd = walkedProjectRoot
+		lgr.V(1).Info("anchored working directory to discovered project root",
+			"projectRoot", walkedProjectRoot,
+			"invokedFrom", callerCwd)
 	}
 	names := sel.Args
 	o.selectedNames = slices.Clone(names)
@@ -458,10 +468,11 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 	// Set the solution directory for resolver-phase path resolution.
 	// --base-dir takes precedence; otherwise use the solution file's directory.
 	//
-	// WorkingDirectory is intentionally NOT set for the resolver-phase context.
-	// AbsFromContext checks WorkingDirectory before SolutionDirectory, so setting
-	// both causes WorkingDirectory to win and SolutionDirectory to be ignored.
-	// The action phase sets WorkingDirectory separately via actionCtx.
+	// WorkingDirectory is intentionally NOT set for the resolver-phase context
+	// when relying on SolutionDirectory. AbsFromContext checks WorkingDirectory
+	// before SolutionDirectory, so setting both causes WorkingDirectory to win
+	// and SolutionDirectory to be ignored. The action phase sets
+	// WorkingDirectory separately via actionCtx.
 	//
 	// For bundle runs (prepResult.BundleDir != ""), clear any inherited
 	// WorkingDirectory (e.g. from --cwd, already captured in InvokingDirectory
@@ -475,6 +486,9 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 		absBaseDir, baseDirErr := filepath.Abs(o.BaseDir)
 		if baseDirErr != nil {
 			return o.exitWithCode(ctx, fmt.Errorf("--base-dir: %w", baseDirErr), exitcode.InvalidInput)
+		}
+		if walkedProjectRoot != "" {
+			ctx = provider.WithWorkingDirectory(ctx, "")
 		}
 		ctx = provider.WithSolutionDirectory(ctx, absBaseDir)
 	case isBundleRun:

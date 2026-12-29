@@ -1040,3 +1040,56 @@ spec:
 	require.NoError(t, opts.Run(ctx))
 	assert.Contains(t, stderr.String(), "scafctl get solution --usage --all internal-tasks@1.3.0-beta.1 --catalog local")
 }
+
+func TestActionOptions_RunList_WalkParentsIncludesCwd(t *testing.T) {
+	rawRoot := t.TempDir()
+	rootDir, err := filepath.EvalSymlinks(rawRoot)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(rootDir, ".git"), 0o750))
+	actionPath := filepath.Join(rootDir, ".scafctl", "actions.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(actionPath), 0o750))
+	require.NoError(t, os.WriteFile(actionPath, []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: parent-list-tasks
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      build:
+        provider: message
+        inputs:
+          message: "build"
+      deploy:
+        explicit: true
+        provider: message
+        inputs:
+          message: "deploy"
+`), 0o600))
+	subDir := filepath.Join(rootDir, "pkg", "sub")
+	require.NoError(t, os.MkdirAll(subDir, 0o750))
+	t.Chdir(subDir)
+
+	var stdout, stderr bytes.Buffer
+	cliParams := settings.NewCliParams()
+	cliParams.ExitOnError = false
+	streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+
+	opts := &ActionOptions{
+		List: true,
+		sharedResolverOptions: sharedResolverOptions{
+			IOStreams:      streams,
+			CliParams:      cliParams,
+			KvxOutputFlags: flags.KvxOutputFlags{Output: "json"},
+		},
+	}
+
+	ctx := writer.WithWriter(logger.WithLogger(context.Background(), logger.Get(0)), writer.New(streams, cliParams))
+	require.NoError(t, opts.Run(ctx), stderr.String())
+
+	var got []inspect.ActionListEntry
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &got))
+	require.Len(t, got, 2)
+	assert.Equal(t, "scafctl run solution -f "+actionPath+" --cwd "+rootDir, got[0].Command)
+	assert.Equal(t, "scafctl run action deploy -f "+actionPath+" --cwd "+rootDir, got[1].Command)
+}

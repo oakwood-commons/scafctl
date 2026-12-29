@@ -113,6 +113,15 @@ func (s Selection) DiscoveredPath(risk DiscoveryRisk) (string, error) {
 	return s.Discovered[0].Path, nil
 }
 
+// DiscoveredProjectRoot returns the enclosing project root directory when
+// auto-discovery matched an action file in a parent directory, or "" otherwise.
+func (s Selection) DiscoveredProjectRoot() string {
+	if len(s.Discovered) == 0 {
+		return ""
+	}
+	return s.Discovered[0].ProjectRoot
+}
+
 // SelectionLoader returns a Loader that loads an auto-discovered selection
 // from s.Discovered instead of searching again. Other classifications, such
 // as sub-solutions, go to r.

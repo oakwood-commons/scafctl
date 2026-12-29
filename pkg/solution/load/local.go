@@ -120,7 +120,7 @@ func Local(ctx context.Context, sel Selector, ref string, risk DiscoveryRisk) (*
 		if path == "" {
 			return nil, fmt.Errorf("%w: auto-discovery returned no matches", ErrNoSolutionFound)
 		}
-		reportDiscovery(ctx, path, discoveryPaths(s.Discovered[1:]))
+		reportDiscovery(ctx, s.Discovered[0], discoveryPaths(s.Discovered[1:]))
 		return &LocalSolution{Path: path}, nil
 	case source.KindLocalFile:
 		path, err := provider.AbsFromContext(ctx, s.Source.Ref)
