@@ -17,12 +17,15 @@ import (
 
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
+	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
+	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
@@ -1271,4 +1274,328 @@ func TestCommandStatus_DockerRegistryCredentialsOutput(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "no auth handlers found")
 	})
+}
+
+func TestCommandStatus_FreshInstallEmptyState(t *testing.T) {
+	defaultOfficial := []authofficial.AuthHandler{
+		{Name: "entra"},
+		{Name: "gcp"},
+		{Name: "github"},
+		{Name: "openshift"},
+	}
+
+	tests := []struct {
+		name          string
+		cliParams     *settings.Run
+		cfg           *config.Config
+		official      []authofficial.AuthHandler
+		registered    []auth.Handler
+		injectHandler auth.Handler
+		args          []string
+		wantErrSubstr string
+		wantExitCode  int
+		wantStdout    string
+		wantStderr    string
+		wantStderrSub []string
+		notStderrSub  []string
+		wantEmptyOut  bool
+		wantEmptyErr  bool
+	}{
+		{
+			name:         "default binary human output renders empty state with available handlers",
+			cliParams:    settings.NewCliParams(),
+			official:     defaultOfficial,
+			args:         []string{},
+			wantEmptyOut: true,
+			wantStderr:   "No active authentication sessions. Available handlers: entra, gcp, github, openshift -- run 'scafctl auth login <handler>' to sign in.\n",
+		},
+		{
+			name:         "custom embedder binary name preserves binary in login hint",
+			cliParams:    &settings.Run{BinaryName: "mycli", NoColor: true},
+			official:     defaultOfficial,
+			args:         []string{},
+			wantEmptyOut: true,
+			wantStderrSub: []string{
+				"No active authentication sessions.",
+				"run 'mycli auth login <handler>' to sign in.",
+			},
+			notStderrSub: []string{"scafctl"},
+		},
+		{
+			name:         "mounted embedder prefix preserves parent command prefix in login hint",
+			cliParams:    &settings.Run{BinaryName: "acme", CommandPrefix: []string{"platform"}, NoColor: true},
+			official:     defaultOfficial,
+			args:         []string{},
+			wantEmptyOut: true,
+			wantStderrSub: []string{
+				"No active authentication sessions.",
+				"run 'acme platform auth login <handler>' to sign in.",
+			},
+		},
+		{
+			name:         "json output emits empty array and empty stderr",
+			cliParams:    settings.NewCliParams(),
+			official:     defaultOfficial,
+			args:         []string{"-o", "json"},
+			wantStdout:   "[]\n",
+			wantEmptyErr: true,
+		},
+		{
+			name:         "yaml output emits empty array and empty stderr",
+			cliParams:    settings.NewCliParams(),
+			official:     defaultOfficial,
+			args:         []string{"-o", "yaml"},
+			wantStdout:   "[]\n\n",
+			wantEmptyErr: true,
+		},
+		{
+			name:         "csv output emits empty output and empty stderr",
+			cliParams:    settings.NewCliParams(),
+			official:     defaultOfficial,
+			args:         []string{"-o", "csv"},
+			wantEmptyOut: true,
+			wantEmptyErr: true,
+		},
+		{
+			name:         "toml output emits without error and empty stderr",
+			cliParams:    settings.NewCliParams(),
+			official:     defaultOfficial,
+			args:         []string{"-o", "toml"},
+			wantEmptyErr: true,
+		},
+		{
+			name:         "cel expression evaluates over empty slice",
+			cliParams:    settings.NewCliParams(),
+			official:     defaultOfficial,
+			args:         []string{"-e", "size(_)"},
+			wantStdout:   "0\n",
+			wantEmptyErr: true,
+		},
+		{
+			name:         "where filter evaluates over empty slice without error",
+			cliParams:    settings.NewCliParams(),
+			official:     defaultOfficial,
+			args:         []string{"-w", `_.handler == "entra"`},
+			wantEmptyErr: true,
+		},
+		{
+			name:         "explicit -o table renders empty state on stderr without empty table on stdout",
+			cliParams:    settings.NewCliParams(),
+			official:     defaultOfficial,
+			args:         []string{"-o", "table"},
+			wantEmptyOut: true,
+			wantStderrSub: []string{
+				"No active authentication sessions.",
+				"Available handlers: entra, gcp, github, openshift",
+			},
+		},
+		{
+			name:         "explicit -o text renders empty state on stderr without empty table on stdout",
+			cliParams:    settings.NewCliParams(),
+			official:     defaultOfficial,
+			args:         []string{"-o", "text"},
+			wantEmptyOut: true,
+			wantStderrSub: []string{
+				"No active authentication sessions.",
+				"Available handlers: entra, gcp, github, openshift",
+			},
+		},
+		{
+			name:         "explicit -o auto renders empty state on stderr",
+			cliParams:    settings.NewCliParams(),
+			official:     defaultOfficial,
+			args:         []string{"-o", "auto"},
+			wantEmptyOut: true,
+			wantStderrSub: []string{
+				"No active authentication sessions.",
+				"Available handlers: entra, gcp, github, openshift",
+			},
+		},
+		{
+			name:         "quiet output format suppresses stdout and stderr",
+			cliParams:    settings.NewCliParams(),
+			official:     defaultOfficial,
+			args:         []string{"-o", "quiet"},
+			wantEmptyOut: true,
+			wantEmptyErr: true,
+		},
+		{
+			name:         "quiet flag suppresses human empty state",
+			cliParams:    &settings.Run{BinaryName: "scafctl", IsQuiet: true},
+			official:     defaultOfficial,
+			args:         []string{},
+			wantEmptyOut: true,
+			wantEmptyErr: true,
+		},
+		{
+			name:         "--all with no catalogs or registries renders human empty state",
+			cliParams:    settings.NewCliParams(),
+			official:     defaultOfficial,
+			args:         []string{"--all"},
+			wantEmptyOut: true,
+			wantStderrSub: []string{
+				"No active authentication sessions.",
+				"Available handlers: entra, gcp, github, openshift",
+			},
+		},
+		{
+			name:         "--all -o json with no catalogs or registries emits empty array",
+			cliParams:    settings.NewCliParams(),
+			official:     defaultOfficial,
+			args:         []string{"--all", "-o", "json"},
+			wantStdout:   "[]\n",
+			wantEmptyErr: true,
+		},
+		{
+			name:          "--exit-code renders empty state and returns non-zero",
+			cliParams:     settings.NewCliParams(),
+			official:      defaultOfficial,
+			args:          []string{"--exit-code"},
+			wantErrSubstr: "one or more auth handlers are not authenticated",
+			wantExitCode:  exitcode.GeneralError,
+			wantEmptyOut:  true,
+			wantStderrSub: []string{
+				"No active authentication sessions.",
+			},
+		},
+		{
+			name:          "-o json --exit-code emits empty array and returns non-zero",
+			cliParams:     settings.NewCliParams(),
+			official:      defaultOfficial,
+			args:          []string{"-o", "json", "--exit-code"},
+			wantErrSubstr: "one or more auth handlers are not authenticated",
+			wantExitCode:  exitcode.GeneralError,
+			wantStdout:    "[]\n",
+			wantEmptyErr:  true,
+		},
+		{
+			name:      "zero active and zero known handlers fails with no auth handlers found",
+			cliParams: settings.NewCliParams(),
+			cfg: &config.Config{
+				Settings: config.Settings{
+					DisableOfficialAuthHandlers:   true,
+					DisableThirdPartyAuthHandlers: true,
+				},
+			},
+			official:      nil,
+			args:          []string{},
+			wantErrSubstr: "no auth handlers found",
+			wantExitCode:  exitcode.GeneralError,
+			wantEmptyOut:  true,
+			wantStderrSub: []string{"no auth handlers found"},
+		},
+		{
+			name:      "positional handler error does not fall back to empty state",
+			cliParams: settings.NewCliParams(),
+			official:  defaultOfficial,
+			injectHandler: func() auth.Handler {
+				m := auth.NewMockHandler("entra")
+				m.StatusErr = errors.New("failed to check status")
+				return m
+			}(),
+			args:          []string{"entra"},
+			wantErrSubstr: "no auth handlers found",
+			wantExitCode:  exitcode.GeneralError,
+			wantEmptyOut:  true,
+			wantStderrSub: []string{"no auth handlers found"},
+		},
+		{
+			name:      "bulk status preserves error when installed handler status fails",
+			cliParams: settings.NewCliParams(),
+			official:  defaultOfficial,
+			registered: []auth.Handler{
+				func() auth.Handler {
+					m := auth.NewMockHandler("entra")
+					m.StatusErr = errors.New("status check failed")
+					return m
+				}(),
+			},
+			args:          []string{},
+			wantErrSubstr: "no auth handlers found",
+			wantExitCode:  exitcode.GeneralError,
+			wantEmptyOut:  true,
+			wantStderrSub: []string{"Failed to check entra status", "no auth handlers found"},
+			notStderrSub:  []string{"No active authentication sessions."},
+		},
+		{
+			name:      "bulk json status preserves error when installed handler status fails",
+			cliParams: settings.NewCliParams(),
+			official:  defaultOfficial,
+			registered: []auth.Handler{
+				func() auth.Handler {
+					m := auth.NewMockHandler("entra")
+					m.StatusErr = errors.New("status check failed")
+					return m
+				}(),
+			},
+			args:          []string{"-o", "json"},
+			wantErrSubstr: "no auth handlers found",
+			wantExitCode:  exitcode.GeneralError,
+			wantEmptyOut:  true,
+			wantStderrSub: []string{"Failed to check entra status", "no auth handlers found"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateAuthStatusXDG(t)
+
+			var outBuf, errBuf bytes.Buffer
+			ioStreams := terminal.NewIOStreams(nil, &outBuf, &errBuf, false)
+			w := writer.New(ioStreams, tt.cliParams)
+
+			ctx := writer.WithWriter(context.Background(), w)
+			ctx = logger.WithLogger(ctx, logger.GetNoopLogger())
+			reg := auth.NewRegistry()
+			for _, h := range tt.registered {
+				require.NoError(t, reg.Register(h))
+			}
+			ctx = auth.WithRegistry(ctx, reg)
+			ctx = authofficial.WithRegistry(ctx, authofficial.NewRegistryFrom(tt.official))
+			if tt.cfg != nil {
+				ctx = config.WithConfig(ctx, tt.cfg)
+			} else {
+				ctx = config.WithConfig(ctx, &config.Config{
+					Settings: config.Settings{DisableThirdPartyAuthHandlers: true},
+				})
+			}
+			if tt.injectHandler != nil {
+				ctx = withTestHandler(ctx, tt.injectHandler)
+			}
+
+			cmd := CommandStatus(tt.cliParams, ioStreams, tt.cliParams.BinaryName+"/auth")
+			cmd.SetContext(ctx)
+			cmd.SetArgs(tt.args)
+
+			err := cmd.Execute()
+			if tt.wantErrSubstr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErrSubstr)
+				var exitErr *exitcode.ExitError
+				require.ErrorAs(t, err, &exitErr)
+				assert.Equal(t, tt.wantExitCode, exitErr.Code)
+			} else {
+				require.NoError(t, err)
+			}
+
+			if tt.wantEmptyOut {
+				assert.Empty(t, outBuf.String())
+			}
+			if tt.wantStdout != "" {
+				assert.Equal(t, tt.wantStdout, outBuf.String())
+			}
+			if tt.wantEmptyErr {
+				assert.Empty(t, errBuf.String())
+			}
+			if tt.wantStderr != "" {
+				assert.Equal(t, tt.wantStderr, errBuf.String())
+			}
+			for _, sub := range tt.wantStderrSub {
+				assert.Contains(t, errBuf.String(), sub)
+			}
+			for _, sub := range tt.notStderrSub {
+				assert.NotContains(t, errBuf.String(), sub)
+			}
+		})
+	}
 }

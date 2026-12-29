@@ -447,8 +447,9 @@ func hasClusterScopedRows(rows []map[string]any) bool {
 
 // CommandStatus creates the 'auth status' command.
 func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
+	binName := resolveBinaryName(cliParams)
 	var outputFlags flags.KvxOutputFlags
-	outputFlags.AppName = cliParams.BinaryName
+	outputFlags.AppName = binName
 	var exitCodeFlag bool
 	var warnWithin time.Duration
 	var profile string
@@ -460,7 +461,8 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 		Long: strings.ReplaceAll(heredoc.Doc(`
 			Show the current authentication status for auth handlers.
 
-			If no handler is specified, shows status for all registered handlers.
+			If no handler is specified, shows status for all active handlers (or lists
+			available handlers when none are installed yet).
 			Use --all to also include unauthenticated secondary profile, catalog, and
 			registry credential rows.
 
@@ -498,7 +500,7 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 
 			  # Exit non-zero if any token expires within 10 minutes (pre-flight check)
 			  scafctl auth status --warn-within 10m
-		`), settings.CliBinaryName, cliParams.BinaryName),
+		`), settings.CliBinaryName, binName),
 		SilenceUsage: true,
 		Args:         cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -508,6 +510,16 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 				return fmt.Errorf("writer not initialized in context")
 			}
 
+			if cliParams != nil {
+				if _, ok := settings.FromContext(ctx); !ok {
+					ctx = settings.IntoContext(ctx, cliParams)
+				}
+			}
+			effectiveBin := binName
+			if cliParams == nil || cliParams.BinaryName == "" {
+				effectiveBin = settings.BinaryNameFromContext(ctx)
+			}
+
 			// Resolve effective profile: per-command --profile > global --auth-profile > config activeProfile.
 			ctx, _, profileExplicit, err := resolveCommandProfile(ctx, cmd, profile)
 			if err != nil {
@@ -515,7 +527,7 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 
-			handlers := listActiveHandlers(ctx, cliParams.BinaryName)
+			handlers := listActiveHandlers(ctx, effectiveBin)
 			var results []map[string]any
 			var warnings []string
 
@@ -547,17 +559,11 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 			var catalogResults, registryResults []map[string]any
 			if len(args) == 0 && effectiveShowAll {
 				catalogResults = appendCatalogStatus(ctx, cliParams, nil)
-				binName := ""
-				if cliParams != nil {
-					binName = cliParams.BinaryName
-				}
-				registryResults = appendRegistryCredentials(binName)
+				registryResults = appendRegistryCredentials(effectiveBin)
 			}
 
 			if len(results) == 0 && len(catalogResults) == 0 && len(registryResults) == 0 {
-				err := fmt.Errorf("no auth handlers found")
-				w.Errorf("%v", err)
-				return exitcode.WithCode(err, exitcode.GeneralError)
+				return handleEmptyAuthStatus(ctx, w, cliParams, ioStreams, &outputFlags, args, handlers, effectiveBin, effectiveShowAll, exitCodeFlag)
 			}
 
 			// Filter secondary unauthenticated profile rows per handler unless --all / interactive is set.
@@ -625,22 +631,7 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 					all = append(all, catalogResults...)
 					all = append(all, registryResults...)
 				}
-				kvxOpts := []kvx.OutputOption{
-					kvx.WithIOStreams(ioStreams),
-					kvx.WithOutputContext(ctx),
-					kvx.WithOutputNoColor(noColor),
-					kvx.WithOutputColumnOrder([]string{"handler", "kind", "status", "flow", "user", "expiresIn", "profile"}),
-					kvx.WithOutputSchemaJSON(authStatusSchema),
-					kvx.WithOutputDisplaySchemaJSON(authStatusDisplaySchema),
-				}
-				if !outputFlags.Interactive && !kvx.IsStructuredFormat(format) {
-					hints := authHandlerColumnHints(wideProfiles)
-					if effectiveShowAll {
-						delete(hints, "kind")
-					}
-					kvxOpts = append(kvxOpts, kvx.WithOutputColumnHints(hints))
-				}
-				outputOpts := flags.ToKvxOutputOptions(&outputFlags, kvxOpts...)
+				outputOpts := buildUnifiedStatusOutputOptions(ctx, cliParams, ioStreams, &outputFlags, effectiveBin, effectiveShowAll, wideProfiles)
 				if err := outputOpts.Write(all); err != nil {
 					return err
 				}
@@ -705,6 +696,84 @@ func CommandStatus(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 	cmd.Flags().StringVar(&profile, "profile", "", "Show status for a specific named profile")
 	cmd.Flags().BoolVar(&showAll, "all", false, "Include unauthenticated secondary profile, catalog, and registry credential rows")
 	return cmd
+}
+
+func buildUnifiedStatusOutputOptions(
+	ctx context.Context,
+	cliParams *settings.Run,
+	ioStreams *terminal.IOStreams,
+	outputFlags *flags.KvxOutputFlags,
+	binName string,
+	effectiveShowAll, wideProfiles bool,
+) *kvx.OutputOptions {
+	noColor := cliParams != nil && cliParams.NoColor
+	format := kvx.OutputFormat(outputFlags.Output)
+	kvxOpts := []kvx.OutputOption{
+		kvx.WithIOStreams(ioStreams),
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputNoColor(noColor),
+		kvx.WithOutputAppName(binName + " auth status"),
+		kvx.WithOutputColumnOrder([]string{"handler", "kind", "status", "flow", "user", "expiresIn", "profile"}),
+		kvx.WithOutputSchemaJSON(authStatusSchema),
+		kvx.WithOutputDisplaySchemaJSON(authStatusDisplaySchema),
+	}
+	if !outputFlags.Interactive && !kvx.IsStructuredFormat(format) {
+		hints := authHandlerColumnHints(wideProfiles)
+		if effectiveShowAll {
+			delete(hints, "kind")
+		}
+		kvxOpts = append(kvxOpts, kvx.WithOutputColumnHints(hints))
+	}
+	outputOpts := flags.ToKvxOutputOptions(outputFlags, kvxOpts...)
+	if kvx.IsStructuredFormat(outputOpts.Format) {
+		outputOpts.Interactive = false
+	}
+	return outputOpts
+}
+
+func handleEmptyAuthStatus(
+	ctx context.Context,
+	w *writer.Writer,
+	cliParams *settings.Run,
+	ioStreams *terminal.IOStreams,
+	outputFlags *flags.KvxOutputFlags,
+	args, handlers []string,
+	binName string,
+	effectiveShowAll, exitCodeFlag bool,
+) error {
+	if len(args) == 0 && len(handlers) == 0 {
+		if known := listKnownHandlers(ctx); len(known) > 0 {
+			outputOpts := buildUnifiedStatusOutputOptions(ctx, cliParams, ioStreams, outputFlags, binName, effectiveShowAll, false)
+			if kvx.IsStructuredFormat(outputOpts.Format) ||
+				kvx.IsQuietFormat(outputOpts.Format) ||
+				outputOpts.Format == kvx.OutputFormatTest ||
+				outputFlags.Interactive ||
+				outputFlags.Expression != "" ||
+				outputFlags.Where != "" {
+				if err := outputOpts.Write([]map[string]any{}); err != nil {
+					return err
+				}
+			} else {
+				invPrefix := binName
+				if cliParams != nil && len(cliParams.CommandPrefix) > 0 {
+					invPrefix = settings.InvocationPrefix(binName, cliParams.CommandPrefix)
+				}
+				w.EmptyState(
+					"No active authentication sessions.",
+					fmt.Sprintf("Available handlers: %s -- run '%s auth login <handler>' to sign in.", strings.Join(known, ", "), invPrefix),
+				)
+			}
+			if exitCodeFlag {
+				err := fmt.Errorf("one or more auth handlers are not authenticated")
+				return exitcode.WithCode(err, exitcode.GeneralError)
+			}
+			return nil
+		}
+	}
+
+	err := fmt.Errorf("no auth handlers found")
+	w.Errorf("%v", err)
+	return exitcode.WithCode(err, exitcode.GeneralError)
 }
 
 // expandProfileStatuses queries all configured profiles (built-in + named) for

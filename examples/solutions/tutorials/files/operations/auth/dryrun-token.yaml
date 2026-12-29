@@ -1,0 +1,59 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: dryrun-token
+  version: 1.0.0
+  description: Preview tkn ValueRef placeholders offline with --dry-run before signing in
+
+spec:
+  resolvers:
+    registry_auth_header:
+      description: Authorization header formatted from a tkn ValueRef
+      type: string
+      sensitive: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                tkn: custom-ar
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: '"Bearer " + __self'
+
+  workflow:
+    actions:
+      check-registry:
+        description: Preview an authenticated registry request without executing network calls
+        provider: http
+        inputs:
+          url: "https://us-docker.pkg.dev/v2/"
+          method: GET
+          headers:
+            Authorization:
+              rslvr: registry_auth_header
+            X-Registry-Token:
+              tkn:
+                handler: custom-ar
+                scope: "registry:catalog:*"
+
+  testing:
+    config:
+      skipBuiltins:
+        - resolve-defaults
+    cases:
+      validate:
+        description: Solution passes strict static validation offline
+        command: [validate]
+        args: ["--strict"]
+        assertions:
+          - expression: "__exitCode == 0"
+      dryrun-placeholder-preview:
+        description: Dry-run previews symbolic tkn placeholders without live credentials
+        command: [run, solution]
+        args: ["--dry-run", "-o", "json"]
+        assertions:
+          - expression: "__exitCode == 0"
+          - contains: "tkn:custom-ar"
