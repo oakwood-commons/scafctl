@@ -60,6 +60,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/credentialhelper"
 	"github.com/oakwood-commons/scafctl/pkg/credentials"
 	"github.com/oakwood-commons/scafctl/pkg/doctor"
+	scafpath "github.com/oakwood-commons/scafctl/pkg/filepath"
 	"github.com/oakwood-commons/scafctl/pkg/gitcredential"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/httpc"
@@ -403,7 +404,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 	// Per-invocation state — no package-level mutable variables.
 	cliParams := settings.NewCliParams()
 	var (
-		configPath         = opts.ConfigPath
+		configPathVal      = configPathValue{raw: opts.ConfigPath, resolved: opts.ConfigPath}
 		cwdFlag            string
 		authProfileFlag    string
 		allowProvidersFlag []string
@@ -516,6 +517,38 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			// parent CLI (e.g. ["platform"] for "acme platform ...").
 			cliParams.CommandPrefix = resolveCommandPrefix(cCmd)
 
+			// Validate --cwd before config and log-file path resolution so explicit
+			// relative --config and --log-file paths resolve against the target
+			// working directory while default XDG config discovery remains unchanged.
+			var absCwd string
+			if cwdFlag != "" {
+				var cwdErr error
+				absCwd, cwdErr = provider.ValidateDirectory(cwdFlag)
+				if cwdErr != nil {
+					if !execCmd.Flags().Changed("no-color") && settings.IsNoColorEnv() {
+						cliParams.NoColor = true
+					}
+					if cliParams.NoColor {
+						ioStreams.ColorEnabled = false
+					}
+					if debugFlag {
+						cliParams.MinLogLevel = logger.LevelDebug
+					} else if !execCmd.Flags().Changed("log-level") {
+						if envLevel := os.Getenv(envPrefix + "_LOG_LEVEL"); envLevel != "" {
+							cliParams.MinLogLevel = envLevel
+						} else if envDebug := os.Getenv(envPrefix + "_DEBUG"); envDebug != "" && envDebug != "0" && envDebug != "false" {
+							cliParams.MinLogLevel = logger.LevelDebug
+						}
+					}
+					earlyW := writer.New(ioStreams, cliParams, buildRunWriterOpts(writerOpts, opts, execCmd, nil, authProfileFlag, envPrefix)...)
+					cleanup()
+					earlyW.ErrorWithExitf("--cwd: %v", cwdErr)
+					return
+				}
+			}
+
+			configPathVal.resolve(absCwd)
+
 			// Load configuration first (before logger setup so config can influence log level)
 			// Build config manager options from RootOptions.
 			configOpts := []config.ManagerOption{
@@ -549,7 +582,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 					denyProvidersFlag,
 				))
 			}
-			effectiveConfigPath := configPath
+			effectiveConfigPath := configPathVal.String()
 			if effectiveConfigPath == "" && isReadOnlyDiag {
 				effectiveConfigPath = filepath.Join(paths.ConfigHome(), binaryName, paths.ConfigFileName)
 			}
@@ -654,12 +687,20 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			}
 
 			// Resolve log file with precedence: flag > env > default (empty = stderr)
+			execLogFileChanged := execCmd.Flags().Changed("log-file")
+			logFileChanged := execLogFileChanged || cCmd.PersistentFlags().Changed("log-file")
 			resolvedLogFile := logFile
-			if !execCmd.Flags().Changed("log-file") {
+			if execLogFileChanged {
+				if f := execCmd.Flags().Lookup("log-file"); f != nil {
+					resolvedLogFile = f.Value.String()
+				}
+			}
+			if !logFileChanged {
 				if envPath := os.Getenv(envPrefix + "_LOG_PATH"); envPath != "" {
 					resolvedLogFile = envPath
 				}
 			}
+			resolvedLogFile = resolveRelativeToCwd(absCwd, resolvedLogFile)
 
 			// ── OTel setup (must run before logger so otellogr picks up real provider) ──
 			// Priority: CLI flag > OTEL_EXPORTER_OTLP_ENDPOINT env var > config file > default (empty)
@@ -765,21 +806,7 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 			// Uses the same ioStreams instance passed to subcommand constructors.
 			// When the active subcommand emits a structured or machine-consumed
 			// document on stdout, route human status lines to stderr so stdout stays pure.
-			runWriterOpts := slices.Clone(writerOpts)
-			if opts.ErrorFormatter == nil {
-				selectedCat := selectedCatalogFlag(execCmd)
-				runWriterOpts = append(runWriterOpts, writer.WithErrorFormatter(func(err error, binaryPrefix string, debug bool) writer.FormattedError {
-					hintProfile := effectiveCommandAuthProfile(execCmd.Context(), execCmd, authProfileFlag, envPrefix)
-					return errfmt.NewFormatter(
-						cfg,
-						errfmt.WithSelectedCatalog(selectedCat),
-						errfmt.WithAuthProfile(hintProfile),
-					)(err, binaryPrefix, debug)
-				}))
-			}
-			if shouldRouteHumanToStderr(execCmd) {
-				runWriterOpts = append(runWriterOpts, writer.WithHumanToStderr())
-			}
+			runWriterOpts := buildRunWriterOpts(writerOpts, opts, execCmd, cfg, authProfileFlag, envPrefix)
 			w := writer.New(ioStreams, cliParams, runWriterOpts...)
 			in := input.New(ioStreams, cliParams).WithContext(ctx)
 			if outFmt := nonInteractiveStdoutFormat(execCmd); outFmt != "" {
@@ -844,15 +871,9 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 				w.Warningf("config: %v", profileErr)
 			}
 
-			// ── Resolve --cwd flag and inject into context ──
-			// This must happen before any path resolution so that downstream
-			// commands see the correct logical working directory.
-			if cwdFlag != "" {
-				absCwd, cwdErr := provider.ValidateDirectory(cwdFlag)
-				if cwdErr != nil {
-					w.ErrorWithExitf("--cwd: %v", cwdErr)
-					return
-				}
+			// Inject the validated --cwd directory into context so downstream
+			// commands see the logical working directory.
+			if absCwd != "" {
 				ctx = provider.WithWorkingDirectory(ctx, absCwd)
 			}
 
@@ -1329,11 +1350,10 @@ func Root(opts *RootOptions) (*cobra.Command, func()) {
 	cCmd.PersistentFlags().BoolVar(&cliParams.NoColor, "no-color", false, "Disable color output")
 	cCmd.PersistentFlags().BoolVar(&cliParams.NoInput, "no-input", opts.NoInput, "Disable interactive prompts and forms")
 	cCmd.PersistentFlags().StringVarP(&cwdFlag, "cwd", "C", "", "Change the working directory before executing the command (similar to git -C)")
-	// Use configPath (seeded from opts.ConfigPath) as the flag default so an
-	// embedder-provided ConfigPath is honored. StringVar would otherwise reset
-	// configPath to "" here, silently discarding RootOptions.ConfigPath and
-	// falling back to the global XDG path. An explicit --config still overrides.
-	cCmd.PersistentFlags().StringVar(&configPath, "config", configPath, fmt.Sprintf("Path to config file (default: $XDG_CONFIG_HOME/%s/config.yaml or ~/.config/%s/config.yaml)", binaryName, binaryName))
+	// Use configPathVal (seeded from opts.ConfigPath) as the flag value so an
+	// embedder-provided ConfigPath is honored while keeping raw parsed input
+	// separate from the --cwd-resolved path across repeated Execute calls.
+	cCmd.PersistentFlags().Var(&configPathVal, "config", fmt.Sprintf("Path to config file (default: $XDG_CONFIG_HOME/%s/config.yaml or ~/.config/%s/config.yaml)", binaryName, binaryName))
 	cCmd.PersistentFlags().String("pprof", "", "Enable profiling (options: memory, cpu)")
 	cCmd.PersistentFlags().String("pprof-output-dir", "./", "directory path to save the profiler.prof file (default: current working directory)")
 	cCmd.PersistentFlags().String("otel-endpoint", "", "OpenTelemetry OTLP exporter endpoint (e.g. localhost:4317). Overrides OTEL_EXPORTER_OTLP_ENDPOINT")
@@ -1639,4 +1659,63 @@ func cachedAuthHandlerConfig(name, binPath string, pluginCfgFn func() *plugin.Pr
 		ClientOpts:       scopedAuthClientOpts(base, name),
 		OfficialRegistry: officialReg,
 	}
+}
+
+// configPathValue tracks raw --config input separately from the --cwd-resolved
+// path so repeated Execute calls never mistake an explicit absolute --config
+// matching the prior resolved path for the earlier relative input.
+type configPathValue struct {
+	raw      string
+	resolved string
+}
+
+func (v *configPathValue) String() string {
+	return v.resolved
+}
+
+func (v *configPathValue) Set(val string) error {
+	v.raw = val
+	v.resolved = val
+	return nil
+}
+
+func (v *configPathValue) Type() string {
+	return "string"
+}
+
+func (v *configPathValue) resolve(absCwd string) string {
+	v.resolved = resolveRelativeToCwd(absCwd, v.raw)
+	return v.resolved
+}
+
+// resolveRelativeToCwd resolves a non-empty relative path against absCwd.
+// Empty paths and paths that are already absolute or carry a drive/root prefix
+// are returned unchanged.
+func resolveRelativeToCwd(absCwd, p string) string {
+	if absCwd == "" || p == "" {
+		return p
+	}
+	if filepath.IsAbs(p) || scafpath.HasWindowsDrivePrefix(p) || strings.HasPrefix(p, "/") || strings.HasPrefix(p, "\\") {
+		return p
+	}
+	return filepath.Join(absCwd, p)
+}
+
+func buildRunWriterOpts(baseOpts []writer.Option, opts *RootOptions, execCmd *cobra.Command, cfg *config.Config, authProfileFlag, envPrefix string) []writer.Option {
+	runWriterOpts := slices.Clone(baseOpts)
+	if opts.ErrorFormatter == nil {
+		selectedCat := selectedCatalogFlag(execCmd)
+		runWriterOpts = append(runWriterOpts, writer.WithErrorFormatter(func(err error, binaryPrefix string, debug bool) writer.FormattedError {
+			hintProfile := effectiveCommandAuthProfile(execCmd.Context(), execCmd, authProfileFlag, envPrefix)
+			return errfmt.NewFormatter(
+				cfg,
+				errfmt.WithSelectedCatalog(selectedCat),
+				errfmt.WithAuthProfile(hintProfile),
+			)(err, binaryPrefix, debug)
+		}))
+	}
+	if shouldRouteHumanToStderr(execCmd) {
+		runWriterOpts = append(runWriterOpts, writer.WithHumanToStderr())
+	}
+	return runWriterOpts
 }

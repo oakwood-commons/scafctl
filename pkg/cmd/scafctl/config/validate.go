@@ -16,6 +16,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/paths"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
@@ -171,7 +172,13 @@ func (o *ValidateOptions) Run(ctx context.Context) error {
 
 	// Determine file to validate
 	filePath := o.File
-	if filePath == "" {
+	if filePath != "" {
+		if cwd, ok := provider.WorkingDirectoryFromContext(ctx); ok && cwd != "" {
+			if resolved, absErr := provider.AbsFromContext(ctx, filePath); absErr == nil {
+				filePath = resolved
+			}
+		}
+	} else {
 		if o.ConfigPath != "" {
 			filePath = o.ConfigPath
 		} else {

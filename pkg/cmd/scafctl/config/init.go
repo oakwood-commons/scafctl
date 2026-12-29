@@ -15,6 +15,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/paths"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
@@ -123,7 +124,13 @@ func (o *InitOptions) Run(ctx context.Context) error {
 
 	// Determine output path
 	outputPath := o.OutputFile
-	if outputPath == "" {
+	if outputPath != "" {
+		if cwd, ok := provider.WorkingDirectoryFromContext(ctx); ok && cwd != "" {
+			if resolved, absErr := provider.AbsFromContext(ctx, outputPath); absErr == nil {
+				outputPath = resolved
+			}
+		}
+	} else {
 		if o.ConfigPath != "" {
 			outputPath = o.ConfigPath
 		} else {

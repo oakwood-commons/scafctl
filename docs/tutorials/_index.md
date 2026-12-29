@@ -28,6 +28,24 @@ scafctl run solution tutorials --interactive-params
 scafctl run solution tutorials -a clean
 ~~~
 
+### Running Tracks (`cd` vs `-C`)
+
+Each lab runs with its own folder as the working directory so auto-discovery and generated files stay isolated. Either `cd` into a track folder, or stay in `scafctl-tutorials/` and pass `-C <track>` (`--cwd <track>`):
+
+~~~shell
+cd scafctl-tutorials
+
+# Option 1: enter a track folder (matches commands on individual tutorial pages)
+cd getting-started/01-getting-started
+scafctl run solution -f hello.yaml
+cd ../..
+
+# Option 2: stay in scafctl-tutorials/ and target any track with -C
+scafctl -C getting-started/01-getting-started run solution -f hello.yaml
+scafctl -C core/auto-discovery run solution
+scafctl -C operations/config config view --config minimal-config.yaml
+~~~
+
 ## Getting Started
 
 - [Getting Started](getting-started.md) -- Install scafctl and run your first solution
