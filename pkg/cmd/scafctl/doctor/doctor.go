@@ -177,7 +177,9 @@ func CommandDoctor(cliParams *settings.Run, ioStreams *terminal.IOStreams, binar
 			opts.CliParams = cliParams
 			opts.BinaryName = binName
 			opts.ConfigPath = ""
-			if cfgFlag := cCmd.Root().Flag("config"); cfgFlag != nil && cfgFlag.Value.String() != "" {
+			if cfgFlag := cCmd.Flag("config"); cfgFlag != nil && cfgFlag.Value.String() != "" {
+				opts.ConfigPath = cfgFlag.Value.String()
+			} else if cfgFlag := cCmd.Root().Flag("config"); cfgFlag != nil && cfgFlag.Value.String() != "" {
 				opts.ConfigPath = cfgFlag.Value.String()
 			}
 			if cCmd.Flags().Changed("category") && len(opts.Categories) == 0 {
