@@ -7,6 +7,35 @@ weight: 40
 
 This tutorial walks you through setting up and using authentication in scafctl. You'll learn how to authenticate with Microsoft Entra ID, GitHub, and Google Cloud Platform, manage credentials, and use authenticated HTTP requests in your solutions.
 
+## How Authentication Fits Together
+
+Before running individual commands, it helps to see how sign-in, token storage, solution consumption, named profiles, and external CLI bridges connect:
+
+```mermaid
+flowchart LR
+  Login["scafctl auth login<br/>(official plugin or customOAuth2)"] --> Store["Encrypted Secret Store<br/>(profiles: --profile / handler@profile)"]
+  Store --> Solutions["Solutions<br/>(http authProvider + tkn: ValueRefs)"]
+  Store --> Bridges["CLI Bridges<br/>(kube login, git-credential, credential-helper)"]
+```
+
+| Layer | What it does | Key commands / guides |
+| --- | --- | --- |
+| **Sign in & store tokens** | Auto-fetches official handler plugins (`entra`, `github`, `gcp`, `openshift`) on first login (or uses `auth.customOAuth2` / CI Workload Identity / Service Principal / PAT) and persists refresh tokens in the encrypted secret store | `scafctl auth login <handler>`, `scafctl auth status` |
+| **Isolate identities** | Keeps separate accounts, tenants, or clusters cleanly isolated via `--profile` or `<handler>@<profile>` syntax | `scafctl auth login github --profile work`, [Auth Profiles Tutorial](auth-profiles-tutorial.md) |
+| **Consume in solutions** | `http` `authProvider` injects `Authorization: Bearer` with automatic 401 refresh/retry; `tkn:` ValueRefs inject short-lived tokens into any provider input or `sensitive: true` resolver with `--dry-run` placeholders and output scrubbing | `authProvider: entra`, `tkn: github`, [Credential Injection & Redaction Tutorial](credentials-tutorial.md) |
+| **Bridge external CLIs** | Reuses the same cached sessions in `kubectl`/`oc`, `git` over HTTPS, and `docker`/`podman` OCI registries | `scafctl kube login`, [Git HTTPS Credential Helper Tutorial](git-credential-tutorial.md), [Docker Credential Helper Tutorial](credential-helper-tutorial.md) |
+
+### Day-1 Offline Check (No Cloud Credentials Needed)
+
+You can inspect handlers, verify a clean install, and preview `tkn:` placeholders locally before signing into any cloud account:
+
+```shell
+scafctl get auth-handlers
+scafctl auth status
+scafctl auth diagnose
+scafctl run solution tutorials track=operations/auth
+```
+
 ## Prerequisites
 
 - scafctl installed and available in your PATH
@@ -17,8 +46,9 @@ This tutorial walks you through setting up and using authentication in scafctl. 
 
 ## Table of Contents
 
-1. [Understanding Auth in scafctl](#understanding-auth-in-scafctl)
-2. [Logging In](#logging-in)
+1. [How Authentication Fits Together](#how-authentication-fits-together)
+2. [Understanding Auth in scafctl](#understanding-auth-in-scafctl)
+3. [Logging In](#logging-in)
    - [Entra Interactive Login (Default)](#logging-in)
    - [Selecting a Browser (--browser / auth.browser)](#selecting-a-browser---browser--authbrowser)
    - [Entra Headless / SSH (Device Code Flow)](#headless--ssh-device-code-flow)
@@ -33,14 +63,14 @@ This tutorial walks you through setting up and using authentication in scafctl. 
    - [GCP Workload Identity Federation](#gcp-workload-identity-federation)
    - [GCP Metadata Server](#gcp-metadata-server-gcegkecloud-run)
    - [Host-Aware Login: Hostname Aliases and Dynamic Resolution](#host-aware-login-hostname-aliases-and-dynamic-resolution)
-3. [Checking Auth Status](#checking-auth-status)
-4. [Listing and Sorting Cached Tokens](#listing-and-sorting-cached-tokens)
-5. [Using Auth in HTTP Providers](#using-auth-in-http-providers)
-6. [Getting Tokens for Debugging](#getting-tokens-for-debugging)
-7. [Configuration](#configuration)
-8. [Logging Out](#logging-out)
-9. [Auth Diagnostics](#auth-diagnostics)
-10. [Troubleshooting](#troubleshooting)
+4. [Checking Auth Status](#checking-auth-status)
+5. [Listing and Sorting Cached Tokens](#listing-and-sorting-cached-tokens)
+6. [Using Auth in HTTP Providers](#using-auth-in-http-providers)
+7. [Getting Tokens for Debugging](#getting-tokens-for-debugging)
+8. [Configuration](#configuration)
+9. [Logging Out](#logging-out)
+10. [Auth Diagnostics](#auth-diagnostics)
+11. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -1398,7 +1428,13 @@ Handler   Status         Identity   Username   IdentityType        Scopes
 github    Authenticated  octocat    octocat    service-principal   gist, read:org, repo, workflow
 ```
 
-When not authenticated, the `hint` field tells you the exact command to run:
+When no active sessions exist on a fresh install, `scafctl auth status` exits `0` with an empty-state message listing available handlers (`-o json` emits `[]`, and `--exit-code` still exits non-zero):
+
+```text
+No active authentication sessions. Available handlers: entra, gcp, github, openshift -- run 'scafctl auth login <handler>' to sign in.
+```
+
+When handlers are registered and not yet authenticated, the `hint` field tells you the exact command to run:
 
 ```
 Handler   Status            Identity   Tenant   Expires   Hint
@@ -1554,12 +1590,86 @@ scafctl auth token purge gcp
 ## Using Auth in HTTP Providers
 
 > [!TIP]
-> **Ready-made lab files:** Materialize `graph-example.yaml`, `github-repos.yaml`, and `custom-oauth2-handler.yaml` into `./scafctl-tutorials/` with:
+> **Ready-made lab files:** Materialize `dryrun-token.yaml`, `custom-oauth2-handler.yaml`, `graph-example.yaml`, and `github-repos.yaml` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
 > scafctl run solution tutorials track=operations/auth
 > cd scafctl-tutorials/operations/auth
 > ~~~
+
+### Previewing Token References Offline (--dry-run)
+
+To preview `tkn:` `ValueRef` placeholders locally with zero cloud credentials or cached handler plugins, inspect `dryrun-token.yaml` in the `operations/auth` lab folder:
+
+<!-- tutorial-file: operations/auth/dryrun-token.yaml -->
+```yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: dryrun-token
+  version: 1.0.0
+  description: Preview tkn ValueRef placeholders offline with --dry-run before signing in
+
+spec:
+  resolvers:
+    registry_auth_header:
+      description: Authorization header formatted from a tkn ValueRef
+      type: string
+      sensitive: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                tkn: custom-ar
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: '"Bearer " + __self'
+
+  workflow:
+    actions:
+      check-registry:
+        description: Preview an authenticated registry request without executing network calls
+        provider: http
+        inputs:
+          url: "https://us-docker.pkg.dev/v2/"
+          method: GET
+          headers:
+            Authorization:
+              rslvr: registry_auth_header
+            X-Registry-Token:
+              tkn:
+                handler: custom-ar
+                scope: "registry:catalog:*"
+
+  testing:
+    config:
+      skipBuiltins:
+        - resolve-defaults
+    cases:
+      validate:
+        description: Solution passes strict static validation offline
+        command: [validate]
+        args: ["--strict"]
+        assertions:
+          - expression: "__exitCode == 0"
+      dryrun-placeholder-preview:
+        description: Dry-run previews symbolic tkn placeholders without live credentials
+        command: [run, solution]
+        args: ["--dry-run", "-o", "json"]
+        assertions:
+          - expression: "__exitCode == 0"
+          - contains: "tkn:custom-ar"
+```
+<!-- /tutorial-file -->
+
+```shell
+scafctl validate -f dryrun-token.yaml
+scafctl run solution -f dryrun-token.yaml --dry-run
+scafctl test -f dryrun-token.yaml
+```
 
 The HTTP provider supports automatic authentication via the `authProvider` and `scope` properties.
 
