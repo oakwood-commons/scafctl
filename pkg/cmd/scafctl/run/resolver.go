@@ -143,7 +143,7 @@ SOLUTION SOURCE:
   Solutions can be loaded from:
   - Local file: Use -f/--file flag (e.g., -f ./solution.yaml, or -f - for stdin)
   - Catalog, registry, or URL: Use -s/--solution flag (e.g., -s my-app, -s my-app@1.2.3, -s https://example.com/solution.yaml)
-  - Auto-discovery: If no source is specified, searches for solution files first (falling back to actions.yaml when none exist, or preferring actions.yaml when -a/--action is set)
+  - Auto-discovery: If no source is specified, searches for solution files first (falling back to actions.yaml when none exist, or preferring actions.yaml and walking up to the repository root when -a/--action is set without --cwd)
 
 RESOLVER SELECTION:
   Pass resolver names as positional arguments to execute only specific
@@ -579,6 +579,7 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 	if err != nil {
 		return o.exitWithCode(ctx, fmt.Errorf("failed to get working directory: %w", err), exitcode.GeneralError)
 	}
+	callerCwd := invokingCwd
 	o.invokingCwd = invokingCwd
 
 	// Decide where the solution comes from before loading anything: -f/-s, a
@@ -599,6 +600,16 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 			exitcode.InvalidInput)
 	}
 
+	walkedProjectRoot := sel.DiscoveredProjectRoot()
+	if walkedProjectRoot != "" {
+		ctx = provider.WithWorkingDirectory(ctx, walkedProjectRoot)
+		invokingCwd = walkedProjectRoot
+		o.invokingCwd = walkedProjectRoot
+		lgr.V(1).Info("anchored working directory to discovered project root",
+			"projectRoot", walkedProjectRoot,
+			"invokedFrom", callerCwd)
+	}
+
 	prepResult, err := o.prepareSolutionFromSource(ctx, loader.SelectionLoader(sel), sel.Source)
 	if err != nil {
 		return o.exitWithCode(ctx, err, prepare.ErrorExitCode(err))
@@ -613,9 +624,10 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 	// Set the solution directory for resolver-phase path resolution.
 	// --base-dir takes precedence; otherwise use the solution file's directory.
 	//
-	// WorkingDirectory is intentionally NOT set for the resolver-phase context.
-	// AbsFromContext checks WorkingDirectory before SolutionDirectory, so setting
-	// both causes WorkingDirectory to win and SolutionDirectory to be ignored.
+	// WorkingDirectory is intentionally NOT set for the resolver-phase context
+	// when relying on SolutionDirectory. AbsFromContext checks WorkingDirectory
+	// before SolutionDirectory, so setting both causes WorkingDirectory to win
+	// and SolutionDirectory to be ignored.
 	//
 	// For bundle runs (prepResult.BundleDir != ""), clear any inherited
 	// WorkingDirectory (e.g. from --cwd, already captured in InvokingDirectory
@@ -629,6 +641,9 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 		absBaseDir, baseDirErr := stdfilepath.Abs(o.BaseDir)
 		if baseDirErr != nil {
 			return o.exitWithCode(ctx, fmt.Errorf("--base-dir: %w", baseDirErr), exitcode.InvalidInput)
+		}
+		if walkedProjectRoot != "" {
+			ctx = provider.WithWorkingDirectory(ctx, "")
 		}
 		ctx = provider.WithSolutionDirectory(ctx, absBaseDir)
 	case isBundleRun:
@@ -1741,7 +1756,56 @@ func helpDiscoveryContext(ctx context.Context, c *cobra.Command, cliParams *sett
 			ctx = catalogindex.WithIndex(ctx, catalogindex.FromConfig(cfg))
 		}
 	}
+	ctx, _, _ = resolveHelpCwd(ctx, c, helpArgs)
 	return settings.IntoContext(ctx, &effective)
+}
+
+func extractHelpCwdPath(c *cobra.Command, helpArgs []string) (string, bool) {
+	if c != nil {
+		if f := c.Flag("cwd"); f != nil && f.Changed {
+			return f.Value.String(), true
+		}
+	}
+	rawArgs := helpArgs
+	if len(rawArgs) == 0 {
+		rawArgs = os.Args
+	}
+	for i, arg := range rawArgs {
+		if arg == "--" {
+			break
+		}
+		switch {
+		case (arg == "-C" || arg == "--cwd") && i+1 < len(rawArgs):
+			return rawArgs[i+1], true
+		case strings.HasPrefix(arg, "-C="):
+			return strings.TrimPrefix(arg, "-C="), true
+		case strings.HasPrefix(arg, "--cwd="):
+			return strings.TrimPrefix(arg, "--cwd="), true
+		}
+	}
+	return "", false
+}
+
+// resolveHelpCwd injects a validated --cwd override into ctx for best-effort
+// --help discovery and reports whether an explicit --cwd was supplied and
+// whether that directory exists. An explicit CLI flag takes precedence over a
+// working directory pre-populated on ctx by an embedder or caller.
+func resolveHelpCwd(ctx context.Context, c *cobra.Command, rawArgs []string) (context.Context, bool, bool) {
+	cwdPath, set := extractHelpCwdPath(c, rawArgs)
+	if set {
+		if cwdPath == "" {
+			return ctx, true, true
+		}
+		absCwd, err := provider.ValidateDirectory(cwdPath)
+		if err != nil {
+			return ctx, true, false
+		}
+		return provider.WithWorkingDirectory(ctx, absCwd), true, true
+	}
+	if cwd, ok := provider.WorkingDirectoryFromContext(ctx); ok && cwd != "" {
+		return ctx, true, true
+	}
+	return ctx, false, true
 }
 
 func extractHelpConfigPath(c *cobra.Command, helpArgs []string) string {
@@ -1849,11 +1913,19 @@ func extractSolutionPathWithArgs(c *cobra.Command, helpArgs []string) string {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	ctx, explicitCwd, validCwd := resolveHelpCwd(ctx, c, rawArgs)
+	if !validCwd {
+		return ""
+	}
 	mode := settings.DiscoveryModeResolver
 	if hasActionFlag(c, rawArgs) {
 		mode = settings.DiscoveryModeAction
 	}
-	path, _ := load.DiscoverPath(ctx, load.DiscoveryRiskLow, load.WithDiscoveryMode(mode))
+	discoverOpts := []load.DiscoverOption{load.WithDiscoveryMode(mode)}
+	if mode == settings.DiscoveryModeAction && !explicitCwd {
+		discoverOpts = append(discoverOpts, load.WithWalkParents(true))
+	}
+	path, _ := load.DiscoverPath(ctx, load.DiscoveryRiskLow, discoverOpts...)
 	return path
 }
 
@@ -2026,6 +2098,10 @@ func loadHelpSolutionWithConfig(ctx context.Context, c *cobra.Command, ioStreams
 	if len(rawArgs) == 0 {
 		rawArgs = os.Args
 	}
+	ctx, explicitCwd, validCwd := resolveHelpCwd(ctx, c, rawArgs)
+	if !spec.hasSource && !validCwd {
+		return nil
+	}
 	mode := cfg.discoveryMode
 	if mode == settings.DiscoveryModeResolver && hasActionFlag(c, rawArgs) {
 		mode = settings.DiscoveryModeAction
@@ -2045,7 +2121,11 @@ func loadHelpSolutionWithConfig(ctx context.Context, c *cobra.Command, ioStreams
 	}
 
 	lgr := logger.FromContext(ctx)
-	router := load.NewRouterFromContext(ctx, *lgr, load.CLIRouterOptions(stdinReader, spec.noCache, mode)...)
+	routerOpts := load.CLIRouterOptions(stdinReader, spec.noCache, mode)
+	if !spec.hasSource && mode == settings.DiscoveryModeAction && !explicitCwd {
+		routerOpts = append(routerOpts, load.WithDiscoverOptions(load.WithWalkParents(true)))
+	}
+	router := load.NewRouterFromContext(ctx, *lgr, routerOpts...)
 	if spec.hasSource {
 		ms, err := router.Load(ctx, spec.source)
 		if err != nil || ms == nil {

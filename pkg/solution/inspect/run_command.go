@@ -80,6 +80,7 @@ type runCommandConfig struct {
 	preRelease      bool
 	includeInternal bool
 	actionName      string
+	cwd             string
 	lookup          resolver.DescriptorLookup
 	activeResolvers []*resolver.Resolver
 	hasActiveRes    bool
@@ -137,6 +138,12 @@ func WithAction(name string) RunCommandOption {
 // action-to-resolver dependency extraction in BuildUsage.
 func WithDescriptorLookup(lookup resolver.DescriptorLookup) RunCommandOption {
 	return func(c *runCommandConfig) { c.lookup = lookup }
+}
+
+// WithCwd appends '--cwd <dir>' to generated run commands so copied commands
+// execute against the discovered project root rather than the caller's folder.
+func WithCwd(dir string) RunCommandOption {
+	return func(c *runCommandConfig) { c.cwd = dir }
 }
 
 // ParamInfo describes a parameter-type resolver that requires a user-provided value.
@@ -296,11 +303,20 @@ func BuildRunCommand(sol *solution.Solution, path, binaryName string, opts ...Ru
 	sourceVal, useFileFlag := resolveSolutionSource(sol, path)
 	sourceArg := formatSourceArg(sourceVal, useFileFlag)
 	selectorFlags := formatSelectorFlags(sol, sourceVal, useFileFlag, cfg)
+	cwdFlag := ""
+	if cfg.cwd != "" {
+		cwdFlag = " --cwd " + shellQuote(cfg.cwd)
+	}
 	baseCommand := command
 	if sourceArg != "" {
-		baseCommand = command + " " + sourceArg + selectorFlags
+		baseCommand = command + " " + sourceArg + selectorFlags + cwdFlag
+	} else if cwdFlag != "" {
+		baseCommand = command + cwdFlag
 	}
-	actionSource := buildActionSourceFlags(sourceVal, selectorFlags)
+	actionSource := buildActionSourceFlags(sourceVal, selectorFlags+cwdFlag)
+	if sourceVal == "" && cwdFlag != "" {
+		actionSource = cwdFlag
+	}
 
 	var paramFlags strings.Builder
 	for _, p := range parameters {

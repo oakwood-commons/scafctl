@@ -417,7 +417,7 @@ func TestActionOptions_Run_NoFile(t *testing.T) {
 	opts.File = ""
 
 	lgr := logger.Get(0)
-	ctx := logger.WithLogger(context.Background(), lgr)
+	ctx := provider.WithWorkingDirectory(logger.WithLogger(context.Background(), lgr), t.TempDir())
 
 	err := opts.Run(ctx)
 	assert.Error(t, err)
@@ -441,7 +441,7 @@ func TestActionOptions_Run_FileNotFound(t *testing.T) {
 	opts.File = "/nonexistent/solution.yaml"
 
 	lgr := logger.Get(0)
-	ctx := logger.WithLogger(context.Background(), lgr)
+	ctx := provider.WithWorkingDirectory(logger.WithLogger(context.Background(), lgr), t.TempDir())
 
 	err := opts.Run(ctx)
 	assert.Error(t, err)
@@ -1586,5 +1586,430 @@ spec:
 
 		fallback := &ActionOptions{}
 		assert.Equal(t, settings.CliBinaryName+" run action", fallback.actionAppName())
+	})
+}
+
+func TestShouldWalkParentActions(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		opts sharedResolverOptions
+		ctx  context.Context
+		want bool
+	}{
+		{
+			name: "action mode without overrides allows walk",
+			opts: sharedResolverOptions{discoveryMode: settings.DiscoveryModeAction},
+			ctx:  context.Background(),
+			want: true,
+		},
+		{
+			name: "solution mode disables walk",
+			opts: sharedResolverOptions{discoveryMode: settings.DiscoveryModeSolution},
+			ctx:  context.Background(),
+			want: false,
+		},
+		{
+			name: "resolver mode disables walk",
+			opts: sharedResolverOptions{discoveryMode: settings.DiscoveryModeResolver},
+			ctx:  context.Background(),
+			want: false,
+		},
+		{
+			name: "default mode disables walk",
+			opts: sharedResolverOptions{discoveryMode: settings.DiscoveryModeDefault},
+			ctx:  context.Background(),
+			want: false,
+		},
+		{
+			name: "explicit file disables walk",
+			opts: sharedResolverOptions{discoveryMode: settings.DiscoveryModeAction, File: "actions.yaml"},
+			ctx:  context.Background(),
+			want: false,
+		},
+		{
+			name: "explicit solution disables walk",
+			opts: sharedResolverOptions{discoveryMode: settings.DiscoveryModeAction, Solution: "my-app"},
+			ctx:  context.Background(),
+			want: false,
+		},
+		{
+			name: "cwd flagChanged disables walk",
+			opts: sharedResolverOptions{
+				discoveryMode: settings.DiscoveryModeAction,
+				flagsChanged:  map[string]bool{"cwd": true},
+			},
+			ctx:  context.Background(),
+			want: false,
+		},
+		{
+			name: "WorkingDirectory in context disables walk",
+			opts: sharedResolverOptions{discoveryMode: settings.DiscoveryModeAction},
+			ctx:  provider.WithWorkingDirectory(context.Background(), "/explicit/cwd"),
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, tt.opts.shouldWalkParentActions(tt.ctx))
+		})
+	}
+}
+
+func TestRunCommands_WalkParentActionDiscovery(t *testing.T) {
+	const parentActionsYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: parent-walk-tasks
+  version: 1.0.0
+spec:
+  resolvers:
+    cwd_check:
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "__cwd"
+    root_marker:
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: root-marker.txt
+  workflow:
+    actions:
+      write-marker:
+        provider: file
+        inputs:
+          operation: write
+          path: written-from-action.txt
+          content:
+            expr: '__cwd + "|" + _.cwd_check + "|" + _.root_marker.content'
+`
+
+	setupRepo := func(t *testing.T, relActionPath string) (string, string) {
+		t.Helper()
+		rawRoot := t.TempDir()
+		rootDir, err := filepath.EvalSymlinks(rawRoot)
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(filepath.Join(rootDir, ".git"), 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(rootDir, "root-marker.txt"), []byte("from-root"), 0o600))
+		actionPath := filepath.Join(rootDir, filepath.FromSlash(relActionPath))
+		require.NoError(t, os.MkdirAll(filepath.Dir(actionPath), 0o750))
+		require.NoError(t, os.WriteFile(actionPath, []byte(parentActionsYAML), 0o600))
+		subDir := filepath.Join(rootDir, "pkg", "lint")
+		require.NoError(t, os.MkdirAll(subDir, 0o750))
+		return rootDir, subDir
+	}
+
+	t.Run("run action walks up and anchors working directory to project root", func(t *testing.T) {
+		rootDir, subDir := setupRepo(t, ".scafctl/actions.yaml")
+		t.Chdir(subDir)
+
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := settings.NewCliParams()
+		cliParams.Verbose = true
+		cliParams.NoColor = true
+		cliParams.ExitOnError = false
+
+		opts := &ActionOptions{
+			Names:         []string{"write-marker"},
+			ActionTimeout: settings.DefaultActionTimeout,
+			Verbose:       true,
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "json"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        actionScopedTestRegistry(),
+			},
+		}
+
+		ctx := writer.WithWriter(logger.WithLogger(context.Background(), logger.Get(0)), writer.New(streams, cliParams))
+		require.NoError(t, opts.Run(ctx), stderr.String())
+
+		written, err := os.ReadFile(filepath.Join(rootDir, "written-from-action.txt"))
+		require.NoError(t, err, "action file write must be anchored at project root, not subfolder or .scafctl")
+		assert.Equal(t, rootDir+"|"+rootDir+"|from-root", string(written))
+		assert.Contains(t, stderr.String(), "Using "+filepath.Join(rootDir, ".scafctl", "actions.yaml")+" (project root: "+rootDir+")")
+	})
+
+	t.Run("run action --list walks up with custom embedder binary and action filename", func(t *testing.T) {
+		rootDir, subDir := setupRepo(t, ".mycli/deploy.yaml")
+		t.Chdir(subDir)
+
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := settings.NewCliParams()
+		cliParams.BinaryName = "mycli"
+		cliParams.ActionDiscoveryFileNames = []string{"deploy.yaml"}
+		cliParams.Verbose = true
+		cliParams.NoColor = true
+		cliParams.ExitOnError = false
+
+		opts := &ActionOptions{
+			BinaryName: "mycli",
+			List:       true,
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:      streams,
+				CliParams:      cliParams,
+				KvxOutputFlags: flags.KvxOutputFlags{Output: "json"},
+			},
+		}
+
+		ctx := settings.IntoContext(
+			writer.WithWriter(logger.WithLogger(context.Background(), logger.Get(0)), writer.New(streams, cliParams)),
+			cliParams,
+		)
+		require.NoError(t, opts.Run(ctx), stderr.String())
+		assert.Contains(t, stdout.String(), `"write-marker"`)
+		assert.Contains(t, stderr.String(), "Using "+filepath.Join(rootDir, ".mycli", "deploy.yaml")+" (project root: "+rootDir+")")
+	})
+
+	t.Run("run resolver --action and validate resolver --action walk up and anchor __cwd", func(t *testing.T) {
+		rootDir, subDir := setupRepo(t, "actions.yaml")
+		t.Chdir(subDir)
+
+		for _, lintAfter := range []bool{false, true} {
+			var stdout, stderr bytes.Buffer
+			streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+			cliParams := settings.NewCliParams()
+			cliParams.NoColor = true
+			cliParams.ExitOnError = false
+
+			opts := &ResolverOptions{
+				Actions:           []string{"write-marker"},
+				LintAfterValidate: lintAfter,
+				sharedResolverOptions: sharedResolverOptions{
+					IOStreams:       streams,
+					CliParams:       cliParams,
+					KvxOutputFlags:  flags.KvxOutputFlags{Output: "json"},
+					ResolverTimeout: 10 * time.Second,
+					PhaseTimeout:    30 * time.Second,
+					registry:        actionScopedTestRegistry(),
+				},
+			}
+
+			ctx := writer.WithWriter(logger.WithLogger(context.Background(), logger.Get(0)), writer.New(streams, cliParams))
+			require.NoError(t, opts.Run(ctx), "lintAfter=%v stderr=%s", lintAfter, stderr.String())
+
+			var got map[string]any
+			require.NoError(t, json.Unmarshal(stdout.Bytes(), &got))
+			assert.Equal(t, rootDir, got["cwd_check"])
+		}
+	})
+
+	t.Run("base-dir overrides resolver reads while walk-up keeps action and __cwd at project root", func(t *testing.T) {
+		rootDir, subDir := setupRepo(t, "actions.yaml")
+		altBase := filepath.Join(rootDir, "alt-base")
+		require.NoError(t, os.MkdirAll(altBase, 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(altBase, "root-marker.txt"), []byte("from-alt-base"), 0o600))
+		t.Chdir(subDir)
+
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		cliParams.ExitOnError = false
+
+		actOpts := &ActionOptions{
+			Names:         []string{"write-marker"},
+			ActionTimeout: settings.DefaultActionTimeout,
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				BaseDir:         altBase,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "json"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        actionScopedTestRegistry(),
+			},
+		}
+		ctx := writer.WithWriter(logger.WithLogger(context.Background(), logger.Get(0)), writer.New(streams, cliParams))
+		require.NoError(t, actOpts.Run(ctx), stderr.String())
+
+		written, err := os.ReadFile(filepath.Join(rootDir, "written-from-action.txt"))
+		require.NoError(t, err, "action file write must stay anchored at project root")
+		assert.Equal(t, rootDir+"|"+rootDir+"|from-alt-base", string(written))
+
+		stdout.Reset()
+		stderr.Reset()
+		resOpts := &ResolverOptions{
+			Actions: []string{"write-marker"},
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				BaseDir:         altBase,
+				KvxOutputFlags:  flags.KvxOutputFlags{Output: "json"},
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        actionScopedTestRegistry(),
+			},
+		}
+		ctx = writer.WithWriter(logger.WithLogger(context.Background(), logger.Get(0)), writer.New(streams, cliParams))
+		require.NoError(t, resOpts.Run(ctx), stderr.String())
+
+		var got map[string]any
+		require.NoError(t, json.Unmarshal(stdout.Bytes(), &got))
+		assert.Equal(t, rootDir, got["cwd_check"])
+		assert.Equal(t, "from-alt-base", got["root_marker"].(map[string]any)["content"])
+	})
+}
+
+func TestHelpWalkParentActionDiscovery(t *testing.T) {
+	const helpActionsYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: help-walk-tasks
+  version: 1.0.0
+spec:
+  resolvers:
+    target:
+      description: Target environment
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: target
+              default: dev
+  workflow:
+    actions:
+      verify:
+        description: Verify repository
+        provider: message
+        inputs:
+          message:
+            expr: '_.target'
+`
+
+	rawRoot := t.TempDir()
+	rootDir, err := filepath.EvalSymlinks(rawRoot)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(rootDir, ".git"), 0o750))
+	actPath := filepath.Join(rootDir, "actions.yaml")
+	require.NoError(t, os.WriteFile(actPath, []byte(helpActionsYAML), 0o600))
+	subDir := filepath.Join(rootDir, "pkg", "sub")
+	require.NoError(t, os.MkdirAll(subDir, 0o750))
+	t.Chdir(subDir)
+
+	t.Run("run action --help walks up while explicit --cwd and invalid --cwd suppress walk-up", func(t *testing.T) {
+		streams, _, _ := terminal.NewTestIOStreams()
+		cmd := CommandAction(settings.NewCliParams(), streams, "scafctl/run")
+		var helpBuf bytes.Buffer
+		cmd.SetOut(&helpBuf)
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{"--help"})
+		require.NoError(t, cmd.Execute())
+		assert.Contains(t, helpBuf.String(), "Solution Resolvers (help-walk-tasks):")
+		assert.Contains(t, helpBuf.String(), "Solution Actions (help-walk-tasks):")
+
+		// Explicit WorkingDirectory in context disables walk-up on --help.
+		cmdWithCtx := CommandAction(settings.NewCliParams(), streams, "scafctl/run")
+		var ctxHelpBuf bytes.Buffer
+		cmdWithCtx.SetOut(&ctxHelpBuf)
+		cmdWithCtx.SetErr(&bytes.Buffer{})
+		cmdWithCtx.SetArgs([]string{"--help"})
+		require.NoError(t, cmdWithCtx.ExecuteContext(provider.WithWorkingDirectory(t.Context(), subDir)))
+		assert.NotContains(t, ctxHelpBuf.String(), "help-walk-tasks")
+	})
+
+	t.Run("run resolver --help walks up only with --action and honors --cwd gating", func(t *testing.T) {
+		streams, _, _ := terminal.NewTestIOStreams()
+
+		// Plain run resolver --help without --action does not walk up.
+		plainCmd := CommandResolver(settings.NewCliParams(), streams, "scafctl/run")
+		var plainOut bytes.Buffer
+		plainCmd.SetOut(&plainOut)
+		plainCmd.SetErr(&bytes.Buffer{})
+		plainCmd.SetArgs([]string{"--help"})
+		require.NoError(t, plainCmd.Execute())
+		assert.NotContains(t, plainOut.String(), "help-walk-tasks")
+
+		// run resolver -a verify --help walks up.
+		actionCmd := CommandResolver(settings.NewCliParams(), streams, "scafctl/run")
+		var actionOut bytes.Buffer
+		actionCmd.SetOut(&actionOut)
+		actionCmd.SetErr(&bytes.Buffer{})
+		actionCmd.SetArgs([]string{"-a", "verify", "--help"})
+		require.NoError(t, actionCmd.Execute())
+		assert.Contains(t, actionOut.String(), "Solution Resolvers (help-walk-tasks):")
+
+		// extractSolutionPathWithArgs respects raw --cwd / -C / --cwd="" / invalid --cwd / -- sentinel.
+		probe := CommandResolver(settings.NewCliParams(), streams, "scafctl/run")
+		probe.Flags().StringP("cwd", "C", "", "working dir")
+		assert.Equal(t, actPath, extractSolutionPathWithArgs(probe, []string{"-a", "verify"}))
+		assert.Equal(t, actPath, extractSolutionPathWithArgs(probe, []string{"-a", "verify", "--", "-C", subDir}))
+		assert.Empty(t, extractSolutionPathWithArgs(probe, []string{"-a", "verify", "-C", subDir}))
+		assert.Empty(t, extractSolutionPathWithArgs(probe, []string{"-a", "verify", "--cwd=" + subDir}))
+		assert.Empty(t, extractSolutionPathWithArgs(probe, []string{"-a", "verify", "--cwd="}))
+		assert.Empty(t, extractSolutionPathWithArgs(probe, []string{"-a", "verify", "--cwd", filepath.Join(subDir, "missing")}))
+
+		// When a solution exists in CWD, invalid --cwd must fail closed rather than falling back to CWD.
+		localSub := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(localSub, "actions.yaml"), []byte(helpActionsYAML), 0o600))
+		t.Chdir(localSub)
+		assert.Equal(t, filepath.Join(localSub, "actions.yaml"), extractSolutionPathWithArgs(probe, []string{"-a", "verify"}))
+		assert.Empty(t, extractSolutionPathWithArgs(probe, []string{"-a", "verify", "--cwd", filepath.Join(localSub, "missing")}))
+
+		// Parsed --cwd flag on command disables walk-up in loadHelpSolutionWithConfig too.
+		require.NoError(t, probe.Flags().Set("cwd", subDir))
+		assert.Nil(t, loadHelpSolutionWithConfig(t.Context(), probe, streams, []string{"-a", "verify", "--help"}, resolverHelpConfig))
+	})
+
+	t.Run("help honors explicit --cwd flag over WorkingDirectory in context", func(t *testing.T) {
+		streams, _, _ := terminal.NewTestIOStreams()
+		repoB, err := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(repoB, "actions.yaml"), []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: repo-b-tasks
+  version: 1.0.0
+spec:
+  resolvers:
+    target_env:
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "'prod'"
+  workflow:
+    actions:
+      ship:
+        provider: message
+        inputs:
+          message: "ship"
+`), 0o600))
+
+		// Context points to rootDir (repo-a), while explicit --cwd points to repoB.
+		ctxWithRepoA := provider.WithWorkingDirectory(t.Context(), rootDir)
+
+		cmd := CommandAction(settings.NewCliParams(), streams, "scafctl/run")
+		cmd.Flags().StringP("cwd", "C", "", "working dir")
+		var helpBuf bytes.Buffer
+		cmd.SetOut(&helpBuf)
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{"--cwd", repoB, "--help"})
+		require.NoError(t, cmd.ExecuteContext(ctxWithRepoA))
+		assert.Contains(t, helpBuf.String(), "Solution Actions (repo-b-tasks):")
+		assert.NotContains(t, helpBuf.String(), "help-walk-tasks")
+
+		// Invalid explicit --cwd must fail closed even when context carries repo-a.
+		invalidCmd := CommandAction(settings.NewCliParams(), streams, "scafctl/run")
+		invalidCmd.Flags().StringP("cwd", "C", "", "working dir")
+		var invalidBuf bytes.Buffer
+		invalidCmd.SetOut(&invalidBuf)
+		invalidCmd.SetErr(&bytes.Buffer{})
+		invalidCmd.SetArgs([]string{"--cwd", filepath.Join(repoB, "missing"), "--help"})
+		require.NoError(t, invalidCmd.ExecuteContext(ctxWithRepoA))
+		assert.NotContains(t, invalidBuf.String(), "help-walk-tasks")
+		assert.NotContains(t, invalidBuf.String(), "repo-b-tasks")
 	})
 }

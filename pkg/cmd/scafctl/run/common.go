@@ -1000,11 +1000,34 @@ func splitNamesAndParams(args []string) (names, params []string) {
 	return names, params
 }
 
+// shouldWalkParentActions reports whether auto-discovery may walk parent
+// directories to find an enclosing action file. Walk-up is enabled only in
+// DiscoveryModeAction when neither an explicit solution source (-f/-s) nor an
+// explicit working directory (--cwd / WithWorkingDirectory) was supplied.
+func (o *sharedResolverOptions) shouldWalkParentActions(ctx context.Context) bool {
+	if o.discoveryMode != settings.DiscoveryModeAction {
+		return false
+	}
+	if o.File != "" || o.Solution != "" {
+		return false
+	}
+	if o.flagsChanged != nil && (o.flagsChanged["file"] || o.flagsChanged["solution"] || o.flagsChanged["cwd"]) {
+		return false
+	}
+	if cwd, ok := provider.WorkingDirectoryFromContext(ctx); ok && cwd != "" {
+		return false
+	}
+	return true
+}
+
 // newSolutionLoader builds a load.Router wired from ctx with stdin, --no-cache,
 // and the discovery mode.
 func (o *sharedResolverOptions) newSolutionLoader(ctx context.Context) *load.Router {
-	return load.NewRouterFromContext(ctx, *logger.FromContext(ctx),
-		load.CLIRouterOptions(o.stdin(), o.NoCache, o.discoveryMode)...)
+	routerOpts := load.CLIRouterOptions(o.stdin(), o.NoCache, o.discoveryMode)
+	if o.shouldWalkParentActions(ctx) {
+		routerOpts = append(routerOpts, load.WithDiscoverOptions(load.WithWalkParents(true)))
+	}
+	return load.NewRouterFromContext(ctx, *logger.FromContext(ctx), routerOpts...)
 }
 
 // stdin returns the command's stdin reader, or nil when there is none.

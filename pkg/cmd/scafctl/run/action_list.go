@@ -81,6 +81,9 @@ func (o *ActionOptions) runList(ctx context.Context) error {
 
 	sol := ms.Solution
 	cmdOpts := o.usageCommandOptions(sel.Source)
+	if projectRoot := sel.DiscoveredProjectRoot(); projectRoot != "" {
+		cmdOpts = append(cmdOpts, inspect.WithCwd(projectRoot))
+	}
 	if ms.Served != nil && ms.Served.Version != nil {
 		cmdOpts = append(cmdOpts, inspect.WithResolvedVersion(ms.Served.Version.String()))
 	}

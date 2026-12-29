@@ -434,6 +434,14 @@ func TestSelection_DiscoveredPath(t *testing.T) {
 	}
 }
 
+func TestSelection_DiscoveredProjectRoot(t *testing.T) {
+	t.Parallel()
+
+	assert.Empty(t, (Selection{}).DiscoveredProjectRoot())
+	assert.Empty(t, (Selection{Discovered: []Discovery{{Path: "/work/actions.yaml"}}}).DiscoveredProjectRoot())
+	assert.Equal(t, "/work", (Selection{Discovered: []Discovery{{Path: "/work/actions.yaml", ProjectRoot: "/work"}}}).DiscoveredProjectRoot())
+}
+
 func BenchmarkRouter_Select(b *testing.B) {
 	dir := b.TempDir()
 	writeTree(b, dir, map[string]string{"solution.yaml": ""})
