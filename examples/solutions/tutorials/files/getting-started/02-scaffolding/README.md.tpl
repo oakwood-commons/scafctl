@@ -22,11 +22,15 @@ This lab folder contains a baseline scaffold produced by `{{ .bin }} new solutio
 ## Scaffold Your Own Solution
 
 ~~~{{ .shell }}
+{{ .bin }} new solution -i
+{{ .bin }} get provider -i
+{{ .bin }} get examples --category solutions -i
+
 {{ if .isWindows }}{{ .bin }} new solution api-collector `
   -d "Collect data from APIs" `
-  --providers http,cel,exec `
+  --providers http,exec,go-template `
   --output-file api-collector.yaml{{ else }}{{ .bin }} new solution api-collector \
   -d "Collect data from APIs" \
-  --providers http,cel,exec \
+  --providers http,exec,go-template \
   --output-file api-collector.yaml{{ end }}
 ~~~

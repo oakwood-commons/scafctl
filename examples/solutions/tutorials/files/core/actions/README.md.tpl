@@ -33,3 +33,12 @@ This lab folder contains runnable workflow solutions for the Actions Tutorial.
 {{ .bin }} run solution -f exclusive-demo.yaml
 {{ .bin }} run solution -f finally-demo.yaml
 ~~~
+
+## Inspect and Watch Graphs Interactively
+
+~~~{{ .shell }}
+{{ .bin }} run solution -f parallel.yaml -o graph -i
+{{ .bin }} run action deploy -f parallel.yaml -o graph -i
+{{ .bin }} render solution -f foreach-demo.yaml --action-graph -i
+{{ .bin }} run action --list -f repo-tasks.yaml -i
+~~~

@@ -20,3 +20,10 @@ This lab folder contains the runnable solutions and input fixtures for `scrt:` a
 
 {{ if .isWindows }}{{ .bin }} run provider http '@inputs.yaml' --dry-run -o json{{ else }}{{ .bin }} run provider http @inputs.yaml --dry-run -o json{{ end }}
 ~~~
+
+## Store Secrets Interactively
+
+~~~{{ .shell }}
+{{ .bin }} secrets set -i
+{{ .bin }} secrets set api-token -i
+~~~

@@ -45,6 +45,8 @@ inputs:
     scrt: deploy-api-key
 ```
 
+To store a secret without exposing its value in shell history, launch the interactive form with `-i` (`scafctl secrets set -i` or `scafctl secrets set deploy-api-key -i`) to enter the secret name, masked value, optional plaintext description, and tags.
+
 Internal auth-handler secrets (`scafctl.*` or `<binary>.*` when embedded) are reserved and rejected both at lint time (`invalid-credential-ref`) and at runtime.
 
 ### `tkn:` -- Auth Handler Token
@@ -156,12 +158,22 @@ headers:
 {{< shell-toggle >}}
 {{< shell-pane "bash" >}}
 ~~~bash
+# Interactive form (keeps secret values out of shell history)
+scafctl secrets set -i
+scafctl secrets set api-token -i
+
+# Or pass a value non-interactively
 scafctl secrets set api-token "my-test-secret-value"
 scafctl run provider http @inputs.yaml --dry-run -o json
 ~~~
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
 ~~~powershell
+# Interactive form (keeps secret values out of shell history)
+scafctl secrets set -i
+scafctl secrets set api-token -i
+
+# Or pass a value non-interactively
 scafctl secrets set api-token "my-test-secret-value"
 scafctl run provider http '@inputs.yaml' --dry-run -o json
 ~~~

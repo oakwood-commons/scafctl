@@ -167,6 +167,11 @@ scafctl validate rules --severity error
 # Filter by category
 scafctl validate rules --category naming
 
+# Launch interactive explorer (/ to search, Right/l for rationale, fix steps, and examples)
+scafctl validate rules -i
+scafctl validate rules --severity error -i
+scafctl validate rules -w '_.fixable' -i
+
 # JSON or YAML output for tooling
 scafctl validate rules -o json
 scafctl validate rules -o yaml

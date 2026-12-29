@@ -15,6 +15,8 @@ This lab folder contains runnable and intentionally broken solutions for explori
 {{ .bin }} validate -f broken-solution.yaml
 {{ .bin }} validate -f broken-solution.yaml -o json
 {{ .bin }} validate rules
+{{ .bin }} validate rules -i
+{{ .bin }} validate rules --severity error -i
 {{ .bin }} validate rules unknown-resolver-reference
 ~~~
 

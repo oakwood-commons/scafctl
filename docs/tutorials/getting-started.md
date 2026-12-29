@@ -85,7 +85,7 @@ This solution has two parts:
 
 ### 2. Action Dependencies
 
-Actions can depend on other actions and access their results. scafctl automatically infers dependencies from `__actions` references in CEL expressions and Go templates. Create a new file called `action-deps.yaml`:
+Actions can depend on other actions and access their results. scafctl automatically infers dependencies from `__actions` references in CEL expressions and Go templates, and runs independent actions in parallel. Create a new file called `action-deps.yaml`:
 
 <!-- tutorial-file: getting-started/01-getting-started/action-deps.yaml -->
 ```yaml
@@ -94,24 +94,54 @@ kind: Solution
 metadata:
   name: action-deps
   version: 1.0.0
+  description: Parallel fan-out and fan-in workflow with automatic dependency inference
 
 spec:
+  resolvers:
+    service:
+      description: Service name to build and verify
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: billing-api
+
   workflow:
     actions:
-      fetch-data:
-        provider: http
+      prepare:
+        description: Initialize build metadata
+        provider: cel
         inputs:
-          url: https://httpbin.org/get
+          expression: '{"service": _.service, "version": "1.2.0"}'
 
-      process:
+      lint:
+        description: Run static analysis in parallel with unit tests
         provider: exec
         inputs:
           command:
-            expr: "'echo Got status: ' + string(__actions['fetch-data'].results.statusCode)"
+            expr: "'echo Linting ' + __actions.prepare.results.service"
+
+      test:
+        description: Run unit tests in parallel with linting
+        provider: exec
+        inputs:
+          command:
+            expr: "'echo Testing ' + __actions.prepare.results.service + '@' + __actions.prepare.results.version"
+
+      package:
+        description: Package artifact after lint and test both succeed
+        provider: exec
+        dependsOn:
+          - lint
+          - test
+        inputs:
+          command:
+            expr: "'echo Packaged ' + __actions.prepare.results.service + ':' + __actions.prepare.results.version"
 ```
 <!-- /tutorial-file -->
 
-Because `process` references `__actions['fetch-data']`, scafctl automatically determines that `process` depends on `fetch-data` and schedules it to run after `fetch-data` completes. You can still use `dependsOn` to declare dependencies that aren't expressed via `__actions` references (e.g., ordering actions that don't consume each other's results).
+Because `lint` and `test` both reference `__actions.prepare`, scafctl automatically schedules them in parallel after `prepare` completes. Then `package` uses `dependsOn: [lint, test]` to wait for both parallel steps before packaging.
 
 Run it:
 
@@ -119,11 +149,25 @@ Run it:
 scafctl run solution -f action-deps.yaml
 ```
 
-Output:
+Output (`lint` and `test` run concurrently, so their lines may appear in either order):
 
 ```
-Got status: 200
+Linting billing-api
+Testing billing-api@1.2.0
+Packaged billing-api:1.2.0
 ```
+
+Watch the phases execute live in an interactive terminal DAG (or render the completed phased DAG statically):
+
+```shell
+# Live-streaming phased DAG TUI with node detail inspector (requires a terminal)
+scafctl run solution -f action-deps.yaml -o graph -i
+
+# Static phased DAG diagram (works in any terminal or pipe)
+scafctl run solution -f action-deps.yaml -o graph
+```
+
+![Interactive phased DAG execution](/images/tutorials/getting-started-dag.svg)
 
 ## Key Concepts
 
@@ -226,14 +270,19 @@ scafctl get provider http
 # Pass parameters
 scafctl run solution -f solution.yaml -r key1=value1 -r key2=value2
 
-# Interactive output exploration
+# Interactive output exploration and live phased DAG
 scafctl run resolver -f solution.yaml -i
+scafctl run solution -f solution.yaml -o graph -i
 
 # JSON/YAML output
 scafctl render solution -f solution.yaml -o json
 
-# Scaffold a new solution
+# Scaffold a new solution (with flags or interactively)
 scafctl new solution my-app -d "My application scaffold" --output-file my-app.yaml
+scafctl new solution -i
+
+# Compare two solution versions interactively
+scafctl diff solution -f v1.yaml -f v2.yaml -i
 
 # Browse and download examples
 scafctl get examples
@@ -245,8 +294,9 @@ scafctl eval cel --expression '"hello".upperAscii()'
 # Validate a solution file
 scafctl validate -f solution.yaml
 
-# List validation rules
+# List validation rules (or explore interactively with -i)
 scafctl validate rules
+scafctl validate rules -i
 
 # Explain a validation rule
 scafctl validate rules <rule-id>

@@ -1558,9 +1558,12 @@ Notice it now bundles 4 files (the new staging config was picked up by `configs/
 
 ```shell
 scafctl diff bundle deploy-app@1.0.0 deploy-app@2.0.0
+
+# Interactive side-by-side Before / After view (requires terminal)
+scafctl diff bundle deploy-app@1.0.0 deploy-app@2.0.0 -i
 ```
 
-The output shows files added, modified, and removed between the two versions.
+The output shows files, resolvers, actions, vendored dependencies, and plugins added, modified, and removed between the two versions.
 
 ### Step 4: Show Only File Changes
 

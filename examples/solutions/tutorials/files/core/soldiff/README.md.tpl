@@ -11,6 +11,7 @@ This lab folder contains two versions of a solution file (`solution-v1.yaml` and
 
 ~~~{{ .shell }}
 {{ .bin }} diff solution -f solution-v1.yaml -f solution-v2.yaml
+{{ .bin }} diff solution -f solution-v1.yaml -f solution-v2.yaml -i
 {{ .bin }} diff solution -f solution-v1.yaml -f solution-v2.yaml -o json
 {{ .bin }} diff solution -f solution-v1.yaml -f solution-v2.yaml -o yaml
 ~~~

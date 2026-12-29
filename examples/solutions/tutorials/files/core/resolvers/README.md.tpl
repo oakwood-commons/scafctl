@@ -27,4 +27,6 @@ This lab folder contains the runnable solutions for the Resolver Tutorial.
 {{ .bin }} run resolver -f pipeline.yaml -o json
 {{ .bin }} run resolver doubled -f foreach-demo.yaml -o json
 {{ .bin }} run resolver activeUsers -f foreach-filter-demo.yaml -o json
+{{ .bin }} run resolver -f greet.yaml --interactive-params
+{{ .bin }} run resolver -f config.yaml -o graph -i
 ~~~

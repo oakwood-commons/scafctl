@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 968.8 466.0" width="969" height="466" role="img" aria-label="Interactive action dependency graph explorer for forEach expansion">
+<title>scafctl render solution -f foreach-demo.yaml --action-graph -i</title>
+<defs><style>text{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;font-size:13.5px;white-space:pre}.bx{fill:none;stroke-width:1.25;stroke-linecap:round;stroke-linejoin:round}.bd{font-weight:700}.it{font-style:italic}</style></defs>
+<rect x="0.5" y="0.5" width="967.8" height="465.0" rx="8" fill="#041020" stroke="#43667b" stroke-opacity="0.65"/>
+<path d="M0.5 8.5 A8 8 0 0 1 8.5 0.5 H960.3 A8 8 0 0 1 968.3 8.5 V34.0 H0.5 Z" fill="#071e3d"/>
+<line x1="0.5" y1="34.0" x2="968.3" y2="34.0" stroke="#43667b" stroke-opacity="0.45"/>
+<circle cx="18" cy="17" r="4.5" fill="#ff8585" fill-opacity="0.85"/>
+<circle cx="34" cy="17" r="4.5" fill="#ffc28e" fill-opacity="0.85"/>
+<circle cx="50" cy="17" r="4.5" fill="#a4f6c5" fill-opacity="0.85"/>
+<text x="68" y="21.5" fill="#00e9f2" font-weight="700">$</text>
+<text x="80" y="21.5" fill="#eff7ff">scafctl render solution -f foreach-demo.yaml --action-graph -i</text>
+<text x="952.8" y="21.5" fill="#7894af" text-anchor="end" font-size="10.5" letter-spacing="1.2">INTERACTIVE TUI</text>
+<g>
+<rect x="492.8" y="199.0" width="58.8" height="17.0" fill="#303030"/>
+<rect x="14.0" y="437.0" width="8.4" height="17.0" fill="#303030"/>
+<rect x="72.8" y="437.0" width="8.4" height="17.0" fill="#303030"/>
+<rect x="148.4" y="437.0" width="8.4" height="17.0" fill="#303030"/>
+<rect x="224.0" y="437.0" width="8.4" height="17.0" fill="#303030"/>
+<rect x="282.8" y="437.0" width="8.4" height="17.0" fill="#303030"/>
+<rect x="350.0" y="437.0" width="8.4" height="17.0" fill="#303030"/>
+<rect x="417.2" y="437.0" width="8.4" height="17.0" fill="#303030"/>
+<path class="bx" stroke="#00e9f2" d="M18.2 57.5 Q18.2 54.5 21.2 54.5 H22.4 M18.2 57.5 V63.0 M22.4 54.5H173.6 M316.4 54.5H476.0 M476.0 54.5 H477.2 Q480.2 54.5 480.2 57.5 V63.0 M18.2 63.0 V80.0 M480.2 63.0 V80.0 M18.2 80.0 V97.0 M480.2 80.0 V97.0 M18.2 97.0 V114.0 M480.2 97.0 V114.0 M18.2 114.0 V131.0 M480.2 114.0 V131.0 M18.2 131.0 V148.0 M480.2 131.0 V148.0 M18.2 148.0 V165.0 M480.2 148.0 V165.0 M18.2 165.0 V182.0 M480.2 165.0 V182.0 M18.2 182.0 V199.0 M480.2 182.0 V199.0 M18.2 199.0 V216.0 M26.6 210.5 Q26.6 207.5 29.6 207.5 H30.8 M26.6 210.5 V216.0 M30.8 207.5H400.4 M400.4 207.5 H401.6 Q404.6 207.5 404.6 210.5 V216.0 M480.2 199.0 V216.0 M18.2 216.0 V233.0 M26.6 216.0 V233.0 M404.6 216.0 V233.0 M480.2 216.0 V233.0 M18.2 233.0 V250.0 M26.6 233.0 V250.0 M404.6 233.0 V250.0 M480.2 233.0 V250.0 M18.2 250.0 V267.0 M26.6 250.0 V267.0 M404.6 250.0 V267.0 M480.2 250.0 V267.0 M18.2 267.0 V284.0 M26.6 267.0 V272.5 Q26.6 275.5 29.6 275.5 H30.8 M30.8 275.5H400.4 M404.6 267.0 V272.5 Q404.6 275.5 401.6 275.5 H400.4 M480.2 267.0 V284.0 M18.2 284.0 V301.0 M480.2 284.0 V301.0 M18.2 301.0 V318.0 M480.2 301.0 V318.0 M18.2 318.0 V335.0 M480.2 318.0 V335.0 M18.2 335.0 V352.0 M480.2 335.0 V352.0 M18.2 352.0 V369.0 M480.2 352.0 V369.0 M18.2 369.0 V386.0 M480.2 369.0 V386.0 M18.2 386.0 V403.0 M480.2 386.0 V403.0 M18.2 403.0 V420.0 M480.2 403.0 V420.0 M18.2 420.0 V425.5 Q18.2 428.5 21.2 428.5 H22.4 M22.4 428.5H375.2 M480.2 420.0 V425.5 Q480.2 428.5 477.2 428.5 H476.0"/>
+<path class="bx" stroke="#7894af" d="M488.6 57.5 Q488.6 54.5 491.6 54.5 H492.8 M488.6 57.5 V63.0 M492.8 54.5H669.2 M761.6 54.5H946.4 M946.4 54.5 H947.6 Q950.6 54.5 950.6 57.5 V63.0 M488.6 63.0 V80.0 M950.6 63.0 V80.0 M26.6 91.5 Q26.6 88.5 29.6 88.5 H30.8 M26.6 91.5 V97.0 M30.8 88.5H400.4 M400.4 88.5 H401.6 Q404.6 88.5 404.6 91.5 V97.0 M488.6 80.0 V97.0 M950.6 80.0 V97.0 M26.6 97.0 V114.0 M404.6 97.0 V114.0 M488.6 97.0 V114.0 M950.6 97.0 V114.0 M26.6 114.0 V131.0 M404.6 114.0 V131.0 M488.6 114.0 V131.0 M950.6 114.0 V131.0 M26.6 131.0 V136.5 Q26.6 139.5 29.6 139.5 H30.8 M30.8 139.5H400.4 M404.6 131.0 V136.5 Q404.6 139.5 401.6 139.5 H400.4 M488.6 131.0 V148.0 M950.6 131.0 V148.0 M211.4 148.0 V165.0 M488.6 148.0 V165.0 M950.6 148.0 V165.0 M488.6 165.0 V182.0 M950.6 165.0 V182.0 M488.6 182.0 V199.0 M950.6 182.0 V199.0 M488.6 199.0 V216.0 M950.6 199.0 V216.0 M488.6 216.0 V233.0 M950.6 216.0 V233.0 M488.6 233.0 V250.0 M950.6 233.0 V250.0 M488.6 250.0 V267.0 M950.6 250.0 V267.0 M488.6 267.0 V284.0 M950.6 267.0 V284.0 M26.6 295.5 Q26.6 292.5 29.6 292.5 H30.8 M26.6 295.5 V301.0 M30.8 292.5H400.4 M400.4 292.5 H401.6 Q404.6 292.5 404.6 295.5 V301.0 M488.6 284.0 V301.0 M950.6 284.0 V301.0 M26.6 301.0 V318.0 M404.6 301.0 V318.0 M488.6 301.0 V318.0 M950.6 301.0 V318.0 M26.6 318.0 V335.0 M404.6 318.0 V335.0 M488.6 318.0 V335.0 M950.6 318.0 V335.0 M26.6 335.0 V352.0 M404.6 335.0 V352.0 M488.6 335.0 V352.0 M950.6 335.0 V352.0 M26.6 352.0 V357.5 Q26.6 360.5 29.6 360.5 H30.8 M30.8 360.5H400.4 M404.6 352.0 V357.5 Q404.6 360.5 401.6 360.5 H400.4 M488.6 352.0 V369.0 M950.6 352.0 V369.0 M26.6 380.5 Q26.6 377.5 29.6 377.5 H30.8 M26.6 380.5 V386.0 M30.8 377.5H400.4 M400.4 377.5 H401.6 Q404.6 377.5 404.6 380.5 V386.0 M488.6 369.0 V386.0 M950.6 369.0 V386.0 M26.6 386.0 V403.0 M404.6 386.0 V403.0 M488.6 386.0 V403.0 M950.6 386.0 V403.0 M26.6 403.0 V420.0 M404.6 403.0 V420.0 M488.6 403.0 V420.0 M950.6 403.0 V420.0 M488.6 420.0 V425.5 Q488.6 428.5 491.6 428.5 H492.8 M492.8 428.5H879.2 M950.6 420.0 V425.5 Q950.6 428.5 947.6 428.5 H946.4"/>
+<text x="182.0" y="59.3" fill="#00e9f2" class="bd">Execution Graph</text>
+<text x="677.6" y="59.3" fill="#00e9f2" class="bd">deploy[0]</text>
+<text x="22.4" y="76.3" fill="#00e9f2" class="bd">Action Phase 1</text>
+<text x="492.8" y="76.3" fill="#00e9f2" class="bd">Overview</text>
+<text x="492.8" y="93.3" fill="#00e9f2">ID</text>
+<text x="576.8" y="93.3" fill="#949494">deploy[0]</text>
+<text x="56.0" y="110.3" fill="#00e9f2">build</text>
+<text x="492.8" y="110.3" fill="#00e9f2">Kind</text>
+<text x="576.8" y="110.3" fill="#949494">action</text>
+<text x="39.2" y="127.3" fill="#949494">exec</text>
+<text x="492.8" y="127.3" fill="#00e9f2">Phase</text>
+<text x="576.8" y="127.3" fill="#949494">2</text>
+<text x="492.8" y="144.3" fill="#00e9f2">Provider</text>
+<text x="576.8" y="144.3" fill="#949494">exec</text>
+<text x="492.8" y="161.3" fill="#00e9f2">Section</text>
+<text x="576.8" y="161.3" fill="#949494">actions</text>
+<text x="207.2" y="178.3" fill="#7894af">&#x25BC;</text>
+<text x="22.4" y="195.3" fill="#00e9f2" class="bd">Action Phase 2</text>
+<text x="492.8" y="195.3" fill="#00e9f2" class="bd">Dependencies</text>
+<text x="501.2" y="212.3" fill="#00e9f2">build</text>
+<text x="39.2" y="229.3" fill="#00e9f2" class="bd">&#x25B8; deploy[0]</text>
+<text x="39.2" y="246.3" fill="#949494">exec &#xB7; forEach</text>
+<text x="492.8" y="246.3" fill="#00e9f2" class="bd">Execution</text>
+<text x="39.2" y="263.3" fill="#808080">[&lt;- build]</text>
+<text x="492.8" y="263.3" fill="#00e9f2">ForEach Source</text>
+<text x="627.2" y="263.3" fill="#949494">deploy</text>
+<text x="492.8" y="297.3" fill="#00e9f2" class="bd">Inputs</text>
+<text x="56.0" y="314.3" fill="#00e9f2">deploy[1]</text>
+<text x="492.8" y="314.3" fill="#00e9f2" class="bd">Materialized Inputs</text>
+<text x="39.2" y="331.3" fill="#949494">exec &#xB7; forEach</text>
+<text x="509.6" y="331.3" fill="#00e9f2">command</text>
+<text x="585.2" y="331.3" fill="#949494">echo Deploying v1.2.3 to server1.examp...</text>
+<text x="39.2" y="348.3" fill="#808080">[&lt;- build]</text>
+<text x="56.0" y="399.3" fill="#00e9f2">deploy[2]</text>
+<text x="39.2" y="416.3" fill="#949494">exec &#xB7; forEach</text>
+<text x="383.6" y="433.3" fill="#a4f6c5">graph: 2/5</text>
+<text x="887.6" y="433.3" fill="#a4f6c5">detail</text>
+<text x="14.0" y="450.3" fill="#808080" class="bd">?</text>
+<text x="30.8" y="450.3" fill="#cbdae8">help</text>
+<text x="72.8" y="450.3" fill="#808080" class="bd">/</text>
+<text x="89.6" y="450.3" fill="#cbdae8">search</text>
+<text x="148.4" y="450.3" fill="#808080" class="bd">f</text>
+<text x="165.2" y="450.3" fill="#cbdae8">filter</text>
+<text x="224.0" y="450.3" fill="#808080" class="bd">v</text>
+<text x="240.8" y="450.3" fill="#cbdae8">view</text>
+<text x="282.8" y="450.3" fill="#808080" class="bd">s</text>
+<text x="299.6" y="450.3" fill="#cbdae8">split</text>
+<text x="350.0" y="450.3" fill="#808080" class="bd">p</text>
+<text x="366.8" y="450.3" fill="#cbdae8">print</text>
+<text x="417.2" y="450.3" fill="#808080" class="bd">q</text>
+<text x="434.0" y="450.3" fill="#cbdae8">quit</text>
+</g>
+</svg>

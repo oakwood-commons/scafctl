@@ -187,6 +187,13 @@ Run it:
 scafctl run solution -f parallel.yaml
 ```
 
+To watch `init`, parallel `build` / `test`, and `deploy` transition through phases in real time (or print the static phased DAG), add `-o graph -i` (or `-o graph`):
+
+```shell
+scafctl run solution -f parallel.yaml -o graph -i
+scafctl run solution -f parallel.yaml -o graph
+```
+
 Output (build and test may appear in either order since they run in parallel):
 
 ```
@@ -1339,8 +1346,13 @@ scafctl run resolver config -f conditional-demo.yaml -r environment=staging
 # Run specific action(s); executes only the resolvers those actions need
 scafctl run action setup -f conditional-demo.yaml
 
-# List available actions without executing resolvers or actions
+# Watch live execution as an interactive phased DAG (full run or targeted action)
+scafctl run solution -f parallel.yaml -o graph -i
+scafctl run action deploy -f parallel.yaml -o graph -i
+
+# List available actions without executing resolvers or actions (add -i to browse)
 scafctl run action --list -f repo-tasks.yaml
+scafctl run action --list -f repo-tasks.yaml -i
 
 # Force all resolvers to execute even when scoping to specific actions
 scafctl run action setup --resolve-all -f conditional-demo.yaml
@@ -1350,7 +1362,7 @@ When you select specific actions with `scafctl run action <name...>` or `scafctl
 
 ### Render Mode
 
-Generate an executor-ready artifact:
+Generate an executor-ready artifact or inspect the action dependency graph before running side effects:
 
 ```shell
 # Render to JSON (default)
@@ -1359,9 +1371,20 @@ scafctl render -f hello-actions.yaml
 # Render to YAML
 scafctl render -f hello-actions.yaml -o yaml
 
+# Inspect the action dependency graph (static or interactive explorer)
+scafctl render solution -f foreach-demo.yaml --action-graph
+scafctl render solution -f foreach-demo.yaml --action-graph -i
+
+# Export graph in Mermaid or DOT format for external diagrams
+scafctl render solution -f foreach-demo.yaml --action-graph --graph-format=mermaid
+
 # Write to file
 scafctl render -f hello-actions.yaml -o json > graph.json
 ```
+
+Use `--action-graph -i` (or `-o graph -i`) when you want to inspect expanded `forEach` iterations, dependencies, and materialized inputs in a split-pane TUI before running the workflow:
+
+![Interactive action dependency graph explorer](/images/tutorials/actions-graph-explorer.svg)
 
 ### Working Directory Override
 

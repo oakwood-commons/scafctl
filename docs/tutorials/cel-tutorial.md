@@ -1033,6 +1033,24 @@ scafctl run resolver -f cel-transforms.yaml -o json
 
 ## Function Reference
 
+### Exploring Functions in the CLI
+
+Browse, search, and filter all CEL functions directly from the terminal:
+
+```shell
+# Launch the interactive function explorer (use / to search, Right/l for signatures and examples)
+scafctl get cel functions -i
+
+# Explore only custom scafctl extension functions
+scafctl get cel functions --custom -i
+
+# Filter functions with a CEL expression
+scafctl get cel functions -w '_.name.startsWith("map.")'
+
+# Inspect a single function's full details and examples
+scafctl get cel functions map.merge
+```
+
 ### Custom Functions (scafctl)
 
 | Function | Description |

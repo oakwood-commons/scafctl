@@ -27,5 +27,7 @@ This lab folder contains the solutions and multi-file bundles used in the Catalo
 {{ .bin }} package solution -f deploy-app/solution.yaml
 {{ .bin }} run resolver -s deploy-app -o yaml -e '_.renderedDeployment' -r environment=prod
 {{ .bin }} extract bundle deploy-app@1.0.0 --list-only
+{{ .bin }} diff solution -f greeting.yaml -f greeting-v2.yaml -i
+{{ .bin }} diff bundle greeting@1.0.0 greeting@2.0.0 -i
 {{ .bin }} package solution -f nested-demo/parent.yaml --dry-run
 ~~~

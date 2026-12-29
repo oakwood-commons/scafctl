@@ -239,6 +239,20 @@ Output:
 + _ ------------ map: 1/2 +
 ```
 
+### Interactive Parameter Prompts (`--interactive-params`)
+
+When running in a terminal, you can fill or edit all solution parameters in a schema-driven form before execution by passing `--interactive-params`:
+
+```shell
+# Resolver-only solution
+scafctl run resolver -f greet.yaml --interactive-params
+
+# Solution with a workflow
+scafctl run solution -f solution.yaml --interactive-params
+```
+
+The form displays each parameter's description, validation constraints, enum choices, and masked inputs for `sensitive: true` resolvers. Use `[ Copy Command ]` (or press `y` when focus is outside a text input) to copy the equivalent CLI command with your values, or press `Ctrl+S` to run immediately. (When required parameters have no default and you omit them on an interactive terminal, `scafctl` opens this prompt automatically.)
+
 ---
 
 ## Resolver Dependencies

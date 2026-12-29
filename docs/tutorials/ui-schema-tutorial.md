@@ -115,3 +115,20 @@ scafctl get schema -f ui-schema.yaml -e '_.properties.registryToken.format'
 # Explore the generated schema in the interactive kvx TUI
 scafctl get schema -f ui-schema.yaml -i
 ~~~
+
+## Running Interactively in the Terminal (`--interactive-params`)
+
+`scafctl` uses the same parameter schema engine inside the terminal. On an interactive TTY, omitting required parameters (`serviceName` and `registryToken` in `ui-schema.yaml`) opens a form automatically, or you can request it explicitly at any time with `--interactive-params`:
+
+~~~shell
+# Prompt for all workflow parameters (masked password input for sensitive fields)
+scafctl run solution -f ui-schema.yaml --interactive-params
+
+# Scope the form to parameters consumed by the explicit 'deploy' action
+scafctl run action deploy -f ui-schema.yaml --interactive-params
+scafctl run solution -f ui-schema.yaml -a deploy --interactive-params
+~~~
+
+Fields marked `sensitive: true` render as masked password inputs (`*` placeholders in the generated command preview), enum validations render as inline selectors, and `Ctrl+S` submits the values straight into execution (`[ Copy Command ]`, or `y` outside text inputs, copies the equivalent CLI command).
+
+![Interactive parameter form driven by solution schema](/images/tutorials/interactive-params-form.svg)
