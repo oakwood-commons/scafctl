@@ -154,8 +154,10 @@ spec:
         with:
           - provider: env
             inputs:
+              operation: get
               name: ENVIRONMENT
               default: development
+              raw: true
 ```
 
 Run: `scafctl run solution -f config.yaml`
@@ -197,7 +199,7 @@ Run: `scafctl run solution -f deploy.yaml`
 
 ## Providers
 
-scafctl ships with 22 providers: 11 compiled in (built-in) and 11 distributed as auto-fetched plugins (official). Use `scafctl explain provider <name>` to see full schema and examples.
+scafctl ships with 22 providers: 11 compiled in (built-in) and 11 distributed as auto-fetched plugins (official). Use `scafctl get provider <name>` to see full schema and examples.
 
 | Provider | Description |
 | ---------- | ------------- |
@@ -556,11 +558,11 @@ scafctl catalog inspect my-solution@1.0.0
 scafctl diff bundle my-solution@1.0.0 my-solution@2.0.0
 scafctl extract bundle my-solution@1.0.0
 
-# Inspect providers and solutions
-scafctl explain provider http
-scafctl explain solution -f solution.yaml
+# Inspect schemas, providers, and solutions
+scafctl explain solution
 scafctl get provider
-scafctl get resolver -f solution.yaml
+scafctl get provider http
+scafctl get solution -f solution.yaml
 
 # Validate solutions, resolvers, schemas, and rules
 scafctl validate -f solution.yaml

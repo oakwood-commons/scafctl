@@ -743,7 +743,7 @@ ad-hoc use and is **not** part of solution execution:
 scafctl run provider exec command='echo hello' -o json
 
 # Fetches the env provider plugin
-scafctl run provider env name=HOME -o json
+scafctl run provider env operation=get name=HOME -o json
 ~~~
 
 The binary is fetched on first use and cached for subsequent calls. Dynamic help

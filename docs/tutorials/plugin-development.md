@@ -80,13 +80,15 @@ scafctl resolves plugins through two mechanisms:
 {{< shell-toggle >}}
 {{< shell-pane "bash" >}}
 ```bash
-mkdir -p "$(scafctl paths cache)/plugins"
-cp my-plugin "$(scafctl paths cache)/plugins/"
+CACHE_DIR="$(scafctl config paths -q -w '_.name == "Cache"' -e '_[0].path')"
+mkdir -p "$CACHE_DIR/plugins"
+cp my-plugin "$CACHE_DIR/plugins/"
 ```
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
 ```powershell
-$pluginDir = "$(scafctl paths cache)/plugins"
+$cacheDir = scafctl config paths -q -w '_.name == "Cache"' -e '_[0].path'
+$pluginDir = Join-Path $cacheDir "plugins"
 New-Item -ItemType Directory -Force -Path $pluginDir
 Copy-Item my-plugin $pluginDir
 ```

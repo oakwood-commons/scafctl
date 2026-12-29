@@ -1219,8 +1219,9 @@ func main() {
 go build -o scafctl-plugin-mine .
 
 # Install to plugin cache
-mkdir -p "$(scafctl paths cache)/plugins"
-cp scafctl-plugin-mine "$(scafctl paths cache)/plugins/"
+CACHE_DIR="$(scafctl config paths -q -w '_.name == "Cache"' -e '_[0].path')"
+mkdir -p "$CACHE_DIR/plugins"
+cp scafctl-plugin-mine "$CACHE_DIR/plugins/"
 ```
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
@@ -1229,7 +1230,8 @@ cp scafctl-plugin-mine "$(scafctl paths cache)/plugins/"
 go build -o scafctl-plugin-mine .
 
 # Install to plugin cache
-$pluginDir = "$(scafctl paths cache)/plugins"
+$cacheDir = scafctl config paths -q -w '_.name == "Cache"' -e '_[0].path'
+$pluginDir = Join-Path $cacheDir "plugins"
 New-Item -ItemType Directory -Force -Path $pluginDir
 Copy-Item scafctl-plugin-mine $pluginDir
 ```

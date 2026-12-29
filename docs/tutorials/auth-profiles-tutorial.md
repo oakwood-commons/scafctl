@@ -56,7 +56,7 @@ scafctl auth login github --profile work
 scafctl auth login github --profile personal --scope repo --scope read:org
 
 # Login to Entra with a "staging" profile targeting a specific tenant
-scafctl auth login entra --profile staging --tenant-id <staging-tenant-guid>
+scafctl auth login entra --profile staging --tenant <staging-tenant-guid>
 
 # Login to GCP with a "deploy" profile
 scafctl auth login gcp --profile deploy --scope https://www.googleapis.com/auth/cloud-platform
@@ -376,7 +376,7 @@ scafctl auth login entra --profile dev
 # CI: service principal (non-interactive)
 AZURE_CLIENT_ID=<app-id> AZURE_CLIENT_SECRET=<secret> \
   scafctl auth login entra --profile ci --flow service-principal \
-  --tenant-id <tenant-guid>
+  --tenant <tenant-guid>
 ```
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
@@ -388,7 +388,7 @@ scafctl auth login entra --profile dev
 $env:AZURE_CLIENT_ID = "<app-id>"
 $env:AZURE_CLIENT_SECRET = "<secret>"
 scafctl auth login entra --profile ci --flow service-principal `
-  --tenant-id <tenant-guid>
+  --tenant <tenant-guid>
 ~~~
 {{< /shell-pane >}}
 {{< /shell-toggle >}}

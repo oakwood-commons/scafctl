@@ -2521,13 +2521,13 @@ goTemplate:
   enableMetrics: true  # Enable per-template hit tracking
 ```
 
-### Checking Cache Performance
+### Checking Cache Configuration
 
-You can inspect cache statistics anytime:
+You can inspect Go template cache settings anytime:
 
 ```shell
-# View cache stats via the CLI
-scafctl get config -e 'cfg.goTemplate'
+# View Go template cache configuration via the CLI
+scafctl config get goTemplate
 ```
 
 Programmatically (for provider or plugin developers):

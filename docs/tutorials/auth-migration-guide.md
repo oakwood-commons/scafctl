@@ -45,15 +45,25 @@ Output columns:
 | flows       | Supported authentication flows                 |
 | loggedIn    | Whether currently authenticated                |
 
-### Strict Mode
+### Disabling Auto-Resolution
 
-Use `--strict` to disable auto-fetching and require all handlers to be
-pre-installed:
+Disable official auth handler auto-fetching in configuration (or via environment
+variable) to require all handlers to be pre-installed:
 
-~~~sh
-scafctl auth login github --strict
+~~~yaml
+# ~/.config/scafctl/config.yaml
+settings:
+  disableOfficialAuthHandlers: true
 ~~~
 
+Or for a single command:
+
+~~~sh
+SCAFCTL_SETTINGS_DISABLEOFFICIALAUTHHANDLERS=true scafctl auth login github
+~~~
+
+For solutions that reference auth handlers, pass `--strict` to `scafctl validate`
+or `scafctl run solution` so official plugins must be declared in `bundle.plugins`.
 This is useful in CI environments where you want to fail fast if a handler
 is not available.
 
@@ -138,8 +148,7 @@ When offline, plugin-based handlers behave as follows:
 - **Cached tokens**: Token retrieval works normally from the local cache
 - **Login**: Requires network for OAuth flows; PAT/service-principal flows may
   work offline
-- **Auto-fetch**: Plugin download from catalog requires network; use `--strict`
-  to skip
+- **Auto-fetch**: Plugin download from catalog requires network; pre-install with `scafctl plugins install <name> --kind auth-handler` or set `settings.disableOfficialAuthHandlers: true` to skip
 
 ## Emergency Rollback
 

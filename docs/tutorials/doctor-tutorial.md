@@ -5,14 +5,14 @@ weight: 67
 
 # Environment Diagnostics (`scafctl doctor`)
 
-`scafctl doctor` (also available via the `scafctl diagnose` alias) runs categorized, read-only health checks across your local `scafctl` installation and prints full untruncated details plus copy-pasteable remediation commands for any warnings or failures.
+`scafctl doctor` runs categorized, read-only health checks across your local `scafctl` installation and prints full untruncated details plus copy-pasteable remediation commands for any warnings or failures.
 
 Instead of running multiple troubleshooting commands separately (`config validate`, `config paths`, `auth diagnose`, `plugins list`, `catalog remote list`), run one command to inspect the entire setup.
 
 ## Quick Start
 
 ~~~shell
-# Run all environment and setup checks (or 'scafctl diagnose')
+# Run all environment and setup checks
 scafctl doctor
 
 # Show only warnings and failures (prints a concise pass summary when healthy)

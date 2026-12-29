@@ -32,7 +32,7 @@ flowchart LR
 |-----------|-----------------------------------|-------------------------------------------------|
 | **Primary goal** | Standardize repo-local `build`, `test`, `lint`, and `release` tasks | Package reusable scaffolding or automation for other teams and repos |
 | **Repository layout** | Lives at the root of an application or library repo | Dedicated `sln-<name>` repo (or self-contained subdirectory) |
-| **Auto-discovery** | Discovered first by `scafctl run action <name>` | Discovered by `run solution`, `validate`, `lint`, `test`, `package` |
+| **Auto-discovery** | Discovered first by `scafctl run action <name>` | Discovered by `run solution`, `validate`, `test`, `package` |
 | **Action `explicit` policy** | Tasks are invoked selectively (`scafctl run action test`); all actions may set `explicit: true` | **At least one default workflow action omits `explicit: true`** (`explicit: false`) so `scafctl run solution <name>` does real work; auxiliary tasks (`clean`, `teardown`) set `explicit: true` |
 | **Bundling & lockfile** | Not packaged; reads the working tree directly | Declares `bundle.include` + `bundle.plugins` and commits `solution.lock` |
 | **Consumer discovery** | `scafctl run action --list` | `metadata.usage` + `scafctl get solution <name> --usage` |
@@ -40,7 +40,7 @@ flowchart LR
 | **Distribution** | Checked out via `git clone` | Published to `ghcr.io/<org>/solutions/<name>:<version>` and run with zero clone |
 
 > [!IMPORTANT]
-> **Avoid `no-default-action` in catalog solutions.** When a consumer runs `scafctl run solution <name>` without `-a`/`--action`, `scafctl` executes every workflow action where `explicit` is `false` (the default) plus its dependencies. If *every* action in a `solution.yaml` sets `explicit: true`, a bare `run solution` executes zero actions -- `scafctl lint` flags this with the `no-default-action` warning (fatal under `scafctl validate --strict`).
+> **Avoid `no-default-action` in catalog solutions.** When a consumer runs `scafctl run solution <name>` without `-a`/`--action`, `scafctl` executes every workflow action where `explicit` is `false` (the default) plus its dependencies. If *every* action in a `solution.yaml` sets `explicit: true`, a bare `run solution` executes zero actions -- `scafctl validate` flags this with the `no-default-action` warning (fatal under `scafctl validate --strict`).
 
 ---
 
@@ -132,7 +132,7 @@ In the six steps below, you will create `sln-service-scaffold`, verify it locall
            version: "^1.0.0"
      ~~~
 
-     Running `scafctl package solution` resolves matching plugin versions and multi-platform SHA-256 digests into `solution.lock`. Commit `solution.lock` to Git for reproducible builds, and run `scafctl lock update` whenever you want to upgrade locked dependencies. Never list built-in providers (`cel`, `debug`, `file`, `go-template`, `http`, `message`, `parameter`, `solution`, `state`, `static`, `validation`) in `bundle.plugins` -- `scafctl lint` flags them with `builtin-in-bundle-plugins`.
+     Running `scafctl package solution` resolves matching plugin versions and multi-platform SHA-256 digests into `solution.lock`. Commit `solution.lock` to Git for reproducible builds, and run `scafctl lock update` whenever you want to upgrade locked dependencies. Never list built-in providers (`cel`, `debug`, `file`, `go-template`, `http`, `message`, `parameter`, `solution`, `state`, `static`, `validation`) in `bundle.plugins` -- `scafctl validate` flags them with `builtin-in-bundle-plugins`.
 
 2. **Step 2: Author `solution.yaml` with Default Workflow, Opt-in Actions, Usage, and Tests**
 

@@ -692,7 +692,7 @@ When validation fails, scafctl provides structured error messages. Use the MCP `
 
 ```shell
 # Run with verbose output to see validation details
-scafctl run solution -f my-solution.yaml -v 2
+scafctl run solution -f my-solution.yaml --verbose
 ```
 
 Common validation error patterns and their meaning:
