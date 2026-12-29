@@ -20,6 +20,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	pkglint "github.com/oakwood-commons/scafctl/pkg/lint"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
+	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/fileprovider"
@@ -506,7 +507,16 @@ func (s *Server) handleLintSolution(_ context.Context, request mcp.CallToolReque
 	}
 
 	// Run linting
-	result := pkglint.SolutionWithContext(ctx, sol, lintPath, reg, pkglint.WithOfficialFromContext(s.ctx))
+	lintOpts := []pkglint.Option{pkglint.WithOfficialFromContext(s.ctx)}
+	if _, polErr := s.runtimeProviderPolicy(ctx); polErr == nil {
+		lintOpts = append(lintOpts, pkglint.WithDescriptorCache(plugin.OfflineDescriptorConfig{
+			Fetcher:         s.pluginFetcher,
+			DescriptorCache: s.descriptorCache,
+			CacheDir:        s.pluginCacheDir(),
+			BinaryName:      s.name,
+		}))
+	}
+	result := pkglint.SolutionWithContext(ctx, sol, lintPath, reg, lintOpts...)
 	if local.Fetched() {
 		// Report the reference the caller linted, not the removed temp copy.
 		result.File = file

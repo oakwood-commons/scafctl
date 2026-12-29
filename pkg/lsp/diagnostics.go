@@ -8,11 +8,13 @@ package lsp
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"path/filepath"
 	"unicode/utf8"
 
 	"github.com/oakwood-commons/scafctl/pkg/lint"
+	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	protocol "github.com/tliron/glsp/protocol_3_16"
@@ -27,20 +29,37 @@ import (
 // Character offsets are counted per rune, which is correct for ASCII/BMP text
 // (the overwhelming case for solution files); astral-plane characters before a
 // finding could shift the column under the LSP's UTF-16 convention.
-func Diagnostics(content []byte, filePath, source string, registry *provider.Registry) []protocol.Diagnostic {
+func Diagnostics(content []byte, filePath, source string, registry *provider.Registry, opts ...lint.Option) []protocol.Diagnostic {
+	return DiagnosticsWithContext(context.Background(), content, filePath, source, registry, opts...)
+}
+
+// DiagnosticsWithContext parses solution content, runs lint with ctx and opts
+// (defaulting to offline DescriptorCache lookup for source when opts is empty),
+// and maps findings to LSP diagnostics.
+func DiagnosticsWithContext(ctx context.Context, content []byte, filePath, source string, registry *provider.Registry, opts ...lint.Option) []protocol.Diagnostic {
 	sol := &solution.Solution{}
 	if err := sol.UnmarshalFromBytes(content); err != nil {
 		return []protocol.Diagnostic{parseErrorDiagnostic(err, source)}
 	}
-	return diagnosticsFromSolution(sol, content, filePath, source, registry)
+	if len(opts) == 0 {
+		opts = []lint.Option{lint.WithDescriptorCache(plugin.OfflineDescriptorConfig{BinaryName: source})}
+	}
+	return diagnosticsFromSolutionWithContext(ctx, sol, content, filePath, source, registry, opts...)
 }
 
 // diagnosticsFromSolution runs lint on an already-parsed solution and maps the
 // findings to LSP diagnostics. It lets the server reuse the per-document cache's
 // parse instead of re-unmarshalling on every publish. content is the raw source
 // used to compute per-line squiggle ranges.
-func diagnosticsFromSolution(sol *solution.Solution, content []byte, filePath, source string, registry *provider.Registry) []protocol.Diagnostic {
-	result := lint.Solution(sol, filePath, registry)
+func diagnosticsFromSolution(sol *solution.Solution, content []byte, filePath, source string, registry *provider.Registry, opts ...lint.Option) []protocol.Diagnostic {
+	return diagnosticsFromSolutionWithContext(context.Background(), sol, content, filePath, source, registry, opts...)
+}
+
+func diagnosticsFromSolutionWithContext(ctx context.Context, sol *solution.Solution, content []byte, filePath, source string, registry *provider.Registry, opts ...lint.Option) []protocol.Diagnostic {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	result := lint.SolutionWithContext(ctx, sol, filePath, registry, opts...)
 	lines := bytes.Split(content, []byte("\n"))
 
 	solPath := sol.GetPath()

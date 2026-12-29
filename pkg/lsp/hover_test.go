@@ -4,9 +4,20 @@
 package lsp
 
 import (
+	"context"
+	"path/filepath"
 	"testing"
 
+	"github.com/Masterminds/semver/v3"
+	"github.com/adrg/xdg"
+	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/plugin"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
+	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
 	"github.com/oakwood-commons/scafctl/pkg/refindex"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -239,4 +250,139 @@ func TestKeyHover_DynamicMapKeyUsesNormalizedLabel(t *testing.T) {
 	assert.Contains(t, md, "**field** `resolvers`", "labels with the normalized field, not the instance name")
 	assert.Contains(t, md, "Resolver definitions keyed by name", "shows the resolvers field doc")
 	assert.NotContains(t, md, "myResolver", "must not label the container doc with the dynamic key name")
+}
+
+func TestHover_CachedPluginProviderOffline(t *testing.T) {
+	tmpRoot := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmpRoot, "xdg-cache"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpRoot, "xdg-config"))
+	xdg.Reload()
+	t.Cleanup(xdg.Reload)
+
+	const bin = "lsphover"
+	pCache := plugin.NewCache(settings.PluginCacheDirFor(bin))
+	binPath, err := pCache.Put("acme-hover", "1.0.0", plugin.CurrentPlatform(), []byte("non-executable-stub"))
+	require.NoError(t, err)
+
+	descCache := plugin.NewDescriptorCache(t.TempDir(), 0)
+	require.NoError(t, descCache.PutForBinary("acme-hover", binPath, provider.Descriptor{
+		Name:         "acme-hover",
+		DisplayName:  "Acme Hover Provider",
+		APIVersion:   "v1",
+		Version:      semver.MustParse("1.0.0"),
+		Description:  "Offline cached plugin hover",
+		Capabilities: []provider.Capability{provider.CapabilityFrom},
+		Schema: schemahelper.ObjectSchema([]string{"endpoint"}, map[string]*jsonschema.Schema{
+			"endpoint": schemahelper.StringProp("Target endpoint URL"),
+		}),
+	}))
+
+	reg, err := builtin.DefaultRegistry(context.Background())
+	require.NoError(t, err)
+	s := NewServer(
+		bin,
+		"test",
+		reg,
+		WithServerContext(config.WithConfig(context.Background(), &config.Config{})),
+		WithDescriptorCache(descCache),
+	)
+
+	const doc = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: hover-cached
+bundle:
+  plugins:
+    - name: acme-hover
+      kind: provider
+      version: "^1.0.0"
+spec:
+  resolvers:
+    data:
+      resolve:
+        with:
+          - provider: acme-hover
+            inputs:
+              endpoint: https://example.com
+`
+	uri := protocol.DocumentUri("file:///hover-cached.yaml")
+	s.setDoc(uri, 1, doc)
+	pos := posAt(t, doc, "provider: acme-hover", "acme-hover", 2)
+
+	h, err := s.hover(nil, &protocol.HoverParams{
+		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: uri},
+			Position:     pos,
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, h)
+	mc, ok := h.Contents.(protocol.MarkupContent)
+	require.True(t, ok)
+	assert.Contains(t, mc.Value, "`acme-hover`")
+	assert.Contains(t, mc.Value, "Acme Hover Provider")
+	assert.Contains(t, mc.Value, "Target endpoint URL")
+
+	// Default 3-arg NewServer (nil WithServerContext) must not panic hovering
+	// official or unknown providers, and omitted plugin kind must resolve.
+	defaultSrv := NewServer(bin, "test", reg, WithDescriptorCache(descCache))
+	const noKindDoc = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: hover-default
+bundle:
+  plugins:
+    - name: acme-hover
+      version: "^1.0.0"
+spec:
+  resolvers:
+    officialProv:
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: echo hi
+    unknownProv:
+      resolve:
+        with:
+          - provider: unknown-xyz
+    omittedKind:
+      resolve:
+        with:
+          - provider: acme-hover
+            inputs:
+              endpoint: https://example.com
+`
+	defaultURI := protocol.DocumentUri("file:///hover-default.yaml")
+	defaultSrv.setDoc(defaultURI, 1, noKindDoc)
+
+	hOfficial, err := defaultSrv.hover(nil, &protocol.HoverParams{
+		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: defaultURI},
+			Position:     posAt(t, noKindDoc, "provider: exec", "exec", 2),
+		},
+	})
+	require.NoError(t, err)
+	_ = hOfficial
+
+	hUnknown, err := defaultSrv.hover(nil, &protocol.HoverParams{
+		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: defaultURI},
+			Position:     posAt(t, noKindDoc, "provider: unknown-xyz", "unknown-xyz", 2),
+		},
+	})
+	require.NoError(t, err)
+	assert.Nil(t, hUnknown)
+
+	hOmitted, err := defaultSrv.hover(nil, &protocol.HoverParams{
+		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+			TextDocument: protocol.TextDocumentIdentifier{URI: defaultURI},
+			Position:     posAt(t, noKindDoc, "provider: acme-hover", "acme-hover", 2),
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, hOmitted)
+	mcOmitted, ok := hOmitted.Contents.(protocol.MarkupContent)
+	require.True(t, ok)
+	assert.Contains(t, mcOmitted.Value, "`acme-hover`")
 }

@@ -14,9 +14,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Masterminds/semver/v3"
+	"github.com/adrg/xdg"
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
+	"github.com/oakwood-commons/scafctl/pkg/plugin"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
+	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/stretchr/testify/assert"
@@ -381,5 +387,163 @@ func TestCommandValidateSolution_SeverityAndStrictValidation(t *testing.T) {
 		err := cmd.Execute()
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "acme platform validate my-app")
+	})
+}
+
+func TestCommandValidateSolution_OfflineDescriptorCache(t *testing.T) {
+	tmpRoot := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmpRoot, "xdg-cache"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpRoot, "xdg-config"))
+	xdg.Reload()
+	t.Cleanup(xdg.Reload)
+
+	const bin = "mycli"
+	cache := plugin.NewCache(settings.PluginCacheDirFor(bin))
+	descCache := plugin.NewDescriptorCacheFor(bin, 0)
+
+	binV1, err := cache.Put("acme-ops", "1.0.0", plugin.CurrentPlatform(), []byte("non-executable-stub"))
+	require.NoError(t, err)
+	require.NoError(t, descCache.PutForBinary("acme-ops", binV1, provider.Descriptor{
+		Name:            "acme-ops",
+		APIVersion:      "v1",
+		Version:         semver.MustParse("1.0.0"),
+		Description:     "Acme operations",
+		Capabilities:    []provider.Capability{provider.CapabilityFrom, provider.CapabilityAction},
+		WriteOperations: []string{"apply"},
+		Schema: schemahelper.ObjectSchema([]string{"operation"}, map[string]*jsonschema.Schema{
+			"operation": schemahelper.StringProp("Operation", schemahelper.WithEnum("read", "apply")),
+		}),
+	}))
+
+	solDir := t.TempDir()
+	solPath := filepath.Join(solDir, "solution.yaml")
+	require.NoError(t, os.WriteFile(solPath, []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: cached-plugin-validate
+bundle:
+  plugins:
+    - name: acme-ops
+      kind: provider
+      version: "^1.0.0"
+spec:
+  resolvers:
+    op:
+      description: write op with bogus input
+      resolve:
+        with:
+          - provider: acme-ops
+            inputs:
+              operation: apply
+              bogus: true
+`), 0o600))
+
+	t.Run("catches write-operation-in-resolver and unknown-provider-input offline", func(t *testing.T) {
+		streams, out, _ := terminal.NewTestIOStreams()
+		params := settings.NewCliParams()
+		params.BinaryName = bin
+		cmd := CommandValidateSolution(params, streams, "mycli/validate")
+		cmd.SetArgs([]string{"-f", solPath, "-o", "json"})
+
+		ctx := config.WithConfig(context.Background(), &config.Config{})
+		execErr := cmd.ExecuteContext(ctx)
+		require.Error(t, execErr)
+		assert.Equal(t, exitcode.ValidationFailed, exitcode.GetCode(execErr))
+		assert.Contains(t, out.String(), "write-operation-in-resolver")
+		assert.Contains(t, out.String(), "unknown-provider-input")
+	})
+
+	t.Run("skips descriptor checks when pinned version is not cached", func(t *testing.T) {
+		v2Path := filepath.Join(solDir, "solution-v2.yaml")
+		require.NoError(t, os.WriteFile(v2Path, []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: cached-plugin-v2
+bundle:
+  plugins:
+    - name: acme-ops
+      kind: provider
+      version: "^2.0.0"
+spec:
+  resolvers:
+    op:
+      description: uncached v2 version
+      resolve:
+        with:
+          - provider: acme-ops
+            inputs:
+              operation: apply
+              bogus: true
+`), 0o600))
+
+		streams, out, _ := terminal.NewTestIOStreams()
+		params := settings.NewCliParams()
+		params.BinaryName = bin
+		cmd := CommandValidateSolution(params, streams, "mycli/validate")
+		cmd.SetArgs([]string{"-f", v2Path, "-o", "json"})
+
+		ctx := config.WithConfig(context.Background(), &config.Config{})
+		require.NoError(t, cmd.ExecuteContext(ctx))
+		assert.NotContains(t, out.String(), "write-operation-in-resolver")
+		assert.NotContains(t, out.String(), "unknown-provider-input")
+	})
+
+	t.Run("respects signature enforce mode", func(t *testing.T) {
+		streams, out, _ := terminal.NewTestIOStreams()
+		params := settings.NewCliParams()
+		params.BinaryName = bin
+		cmd := CommandValidateSolution(params, streams, "mycli/validate")
+		cmd.SetArgs([]string{"-f", solPath, "-o", "json"})
+
+		ctx := config.WithConfig(context.Background(), &config.Config{
+			Plugins: config.PluginsConfig{
+				Signatures: config.PluginSignaturesConfig{Mode: "enforce"},
+			},
+		})
+		require.NoError(t, cmd.ExecuteContext(ctx))
+		assert.NotContains(t, out.String(), "write-operation-in-resolver")
+		assert.NotContains(t, out.String(), "unknown-provider-input")
+	})
+
+	t.Run("strict mode still reports undeclared official provider as missing-provider", func(t *testing.T) {
+		execBin, putErr := cache.Put("exec", "1.0.0", plugin.CurrentPlatform(), []byte("stub-exec"))
+		require.NoError(t, putErr)
+		require.NoError(t, descCache.PutForBinary("exec", execBin, provider.Descriptor{
+			Name:         "exec",
+			APIVersion:   "v1",
+			Version:      semver.MustParse("1.0.0"),
+			Description:  "Exec",
+			Capabilities: []provider.Capability{provider.CapabilityFrom},
+			Schema: schemahelper.ObjectSchema([]string{"command"}, map[string]*jsonschema.Schema{
+				"command": schemahelper.StringProp("Command"),
+			}),
+		}))
+
+		offPath := filepath.Join(solDir, "official.yaml")
+		require.NoError(t, os.WriteFile(offPath, []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: strict-official-cached
+spec:
+  resolvers:
+    out:
+      description: run cmd
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: echo hi
+`), 0o600))
+
+		streams, out, _ := terminal.NewTestIOStreams()
+		params := settings.NewCliParams()
+		params.BinaryName = bin
+		cmd := CommandValidateSolution(params, streams, "mycli/validate")
+		cmd.SetArgs([]string{"-f", offPath, "-o", "json", "--strict"})
+
+		ctx := official.WithRegistry(config.WithConfig(context.Background(), &config.Config{}), official.NewRegistry())
+		execErr := cmd.ExecuteContext(ctx)
+		require.Error(t, execErr)
+		assert.Contains(t, out.String(), "missing-provider")
 	})
 }

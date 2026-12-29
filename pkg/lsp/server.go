@@ -4,11 +4,16 @@
 package lsp
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 
+	"github.com/oakwood-commons/scafctl/pkg/lint"
+	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/tliron/glsp"
 	protocol "github.com/tliron/glsp/protocol_3_16"
 	glspserver "github.com/tliron/glsp/server"
@@ -19,9 +24,11 @@ import (
 // open/change/save. Editor features are registered explicitly as a table of
 // feature descriptors (see capabilities.go).
 type Server struct {
-	binaryName string
-	version    string
-	registry   *provider.Registry
+	binaryName      string
+	version         string
+	registry        *provider.Registry
+	ctx             context.Context
+	descriptorCache *plugin.DescriptorCache
 
 	docs *DocumentCache
 
@@ -32,20 +39,71 @@ type Server struct {
 	features []feature
 }
 
+// ServerOption configures optional dependencies on an LSP Server.
+type ServerOption func(*Server)
+
+// WithServerContext supplies a base context carrying embedder config or
+// official provider registries for offline descriptor resolution. Passing a nil
+// context is a no-op and keeps the default background context.
+func WithServerContext(ctx context.Context) ServerOption {
+	return func(s *Server) {
+		if ctx != nil {
+			s.ctx = ctx
+		}
+	}
+}
+
+// WithDescriptorCache supplies a custom DescriptorCache for offline plugin
+// descriptor lookup during diagnostics, code actions, and hover.
+func WithDescriptorCache(dc *plugin.DescriptorCache) ServerOption {
+	return func(s *Server) {
+		s.descriptorCache = dc
+	}
+}
+
 // NewServer constructs a language server. binaryName labels diagnostics and the
 // server info; version is reported to the client (may be empty). registry is
 // used by lint for provider input validation.
-func NewServer(binaryName, version string, registry *provider.Registry) *Server {
+func NewServer(binaryName, version string, registry *provider.Registry, opts ...ServerOption) *Server {
 	if binaryName == "" {
 		binaryName = settings.CliBinaryName
 	}
-	return &Server{
-		binaryName: binaryName,
-		version:    version,
-		registry:   registry,
-		docs:       NewDocumentCache(),
-		features:   defaultFeatures(),
+	s := &Server{
+		binaryName:      binaryName,
+		version:         version,
+		registry:        registry,
+		ctx:             context.Background(),
+		descriptorCache: plugin.NewDescriptorCacheFor(binaryName, 0),
+		docs:            NewDocumentCache(),
+		features:        defaultFeatures(),
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	return s
+}
+
+func (s *Server) lintOptions() []lint.Option {
+	opts := []lint.Option{
+		lint.WithDescriptorCache(plugin.OfflineDescriptorConfig{
+			DescriptorCache: s.descriptorCache,
+			BinaryName:      s.binaryName,
+		}),
+	}
+	if s.ctx != nil && official.RegistryFromContext(s.ctx) != nil {
+		opts = append(opts, lint.WithOfficialFromContext(s.ctx))
+	}
+	return opts
+}
+
+func (s *Server) lintSolution(sol *solution.Solution, filePath string) *lint.Result {
+	ctx := s.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return lint.SolutionWithContext(ctx, sol, filePath, s.registry, s.lintOptions()...)
 }
 
 // Run starts the server over stdio and blocks until the client disconnects.
@@ -204,9 +262,9 @@ func (s *Server) publish(ctx *glsp.Context, uri protocol.DocumentUri) {
 	}
 	var diags []protocol.Diagnostic
 	if entry.Sol != nil {
-		diags = diagnosticsFromSolution(entry.Sol, entry.Raw, uriToPath(uri), s.binaryName, s.registry)
+		diags = diagnosticsFromSolutionWithContext(s.ctx, entry.Sol, entry.Raw, uriToPath(uri), s.binaryName, s.registry, s.lintOptions()...)
 	} else {
-		diags = Diagnostics(entry.Raw, uriToPath(uri), s.binaryName, s.registry)
+		diags = DiagnosticsWithContext(s.ctx, entry.Raw, uriToPath(uri), s.binaryName, s.registry, s.lintOptions()...)
 	}
 	ctx.Notify(protocol.ServerTextDocumentPublishDiagnostics, protocol.PublishDiagnosticsParams{
 		URI:         uri,

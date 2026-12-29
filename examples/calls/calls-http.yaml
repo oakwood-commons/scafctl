@@ -82,6 +82,7 @@ spec:
               path: widgets
 
     # A POST call site: overrides method, token, and supplies a body.
+    # scafctl-lint-ignore: http-mutating-in-resolver
     createWidget:
       description: POST /widgets with an auth token and a JSON body.
       type: any

@@ -30,6 +30,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/fs"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/paths"
+	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
@@ -105,13 +106,36 @@ type providerLookup interface {
 	Has(name string) bool
 }
 
+// OfflineDescriptorLookup resolves a provider Descriptor from an offline
+// cache (such as plugin.DescriptorCache) for a plugin dependency without
+// spawning plugin subprocesses or performing network I/O.
+type OfflineDescriptorLookup func(ctx context.Context, dep solution.PluginDependency) *provider.Descriptor
+
 type options struct {
-	official official.View
-	strict   bool
+	official           official.View
+	strict             bool
+	offlineDescriptors OfflineDescriptorLookup
 }
 
 // Option configures Solution.
 type Option func(*options)
+
+// WithOfflineDescriptors supplies an offline descriptor resolver consulted for
+// declared or official providers that are not registered in the host registry.
+func WithOfflineDescriptors(lookup OfflineDescriptorLookup) Option {
+	return func(o *options) {
+		o.offlineDescriptors = lookup
+	}
+}
+
+// WithDescriptorCache configures lint to consult plugin.DescriptorCache
+// offline for declared and official providers not present in the host registry,
+// honoring Fetcher.DescriptorCacheAllowed and bundle.plugins version pins.
+func WithDescriptorCache(cfg plugin.OfflineDescriptorConfig) Option {
+	return WithOfflineDescriptors(func(ctx context.Context, dep solution.PluginDependency) *provider.Descriptor {
+		return plugin.ResolveOfflineDescriptor(ctx, dep, cfg)
+	})
+}
 
 // WithOfficial sets the official providers: the provider short names that
 // resolve implicitly from the official catalog, so they need no
@@ -169,7 +193,7 @@ func SolutionWithContext(ctx context.Context, sol *solution.Solution, filePath s
 	// missing-provider findings in the other checks. lintProviderReferences
 	// classifies those itself, so it gets the caller's registry.
 	registered := registry
-	registry = knownProviderRegistry(registry, sol, o.official)
+	registry = solutionProviderRegistry(ctx, registry, sol, o)
 
 	result := &Result{
 		File:     filePath,
@@ -218,6 +242,7 @@ func SolutionWithContext(ctx context.Context, sol *solution.Solution, filePath s
 		lintParameterNumericMatches(sol, result)
 		lintTests(sol, filePath, result)
 		lintProviderInputs(sol, result, registry)
+		lintResolverMutations(sol, result, registry)
 		lintCredentials(sol, result)
 		lintDeprecatedFields(sol, result)
 		lintBundlePlugins(sol, result)
@@ -1872,40 +1897,115 @@ func formatWorkflowValidationLocation(valErr *action.ValidationError) string {
 	return strings.Join(parts, ".")
 }
 
+// descriptorOnlyProvider adapts a cached provider.Descriptor to
+// provider.Provider so schema- and operation-based lint rules inspect offline
+// plugin metadata without spawning a plugin process.
+type descriptorOnlyProvider struct {
+	desc *provider.Descriptor
+}
+
+func (p *descriptorOnlyProvider) Descriptor() *provider.Descriptor {
+	return p.desc
+}
+
+func (p *descriptorOnlyProvider) Execute(context.Context, any) (*provider.Output, error) {
+	return nil, errors.New("offline descriptor-only provider cannot execute")
+}
+
 // knownNamesRegistry wraps a providerLookup and adds a set of provider names
 // known to resolve at runtime. Has() returns true for those names even if the
 // underlying registry does not have them; Get() and DescriptorLookup()
-// delegate unchanged.
+// consult the inner registry first and fall back to offline cached descriptors.
 type knownNamesRegistry struct {
-	inner providerLookup
-	known map[string]bool
+	inner   providerLookup
+	known   map[string]bool
+	offline map[string]provider.Provider
 }
 
 func (r *knownNamesRegistry) Get(name string) (provider.Provider, bool) {
-	return r.inner.Get(name)
+	if p, ok := r.inner.Get(name); ok {
+		return p, true
+	}
+	if p, ok := r.offline[name]; ok {
+		return p, true
+	}
+	return nil, false
 }
 
 func (r *knownNamesRegistry) Has(name string) bool {
-	return r.inner.Has(name) || r.known[name]
+	if r.inner.Has(name) || r.known[name] {
+		return true
+	}
+	_, ok := r.offline[name]
+	return ok
 }
 
 func (r *knownNamesRegistry) DescriptorLookup() provider.DescriptorLookup {
-	return r.inner.DescriptorLookup()
+	innerLookup := r.inner.DescriptorLookup()
+	if len(r.offline) == 0 {
+		return innerLookup
+	}
+	return func(name string) *provider.Descriptor {
+		if innerLookup != nil {
+			if desc := innerLookup(name); desc != nil {
+				return desc
+			}
+		}
+		if p, ok := r.offline[name]; ok && p != nil {
+			return p.Descriptor()
+		}
+		return nil
+	}
 }
 
-// knownProviderRegistry wraps registry so that Has() also reports every
-// provider name declared in sol.Bundle.Plugins and every official provider.
-// This suppresses missing-provider findings for providers fetched at runtime
-// without mutating the caller's registry.
-func knownProviderRegistry(registry providerLookup, sol *solution.Solution, off official.View) providerLookup {
+func solutionProviderRegistry(ctx context.Context, registry providerLookup, sol *solution.Solution, o options) providerLookup {
 	known := declaredProviderNames(sol)
-	for _, name := range off.Names() {
+	for _, name := range o.official.Names() {
 		known[name] = true
 	}
-	if len(known) == 0 {
+
+	var offline map[string]provider.Provider
+	if o.offlineDescriptors != nil && sol != nil {
+		declaredDeps := make(map[string]solution.PluginDependency)
+		for _, p := range sol.Bundle.Plugins {
+			if (p.Kind == "" || p.Kind == solution.PluginKindProvider) && p.LocalName() != "" {
+				declaredDeps[p.LocalName()] = p
+			}
+		}
+		for _, name := range sol.ReferencedProviderNames() {
+			if name == "" {
+				continue
+			}
+			if _, hasImpl := registry.Get(name); hasImpl {
+				continue
+			}
+			var (
+				dep    solution.PluginDependency
+				hasDep bool
+			)
+			if d, declared := declaredDeps[name]; declared {
+				dep, hasDep = d, true
+			} else if !o.strict {
+				if offProv, avail := o.official.Lookup(name); avail == official.Available {
+					dep, hasDep = offProv.ToPluginDependency(), true
+				}
+			}
+			if !hasDep {
+				continue
+			}
+			if desc := o.offlineDescriptors(ctx, dep); desc != nil {
+				if offline == nil {
+					offline = make(map[string]provider.Provider)
+				}
+				offline[name] = &descriptorOnlyProvider{desc: desc}
+			}
+		}
+	}
+
+	if len(known) == 0 && len(offline) == 0 {
 		return registry
 	}
-	return &knownNamesRegistry{inner: registry, known: known}
+	return &knownNamesRegistry{inner: registry, known: known, offline: offline}
 }
 
 // declaredProviderNames returns the local names of the provider entries in
@@ -1913,7 +2013,7 @@ func knownProviderRegistry(registry providerLookup, sol *solution.Solution, off 
 func declaredProviderNames(sol *solution.Solution) map[string]bool {
 	declared := make(map[string]bool)
 	for _, p := range sol.Bundle.Plugins {
-		if p.Kind == solution.PluginKindProvider && p.LocalName() != "" {
+		if (p.Kind == "" || p.Kind == solution.PluginKindProvider) && p.LocalName() != "" {
 			declared[p.LocalName()] = true
 		}
 	}

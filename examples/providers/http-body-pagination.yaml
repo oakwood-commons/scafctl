@@ -44,6 +44,7 @@ spec:
                 stopWhen: "size(body.data.items.results) == 0"
 
     # Elasticsearch offset pagination with bodyTemplate
+    # scafctl-lint-ignore: http-mutating-in-resolver
     elasticsearchResults:
       description: Fetch all search results from Elasticsearch using offset-based body pagination
       type: any
@@ -88,6 +89,7 @@ spec:
                 stopWhen: "body.data.viewer.repositories.pageInfo.hasNextPage == false"
 
     # bodyTemplate returning a map (auto-marshaled to JSON)
+    # scafctl-lint-ignore: http-mutating-in-resolver
     mapBodyTemplate:
       description: Demonstrates bodyTemplate returning a map instead of a string
       type: any

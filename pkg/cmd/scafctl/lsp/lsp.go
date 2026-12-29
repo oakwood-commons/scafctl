@@ -6,6 +6,7 @@
 package lsp
 
 import (
+	"context"
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
@@ -52,19 +53,7 @@ func CommandLsp(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx := settings.IntoContext(cmd.Context(), cliParams)
-			ctx = logger.WithLogger(ctx, logger.FromContext(cmd.Context()))
-
-			// Best-effort registry; lint degrades gracefully without it.
-			registry, _ := builtin.DefaultRegistry(ctx)
-
-			// Report the embedder's version when embedded, else the engine build.
-			version := cliParams.EmbedderVersion
-			if version == "" {
-				version = settings.VersionInformation.BuildVersion
-			}
-			server := pkglsp.NewServer(cliParams.BinaryName, version, registry)
-			return server.Run()
+			return newLSPServer(cmd.Context(), cliParams).Run()
 		},
 	}
 
@@ -75,4 +64,22 @@ func CommandLsp(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string
 	cmd.AddCommand(commandDocumentSelectors(cliParams, ioStreams))
 
 	return cmd
+}
+
+func newLSPServer(cmdCtx context.Context, cliParams *settings.Run) *pkglsp.Server {
+	if cmdCtx == nil {
+		cmdCtx = context.Background()
+	}
+	ctx := settings.IntoContext(cmdCtx, cliParams)
+	ctx = logger.WithLogger(ctx, logger.FromContext(cmdCtx))
+
+	// Best-effort registry; lint degrades gracefully without it.
+	registry, _ := builtin.DefaultRegistry(ctx)
+
+	// Report the embedder's version when embedded, else the engine build.
+	version := cliParams.EmbedderVersion
+	if version == "" {
+		version = settings.VersionInformation.BuildVersion
+	}
+	return pkglsp.NewServer(cliParams.BinaryName, version, registry, pkglsp.WithServerContext(ctx))
 }

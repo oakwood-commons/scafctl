@@ -4,12 +4,15 @@
 package lsp
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/oakwood-commons/scafctl/pkg/concepts"
+	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/refindex"
 	"github.com/oakwood-commons/scafctl/pkg/schema"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
@@ -59,7 +62,7 @@ func (s *Server) hoverMarkdown(entry *DocEntry, cc CursorContext, pos protocol.P
 	case CursorSymbolRef:
 		return symbolHover(entry, cc.Ref)
 	case CursorProviderName:
-		return s.providerHover(cc)
+		return s.providerHover(entry, cc)
 	case CursorCEL, CursorTemplate:
 		// Only bare function-name tokens (no reference prefix) have function
 		// metadata; a prefixed token is a data/resolver reference.
@@ -127,18 +130,21 @@ func symbolDescription(sol *solution.Solution, kind refindex.SymbolKind, name st
 }
 
 // providerHover renders a provider descriptor's identity, description, and input
-// schema summary. Returns "" when the provider is unknown or the registry is
-// unavailable.
-func (s *Server) providerHover(cc CursorContext) string {
-	if s.registry == nil || cc.Node == nil {
+// schema summary. Returns "" when the provider is unknown or no descriptor is
+// available from the registry or offline descriptor cache.
+func (s *Server) providerHover(entry *DocEntry, cc CursorContext) string {
+	if cc.Node == nil {
 		return ""
 	}
 	name := cc.Node.Value
-	p, ok := s.registry.Get(name)
-	if !ok {
+	var sol *solution.Solution
+	if entry != nil {
+		sol = entry.Sol
+	}
+	d := s.lookupProviderDescriptor(sol, name)
+	if d == nil {
 		return ""
 	}
-	d := p.Descriptor()
 	var b strings.Builder
 	// Lead with the canonical registry name -- the identifier the user typed in
 	// YAML -- and fold in the friendly display name when it differs.
@@ -155,6 +161,46 @@ func (s *Server) providerHover(cc CursorContext) string {
 		b.WriteString(summary)
 	}
 	return b.String()
+}
+
+func (s *Server) lookupProviderDescriptor(sol *solution.Solution, name string) *provider.Descriptor {
+	if name == "" {
+		return nil
+	}
+	if s.registry != nil {
+		if p, ok := s.registry.Get(name); ok && p != nil {
+			return p.Descriptor()
+		}
+	}
+	ctx := s.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var (
+		dep    solution.PluginDependency
+		hasDep bool
+	)
+	if sol != nil {
+		for _, p := range sol.Bundle.Plugins {
+			if (p.Kind == "" || p.Kind == solution.PluginKindProvider) && p.LocalName() == name {
+				dep, hasDep = p, true
+				break
+			}
+		}
+	}
+	if !hasDep {
+		off := official.ViewFromContext(ctx)
+		if offProv, avail := off.Lookup(name); avail == official.Available {
+			dep, hasDep = offProv.ToPluginDependency(), true
+		}
+	}
+	if !hasDep {
+		return nil
+	}
+	return plugin.ResolveOfflineDescriptor(ctx, dep, plugin.OfflineDescriptorConfig{
+		DescriptorCache: s.descriptorCache,
+		BinaryName:      s.binaryName,
+	})
 }
 
 // providerInputSummary lists a provider's input properties (name, type, required

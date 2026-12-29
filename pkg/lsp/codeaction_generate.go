@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/oakwood-commons/scafctl/pkg/lint"
 	"github.com/oakwood-commons/scafctl/pkg/refactor"
 	protocol "github.com/tliron/glsp/protocol_3_16"
 	"gopkg.in/yaml.v3"
@@ -83,7 +82,7 @@ func (s *Server) createMissingResolverActions(entry *DocEntry, params *protocol.
 	}
 	docPath := uriToPath(params.TextDocument.URI)
 	solPath := entry.Sol.GetPath()
-	result := lint.Solution(entry.Sol, docPath, s.registry)
+	result := s.lintSolution(entry.Sol, docPath)
 
 	var actions []protocol.CodeAction
 	seen := make(map[string]bool)

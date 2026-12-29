@@ -1199,6 +1199,11 @@ func (p *Pool) spawn(ctx, reqCtx context.Context, entry *poolEntry, cancel conte
 				"plugin", entry.dep.DisplayName(), "provider", provName, "error", cErr)
 		}
 		registered = append(registered, provName)
+		var binName string
+		if f := p.poolFetcher(); f != nil {
+			binName = f.binaryName
+		}
+		persistDefaultPluginDescriptor(reqCtx, p.poolFetcher(), binName, result.Path, provName, wrapper.Descriptor())
 	}
 
 	p.mu.Lock()

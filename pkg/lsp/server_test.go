@@ -5,9 +5,17 @@ package lsp
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
+	"github.com/Masterminds/semver/v3"
+	"github.com/adrg/xdg"
+	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/oakwood-commons/scafctl/pkg/config"
+	"github.com/oakwood-commons/scafctl/pkg/plugin"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
+	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -331,4 +339,151 @@ func TestServer_InitializeAdvertisesNavigationCapabilities(t *testing.T) {
 	require.True(t, ok, "rename should advertise prepare support")
 	require.NotNil(t, rename.PrepareProvider)
 	assert.True(t, *rename.PrepareProvider)
+}
+
+func TestServer_DidOpenPublishesCachedPluginDiagnostics(t *testing.T) {
+	tmpRoot := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmpRoot, "xdg-cache"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpRoot, "xdg-config"))
+	xdg.Reload()
+	t.Cleanup(xdg.Reload)
+
+	const bin = "lspservertest"
+	pCache := plugin.NewCache(settings.PluginCacheDirFor(bin))
+	binPath, err := pCache.Put("acme-srv", "1.0.0", plugin.CurrentPlatform(), []byte("non-executable-stub"))
+	require.NoError(t, err)
+
+	descCache := plugin.NewDescriptorCache(t.TempDir(), 0)
+	require.NoError(t, descCache.PutForBinary("acme-srv", binPath, provider.Descriptor{
+		Name:            "acme-srv",
+		APIVersion:      "v1",
+		Version:         semver.MustParse("1.0.0"),
+		Description:     "Acme server test",
+		Capabilities:    []provider.Capability{provider.CapabilityFrom, provider.CapabilityAction},
+		WriteOperations: []string{"apply"},
+		Schema: schemahelper.ObjectSchema([]string{"operation"}, map[string]*jsonschema.Schema{
+			"operation": schemahelper.StringProp("Operation", schemahelper.WithEnum("read", "apply")),
+		}),
+	}))
+
+	reg, err := builtin.DefaultRegistry(context.Background())
+	require.NoError(t, err)
+	s := NewServer(
+		bin,
+		"test",
+		reg,
+		WithServerContext(config.WithConfig(context.Background(), &config.Config{})),
+		WithDescriptorCache(descCache),
+	)
+
+	var method string
+	var params protocol.PublishDiagnosticsParams
+	ctx := captureContext(&method, &params)
+
+	require.NoError(t, s.didOpen(ctx, &protocol.DidOpenTextDocumentParams{
+		TextDocument: protocol.TextDocumentItem{
+			URI: "file:///cached.yaml",
+			Text: `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: cached-srv
+bundle:
+  plugins:
+    - name: acme-srv
+      kind: provider
+      version: "^1.0.0"
+spec:
+  resolvers:
+    ext:
+      description: cached plugin write
+      resolve:
+        with:
+          - provider: acme-srv
+            inputs:
+              operation: apply
+              badInput: 123
+`,
+		},
+	}))
+
+	codes := make(map[string]bool)
+	for _, d := range params.Diagnostics {
+		if d.Code != nil {
+			if code, ok := d.Code.Value.(string); ok {
+				codes[code] = true
+			}
+		}
+	}
+	assert.True(t, codes["write-operation-in-resolver"])
+	assert.True(t, codes["unknown-provider-input"])
+}
+
+func TestServer_DefaultNewServerDoesNotPanicWithOmittedPluginKind(t *testing.T) {
+	tmpRoot := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmpRoot, "xdg-cache"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpRoot, "xdg-config"))
+	xdg.Reload()
+	t.Cleanup(xdg.Reload)
+
+	const bin = "lspdefault"
+	pCache := plugin.NewCache(settings.PluginCacheDirFor(bin))
+	binPath, err := pCache.Put("acme-srv-nokind", "1.0.0", plugin.CurrentPlatform(), []byte("non-executable-stub"))
+	require.NoError(t, err)
+
+	descCache := plugin.NewDescriptorCacheFor(bin, 0)
+	require.NoError(t, descCache.PutForBinary("acme-srv-nokind", binPath, provider.Descriptor{
+		Name:            "acme-srv-nokind",
+		APIVersion:      "v1",
+		Version:         semver.MustParse("1.0.0"),
+		Description:     "Acme omitted kind",
+		Capabilities:    []provider.Capability{provider.CapabilityFrom, provider.CapabilityAction},
+		WriteOperations: []string{"apply"},
+		Schema: schemahelper.ObjectSchema([]string{"operation"}, map[string]*jsonschema.Schema{
+			"operation": schemahelper.StringProp("Operation", schemahelper.WithEnum("read", "apply")),
+		}),
+	}))
+
+	reg, err := builtin.DefaultRegistry(context.Background())
+	require.NoError(t, err)
+	// 3-arg constructor matching cmd/lsp wiring without WithServerContext.
+	s := NewServer(bin, "test", reg)
+
+	var method string
+	var params protocol.PublishDiagnosticsParams
+	ctx := captureContext(&method, &params)
+
+	const doc = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: cached-nokind
+bundle:
+  plugins:
+    - name: acme-srv-nokind
+      version: "^1.0.0"
+spec:
+  resolvers:
+    ext:
+      description: cached plugin with omitted kind
+      resolve:
+        with:
+          - provider: acme-srv-nokind
+            inputs:
+              operation: apply
+`
+	require.NoError(t, s.didOpen(ctx, &protocol.DidOpenTextDocumentParams{
+		TextDocument: protocol.TextDocumentItem{
+			URI:  "file:///cached-nokind.yaml",
+			Text: doc,
+		},
+	}))
+
+	codes := make(map[string]bool)
+	for _, d := range params.Diagnostics {
+		if d.Code != nil {
+			if code, ok := d.Code.Value.(string); ok {
+				codes[code] = true
+			}
+		}
+	}
+	assert.True(t, codes["write-operation-in-resolver"])
 }

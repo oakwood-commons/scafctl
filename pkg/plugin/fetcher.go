@@ -1767,6 +1767,7 @@ func RegisterFetchedPlugins(ctx context.Context, registry *provider.Registry, re
 						"error", err)
 				}
 			}
+			persistDefaultPluginDescriptor(ctx, nil, "", r.Path, providerName, wrapper.Descriptor())
 		}
 
 		clients = append(clients, client)
@@ -1899,6 +1900,7 @@ func RegisterFetchedVersionedPlugins(
 						"error", err)
 				}
 			}
+			persistDefaultPluginDescriptor(ctx, nil, "", r.Path, providerName, wrapper.Descriptor())
 		}
 
 		clients = append(clients, NewVersionedClient(client, r.Version, r.Catalog))

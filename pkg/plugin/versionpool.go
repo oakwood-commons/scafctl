@@ -691,6 +691,23 @@ func (vp *VersionPool) startAndRegister(ctx context.Context, entry *poolEntry, r
 		vp.logger.V(1).Info("plugin spawn failed", "plugin", entry.id.Name(), "error", spawnErr)
 		return
 	}
+	if getter, ok := vp.registry.(interface {
+		GetExternal(string, ...provider.VersionedRegistryOptionFunc) (provider.Provider, bool)
+	}); ok {
+		idOpts := []provider.VersionedRegistryOptionFunc{
+			provider.WithCatalogName(entry.id.Catalog()),
+			provider.WithRegistrationVersion(entry.version),
+		}
+		var fetcher *Fetcher
+		if f, isFetcher := vp.fetcher.(*Fetcher); isFetcher {
+			fetcher = f
+		}
+		for _, provName := range registered {
+			if p, found := getter.GetExternal(provName, idOpts...); found && p != nil {
+				persistDefaultPluginDescriptor(ctx, fetcher, "", result.Path, provName, p.Descriptor())
+			}
+		}
+	}
 	span.SetAttributes(attrProvidersRegistered.Int(len(registered)))
 
 	entry.mu.Lock()
