@@ -10,6 +10,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
+	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/output"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 )
@@ -32,7 +33,9 @@ func NewProgressReporter(w io.Writer, total int) *ProgressReporter {
 		output.WithProgressMode(mode),
 		output.WithTotal(total),
 		output.WithLabel("Resolving"),
+		output.WithItemNoun("resolver", "resolvers"),
 		output.WithCommitCompleted(false),
+		output.WithShowConditionSkips(true),
 	)
 	return NewProgressReporterWithRenderer(r, total)
 }
@@ -95,12 +98,20 @@ func (p *ProgressReporter) Failed(resolverName string, _ error) {
 	})
 }
 
-// Skipped marks a resolver as skipped (e.g., due to a when condition).
+// Skipped marks a resolver as skipped due to a when condition.
 func (p *ProgressReporter) Skipped(resolverName string) {
+	p.SkippedWithReason(resolverName, resolver.SkipReasonCondition)
+}
+
+// SkippedWithReason marks a resolver as skipped with the given skip reason.
+func (p *ProgressReporter) SkippedWithReason(resolverName, reason string) {
+	if reason == "" {
+		reason = resolver.SkipReasonCondition
+	}
 	p.renderer.Emit(output.ProgressEvent{
 		Kind:   output.ProgressEventItemSkipped,
 		Name:   resolverName,
-		Reason: "condition",
+		Reason: reason,
 	})
 }
 
@@ -144,6 +155,13 @@ func (c *ProgressCallback) OnResolverFailed(resolverName string, err error) {
 func (c *ProgressCallback) OnResolverSkipped(resolverName string) {
 	c.reporter.Skipped(resolverName)
 }
+
+// OnResolverSkippedWithReason is called when a resolver is skipped with an explicit reason.
+func (c *ProgressCallback) OnResolverSkippedWithReason(resolverName, reason string) {
+	c.reporter.SkippedWithReason(resolverName, reason)
+}
+
+var _ resolver.SkipReasonProgressCallback = (*ProgressCallback)(nil)
 
 type actionProgressSetup struct {
 	writer        *writer.Writer

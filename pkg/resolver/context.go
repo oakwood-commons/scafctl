@@ -101,6 +101,14 @@ func (c *Context) SetResult(name string, result *ExecutionResult) {
 	c.results.Store(name, result)
 }
 
+// SetSkippedResult records execution metadata for a skipped resolver without
+// storing a value in the evaluation data map, keeping skipped resolvers
+// absent from _ while surfacing their status and phase in execution results.
+func (c *Context) SetSkippedResult(name string, result *ExecutionResult) {
+	c.data.Delete(name)
+	c.results.Store(name, result)
+}
+
 // SetContextVar stores an engine-injected context variable in the evaluation
 // data map without recording an ExecutionResult entry, keeping snapshots and
 // resolver result enumerations free of host-specific context keys.

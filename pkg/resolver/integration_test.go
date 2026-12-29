@@ -295,11 +295,12 @@ func TestIntegration_ConditionalExecution(t *testing.T) {
 		assert.True(t, ok)
 		assert.Equal(t, "always-runs", alwaysVal)
 
-		// conditional should be skipped - may not have a result if skipped at resolver level
+		// conditional should record ExecutionStatusSkipped in results while staying absent from _
 		conditionalResult, ok := result.GetResult("conditional")
-		if ok && conditionalResult != nil {
-			assert.Equal(t, ExecutionStatusSkipped, conditionalResult.Status)
-		}
+		require.True(t, ok)
+		require.NotNil(t, conditionalResult)
+		assert.Equal(t, ExecutionStatusSkipped, conditionalResult.Status)
+		assert.Equal(t, 1, conditionalResult.Phase)
 		// Verify the value is not set
 		_, hasValue := result.Get("conditional")
 		assert.False(t, hasValue, "conditional should not have a value when skipped")

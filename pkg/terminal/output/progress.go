@@ -355,12 +355,36 @@ func WithLabel(label string) LiveRendererOption {
 	}
 }
 
-// WithCommitCompleted controls whether non-verbose completed items commit a
-// scrollback line above the pinned spinner. Setting false produces a transient
-// spinner that erases cleanly on completion while still surfacing failures.
+// WithCommitCompleted controls whether non-verbose completed and failed items
+// commit a scrollback line above the pinned spinner in TTY mode. Setting false
+// produces a transient spinner that erases cleanly on completion so callers can
+// emit their own summary afterward, while plain and verbose modes still print
+// per-item lines.
 func WithCommitCompleted(commit bool) LiveRendererOption {
 	return func(r *LiveRenderer) {
 		r.commitCompleted = commit
+	}
+}
+
+// WithShowConditionSkips controls whether condition-based item skips
+// (Reason: "condition") emit a scrollback line in non-verbose plain progress
+// mode. By default they stay hidden unless --verbose is enabled.
+func WithShowConditionSkips(show bool) LiveRendererOption {
+	return func(r *LiveRenderer) {
+		r.showConditionSkips = show
+	}
+}
+
+// WithItemNoun overrides the singular and plural nouns used in summary notices
+// such as collapsed dependency-failed skip messages (defaults to "action" / "actions").
+func WithItemNoun(singular, plural string) LiveRendererOption {
+	return func(r *LiveRenderer) {
+		if s := strings.TrimSpace(singular); s != "" {
+			r.itemSingular = s
+		}
+		if p := strings.TrimSpace(plural); p != "" {
+			r.itemPlural = p
+		}
 	}
 }
 
@@ -421,7 +445,10 @@ type LiveRenderer struct {
 	quiet              bool
 	total              int
 	label              string
+	itemSingular       string
+	itemPlural         string
 	commitCompleted    bool
+	showConditionSkips bool
 	antiFlickerDelay   time.Duration
 	spinnerInterval    time.Duration
 	streamLullDuration time.Duration
@@ -820,7 +847,11 @@ func (r *LiveRenderer) handleItemFailedLocked(ev ProgressEvent) {
 	if !isNestedItem(ev.Name) {
 		r.rootDone++
 	}
-	r.printedFailure = true
+
+	emitFailureLine := r.commitCompleted || r.mode == ProgressModePlain || r.verbose
+	if emitFailureLine {
+		r.printedFailure = true
+	}
 
 	var group *forEachGroup
 	if !r.verbose {
@@ -837,7 +868,7 @@ func (r *LiveRenderer) handleItemFailedLocked(ev ProgressEvent) {
 		errText = ev.Err.Error()
 	}
 
-	if r.out != nil {
+	if r.out != nil && emitFailureLine {
 		var body string
 		if errText != "" {
 			body = fmt.Sprintf("%s (%s): %s", safeName, formatProgressElapsed(elapsed), r.dialect.SanitizeMultiline(errText))
@@ -852,6 +883,8 @@ func (r *LiveRenderer) handleItemFailedLocked(ev ProgressEvent) {
 				}
 			}
 		}
+	} else {
+		r.refreshOrClearSpinnerLocked()
 	}
 
 	r.forceCloseGroupLocked()
@@ -901,9 +934,15 @@ func (r *LiveRenderer) handleItemSkippedLocked(ev ProgressEvent) {
 		}
 	}
 
+	emitted := false
 	switch reason {
 	case skipReasonCondition:
-		// Condition-based skips are hidden unless --verbose is enabled.
+		// Condition-based skips stay hidden by default unless opted into or --verbose is enabled.
+		if group == nil && r.showConditionSkips && r.shouldEmitCompletedLineLocked() {
+			safeName := r.dialect.SanitizeInline(ev.Name)
+			r.commitLineLocked(r.formatSkipLine(fmt.Sprintf("%s (condition false)", safeName)))
+			emitted = true
+		}
 	case skipReasonDependencyFailed:
 		r.depFailedSkipped = append(r.depFailedSkipped, ev.Name)
 	default:
@@ -914,11 +953,14 @@ func (r *LiveRenderer) handleItemSkippedLocked(ev ProgressEvent) {
 			} else {
 				r.commitLineLocked(r.formatSkipLine(safeName))
 			}
+			emitted = true
 		}
 	}
 
 	if group != nil && group.total > 0 && group.doneCount() >= group.total {
 		r.flushForEachGroupLocked(group)
+	} else if !emitted {
+		r.refreshOrClearSpinnerLocked()
 	}
 }
 
@@ -929,7 +971,11 @@ func (r *LiveRenderer) handleItemTimeoutLocked(ev ProgressEvent) {
 	if !isNestedItem(ev.Name) {
 		r.rootDone++
 	}
-	r.printedFailure = true
+
+	emitFailureLine := r.commitCompleted || r.mode == ProgressModePlain || r.verbose
+	if emitFailureLine {
+		r.printedFailure = true
+	}
 
 	var group *forEachGroup
 	if !r.verbose {
@@ -941,8 +987,10 @@ func (r *LiveRenderer) handleItemTimeoutLocked(ev ProgressEvent) {
 	}
 
 	safeName := r.dialect.SanitizeInline(ev.Name)
-	if r.out != nil {
+	if r.out != nil && emitFailureLine {
 		r.commitLineLocked(r.formatErrorLine(fmt.Sprintf("timeout: %s (after %s)", safeName, formatProgressElapsed(elapsed))))
+	} else {
+		r.refreshOrClearSpinnerLocked()
 	}
 	r.forceCloseGroupLocked()
 
@@ -956,6 +1004,17 @@ func (r *LiveRenderer) handleItemTimeoutLocked(ev ProgressEvent) {
 
 	if group != nil && group.total > 0 && group.doneCount() >= group.total {
 		r.flushForEachGroupLocked(group)
+	}
+}
+
+func (r *LiveRenderer) refreshOrClearSpinnerLocked() {
+	if r.mode != ProgressModeTTY || !r.spinnerVisible {
+		return
+	}
+	if r.hasActiveLocked() && !r.streamPaused && !r.stopped && r.spinnerArmed {
+		r.drawSpinnerLocked()
+	} else {
+		r.clearSpinnerLocked()
 	}
 }
 
@@ -1105,9 +1164,15 @@ func (r *LiveRenderer) emitCollapsedDepFailedLocked() {
 	if r.verbose || len(r.depFailedSkipped) == 0 || !r.shouldEmitProgressLocked() {
 		return
 	}
-	noun := "actions"
+	noun := r.itemPlural
+	if noun == "" {
+		noun = "actions"
+	}
 	if len(r.depFailedSkipped) == 1 {
-		noun = "action"
+		noun = r.itemSingular
+		if noun == "" {
+			noun = "action"
+		}
 	}
 	msg := fmt.Sprintf("%d downstream %s skipped (use --verbose for full list)", len(r.depFailedSkipped), noun)
 	r.commitLineLocked(r.formatSkipLine(msg))

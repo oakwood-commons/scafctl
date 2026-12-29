@@ -218,6 +218,29 @@ func DiagnosticsFromError(err error) []ResolverDiagnostic {
 		}}
 	}
 
+	var aggDef *resolver.AggregatedDeferredValidationError
+	if errors.As(err, &aggDef) {
+		diags := make([]ResolverDiagnostic, 0, len(aggDef.Failures))
+		for _, rf := range aggDef.Failures {
+			msg := ""
+			if len(rf.Failures) == 1 {
+				msg = rf.Failures[0].Error()
+			} else if len(rf.Failures) > 1 {
+				ve := &resolver.AggregatedValidationError{
+					ResolverName: rf.ResolverName,
+					Failures:     rf.Failures,
+					Sensitive:    rf.Sensitive,
+				}
+				msg = ve.Error()
+			}
+			diags = append(diags, ResolverDiagnostic{
+				Resolver: rf.ResolverName,
+				Message:  msg,
+			})
+		}
+		return diags
+	}
+
 	return []ResolverDiagnostic{{Message: err.Error()}}
 }
 
@@ -321,6 +344,10 @@ func isValidationFailure(err error) bool {
 	}
 	var aggVal *resolver.AggregatedValidationError
 	if errors.As(err, &aggVal) {
+		return true
+	}
+	var aggDef *resolver.AggregatedDeferredValidationError
+	if errors.As(err, &aggDef) {
 		return true
 	}
 	var execErr *resolver.ExecutionError
@@ -488,7 +515,7 @@ func Resolvers(
 		}
 		if result.Status == resolver.ExecutionStatusSuccess {
 			resolverData[name] = result.Value
-		} else if cfg.NonFatalValidation && result.Value != nil {
+		} else if cfg.NonFatalValidation && result.Status != resolver.ExecutionStatusSkipped && result.Value != nil {
 			resolverData[name] = result.Value
 		}
 	}

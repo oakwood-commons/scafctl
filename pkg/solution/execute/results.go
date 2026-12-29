@@ -384,7 +384,7 @@ func BuildProviderSummary(
 		}
 		ps.count++
 
-		if hasResult {
+		if hasResult && result.Status != resolver.ExecutionStatusSkipped {
 			if result.ProviderVersion != "" {
 				if ps.version == "" {
 					ps.version = result.ProviderVersion

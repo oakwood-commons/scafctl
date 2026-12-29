@@ -46,6 +46,13 @@ type RegistryInterface interface {
 	DescriptorLookup() DescriptorLookup
 }
 
+const (
+	// SkipReasonCondition indicates a resolver was skipped because its when condition evaluated to false.
+	SkipReasonCondition = "condition"
+	// SkipReasonDependencyFailed indicates a resolver was skipped because a dependency failed.
+	SkipReasonDependencyFailed = "dependency-failed"
+)
+
 // ProgressCallback is an interface for receiving execution progress events.
 // Implementations can use this to display progress bars, log events, etc.
 type ProgressCallback interface {
@@ -56,8 +63,27 @@ type ProgressCallback interface {
 	OnResolverComplete(resolverName string, elapsed time.Duration)
 	// OnResolverFailed is called when a resolver fails
 	OnResolverFailed(resolverName string, err error)
-	// OnResolverSkipped is called when a resolver is skipped due to when condition
+	// OnResolverSkipped is called when a resolver is skipped
 	OnResolverSkipped(resolverName string)
+}
+
+// SkipReasonProgressCallback is an optional extension of ProgressCallback that
+// receives the structured reason a resolver was skipped (such as
+// SkipReasonCondition or SkipReasonDependencyFailed).
+type SkipReasonProgressCallback interface {
+	ProgressCallback
+	OnResolverSkippedWithReason(resolverName, reason string)
+}
+
+func (e *Executor) notifyResolverSkipped(resolverName, reason string) {
+	if e.progressCallback == nil {
+		return
+	}
+	if cb, ok := e.progressCallback.(SkipReasonProgressCallback); ok {
+		cb.OnResolverSkippedWithReason(resolverName, reason)
+		return
+	}
+	e.progressCallback.OnResolverSkipped(resolverName)
 }
 
 // Executor executes resolvers in phases with concurrency control
@@ -383,11 +409,10 @@ func (e *Executor) Execute(ctx context.Context, resolvers []*Resolver, params ma
 			continue
 		}
 		// A seeded resolver that was skipped must stay absent from _ (the
-		// resolver context map), mirroring the executor's own skipped handling
-		// (see executeResolver's completion block). Injecting it would leak a
-		// skipped value into _ and break `has(_.name)` expectations.
+		// resolver context map), while preserving its metadata in results.
 		if seeded.Status == ExecutionStatusSkipped {
-			lgr.V(1).Info("skipped seeded resolver result — kept absent from context", "resolver", name)
+			resolverCtx.SetSkippedResult(name, seeded)
+			lgr.V(1).Info("skipped seeded resolver result — kept absent from evaluation context", "resolver", name)
 			continue
 		}
 		resolverCtx.SetResult(name, seeded)
@@ -605,9 +630,7 @@ func (e *Executor) executePhase(ctx context.Context, phase *PhaseGroup, failedRe
 					lgr.V(1).Info("skipping resolver due to failed dependency",
 						"resolver", r.Name,
 						"failedDependency", depName)
-					if e.progressCallback != nil {
-						e.progressCallback.OnResolverSkipped(r.Name)
-					}
+					e.notifyResolverSkipped(r.Name, SkipReasonDependencyFailed)
 					// Mark this resolver as failed too (it produced no value).
 					failedResolvers.Store(r.Name, failureFatal)
 					resultChan <- resolverResult{resolverName: r.Name, depSkipped: true}
@@ -821,9 +844,11 @@ func (e *Executor) executeResolver(ctx context.Context, r *Resolver, phaseNum in
 			result.Error = runTracker.RedactError(result.Error)
 		}
 
-		// Only store result in context if resolver was NOT skipped
-		// Skipped resolvers must be truly absent from _ (the resolver context map)
-		if result.Status != ExecutionStatusSkipped {
+		// Record execution metadata for every resolver, keeping skipped
+		// resolvers absent from _ (the evaluation data map).
+		if result.Status == ExecutionStatusSkipped {
+			resolverCtx.SetSkippedResult(r.Name, result)
+		} else {
 			resolverCtx.SetResult(r.Name, result)
 		}
 
@@ -923,6 +948,11 @@ func (e *Executor) executeResolver(ctx context.Context, r *Resolver, phaseNum in
 			resolverLgr.V(1).Info("resolver seeded with a failed result — propagating failure")
 			return false, result.Error
 		}
+		if seeded.Status == ExecutionStatusSkipped {
+			e.notifyResolverSkipped(r.Name, SkipReasonCondition)
+			resolverLgr.V(1).Info("resolver seeded with a skipped result — keeping skipped")
+			return true, nil
+		}
 		// A real pre-pass result always sets a status; default a missing one to
 		// success so the value is still surfaced downstream.
 		if result.Status == "" {
@@ -944,9 +974,7 @@ func (e *Executor) executeResolver(ctx context.Context, r *Resolver, phaseNum in
 			lgr.V(1).Info("skipping resolver due to when condition", "name", r.Name)
 			result.Status = ExecutionStatusSkipped
 			// Notify callback that resolver was skipped
-			if e.progressCallback != nil {
-				e.progressCallback.OnResolverSkipped(r.Name)
-			}
+			e.notifyResolverSkipped(r.Name, SkipReasonCondition)
 			return true, nil
 		}
 	}

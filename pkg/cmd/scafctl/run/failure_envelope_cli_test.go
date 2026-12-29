@@ -125,8 +125,12 @@ func TestResolverOptions_Run_ValidationFailure_TableUnchanged(t *testing.T) {
 		"table output must not inject the reserved status key")
 	assert.NotContains(t, stdout.String(), execute.DiagnosticsKey,
 		"table output must not inject the reserved diagnostics key")
+	assert.NotContains(t, stdout.String(), "name must be Alice",
+		"validation rule bullets must stay on stderr, not stdout")
 	assert.Contains(t, stderr.String(), "failed validation",
 		"diagnostics must still be rendered to stderr")
+	assert.Contains(t, stderr.String(), "name must be Alice",
+		"validation rule message must be rendered to stderr")
 }
 
 // TestValidateResolver_Run_ValidationFailure_ExitNonZeroWithEnvelope verifies
