@@ -373,7 +373,7 @@ De-duplication is:
 
 ## Linting and Validation
 
-`scafctl lint` reports call-specific problems:
+`scafctl validate` reports call-specific problems:
 
 | Rule | Severity | Meaning |
 | ------ | ---------- | --------- |

@@ -19,6 +19,8 @@ This lab folder contains the runnable solutions for inspecting and debugging res
 {{ .bin }} run resolver endpoint -f dep-demo.yaml -o json
 {{ .bin }} run resolver -f dep-demo.yaml --graph
 {{ .bin }} run resolver -f plan-aware.yaml -o json
+# phases-demo.yaml intentionally exceeds the valid port range (68000 > 65535):
+# 'run resolver' prints the value with a warning (exit 0); 'validate resolver' fails the gate (exit 2)
 {{ .bin }} run resolver -f phases-demo.yaml -o json
 {{ .bin }} validate resolver -f phases-demo.yaml -o json
 {{ .bin }} run resolver -f param-demo.yaml environment=staging -o json

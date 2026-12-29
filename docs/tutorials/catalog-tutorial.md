@@ -81,8 +81,6 @@ This solution accepts a `name` parameter (defaulting to "World") and produces a 
 
 ### Step 2: Build It into the Catalog
 
-> Note: `build` is a backward-compatible alias for `package` (e.g. `scafctl build solution` still works).
-
 ```shell
 scafctl package solution -f greeting.yaml
 ```

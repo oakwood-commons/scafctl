@@ -228,14 +228,19 @@ spec:
                 key2: 42
 ```
 
-Run with the builtin first, then with the plugin:
+Run with the builtin first, then temporarily comment out the builtin registration
+in `pkg/provider/builtin/builtin.go` and rebuild before running with
+`--plugin-dir` (builtins take priority over plugins with the same name):
 
 ~~~bash
-# Builtin output (baseline)
-scafctl run resolver -f parity-test.yaml -o json > builtin-output.json
+# Builtin output (baseline via direct provider invocation)
+scafctl run provider static value=hello -o json > builtin-output.json
 
-# Plugin output (via --plugin-dir)
-scafctl run resolver -f parity-test.yaml -o json \
+# Also verify full solution resolver execution with the builtin baseline
+scafctl run resolver -f parity-test.yaml -o json
+
+# After commenting out staticprovider in pkg/provider/builtin/builtin.go and rebuilding:
+./dist/scafctl run provider static value=hello -o json \
   --plugin-dir /tmp/scafctl-plugin-static/ > plugin-output.json
 
 # Compare
@@ -391,7 +396,8 @@ plugins:
 
 ~~~bash
 # Clear cache to force a fresh fetch
-rm -rf "$(scafctl paths cache)/plugins/static"
+CACHE_DIR="$(scafctl config paths -q -w '_.name == "Cache"' -e '_[0].path')"
+rm -rf "$CACHE_DIR/plugins/static"
 
 # Run -- auto-fetches from catalog, verifies digest, caches, and executes
 scafctl run resolver -f auto-fetch-test.yaml -o json
@@ -455,10 +461,13 @@ when extracting other providers:
 
 ### Plugin Shadowing
 
-- Builtins always take priority over plugins with the same name. During
+- Builtins always take priority over plugins with the same name (`--plugin-dir`
+  skips duplicate names while the builtin remains registered). During
   extraction testing, you must either:
-  - Temporarily comment out the builtin registration, OR
-  - Use `--plugin-dir` which bypasses catalog auto-fetch
+  - Temporarily comment out the builtin registration and rebuild the host
+    binary before running with `--plugin-dir`, OR
+  - Test the plugin under a distinct temporary provider name before restoring
+    its final name
   - The final removal in Step 10 resolves this permanently
 
 ### Digest Verification

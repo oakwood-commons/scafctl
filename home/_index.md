@@ -142,7 +142,7 @@ type: docs
 scafctl get provider
 
 # Inspect a specific provider's schema and examples
-scafctl explain provider http
+scafctl get provider http
 ```
 
 ---

@@ -473,7 +473,7 @@ The env provider enforces several security measures:
 Execute shell commands using an embedded cross-platform POSIX shell interpreter. Commands work identically on Linux, macOS, and Windows without requiring external shell binaries. Supports pipes, redirections, variable expansion, command substitution, and common coreutils on all platforms. Optionally use external shells (bash, pwsh, cmd) for platform-specific features.
 
 > [!IMPORTANT]
-> **Fallback provider (disabled by default on the API server):** Always prefer deterministic built-in and official providers (`http`, `git`, `github`, `directory`, `file`, `env`, `metadata`, `parameter`, `cel`, `validation`, `oci`, `cosign`) and native workflow control flow (`when`, `forEach`, `dependsOn`) first. Reserve `exec` for external CLI toolchains that have no dedicated provider (`go`, `npm`, `golangci-lint`, `goreleaser`, `terraform`). `scafctl lint` emits `prefer-provider-over-exec` warnings when `exec` is used as a stand-in for first-party providers.
+> **Fallback provider (disabled by default on the API server):** Always prefer deterministic built-in and official providers (`http`, `git`, `github`, `directory`, `file`, `env`, `metadata`, `parameter`, `cel`, `validation`, `oci`, `cosign`) and native workflow control flow (`when`, `forEach`, `dependsOn`) first. Reserve `exec` for external CLI toolchains that have no dedicated provider (`go`, `npm`, `golangci-lint`, `goreleaser`, `terraform`). `scafctl validate` emits `prefer-provider-over-exec` warnings when `exec` is used as a stand-in for first-party providers.
 
 ### Capabilities
 

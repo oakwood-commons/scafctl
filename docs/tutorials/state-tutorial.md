@@ -797,7 +797,7 @@ Lint rules help validate save-target configuration:
 | `state-ref-unknown` | Error | `state.enabled` or `state.load.inputs` referencing a resolver that is not defined in `spec.resolvers` (almost always a typo) |
 | `state-github-no-save-branch` | Info | GitHub save target without a save-specific `branch` input (hint for PR workflows) |
 
-Run `scafctl lint` to check your configuration.
+Run `scafctl validate` to check your configuration.
 
 ### Restrictions
 
@@ -948,7 +948,7 @@ You can make every save target `format: intent` when the intent document
 genuinely is the only state that matters (e.g. a pipeline whose entire job is
 replaying a committed intent). But it is **lossy**: immutable resolver locks
 and action fingerprints live only in the full document, which the intent
-format omits, so `scafctl lint` warns
+format omits, so `scafctl validate` warns
 (`state-requires-full-save`) whenever a solution with immutable resolvers or
 action fingerprints has no full-format save target -- and `state-requires-load`
 warns when there is also no `load` block to read the saved locks back. Prefer
@@ -1011,7 +1011,7 @@ state:
 | `immutable-without-checkpoint` | Info | Immutable resolvers and workflow actions, but no `checkpoint: true` save target |
 | `empty-state-config` | Warning | The `state` block configures neither `load` nor `save` |
 
-Run `scafctl lint` to check your configuration.
+Run `scafctl validate` to check your configuration.
 
 ---
 

@@ -459,26 +459,32 @@ Multi-operation providers (such as plugin providers exposing an `operation` inpu
 {{< shell-toggle >}}
 {{< shell-pane "bash" >}}
 ```bash
+# Pre-fetch the official plugin provider so its full descriptor is cached locally
+scafctl plugins install github --kind provider
+
 # View all operations and schema for a cached plugin provider
 scafctl get provider github
 
 # Inspect a single operation's input/output schemas and examples
 scafctl get provider github --operation create_issue
 
-# Filter write operations as JSON using a CEL expression
-scafctl get provider github -o json -e "_.operations.filter(o, o.isWrite)"
+# List write operations as JSON using a CEL expression
+scafctl get provider github -o json -e "_.writeOperations"
 ```
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
 ```powershell
+# Pre-fetch the official plugin provider so its full descriptor is cached locally
+scafctl plugins install github --kind provider
+
 # View all operations and schema for a cached plugin provider
 scafctl get provider github
 
 # Inspect a single operation's input/output schemas and examples
 scafctl get provider github --operation create_issue
 
-# Filter write operations as JSON using a CEL expression
-scafctl get provider github -o json -e '_.operations.filter(o, o.isWrite)'
+# List write operations as JSON using a CEL expression
+scafctl get provider github -o json -e '_.writeOperations'
 ```
 {{< /shell-pane >}}
 {{< /shell-toggle >}}

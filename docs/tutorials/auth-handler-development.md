@@ -477,16 +477,16 @@ See `tests/integration/cli_test.go`. Auth-specific tests use the CLI:
 
 ```shell
 # Login
-scafctl auth login --handler my-idp --flow device_code
+scafctl auth login my-idp --flow device-code
 
 # Check status
-scafctl auth status --handler my-idp -o json
+scafctl auth status my-idp -o json
 
 # Get token
-scafctl auth token --handler my-idp
+scafctl auth token my-idp
 
 # Logout
-scafctl auth logout --handler my-idp
+scafctl auth logout my-idp
 ```
 
 ## Best Practices
@@ -788,8 +788,9 @@ func main() {
 go build -o scafctl-auth-okta .
 
 # Install to plugin cache
-mkdir -p "$(scafctl paths cache)/plugins"
-cp scafctl-auth-okta "$(scafctl paths cache)/plugins/"
+CACHE_DIR="$(scafctl config paths -q -w '_.name == "Cache"' -e '_[0].path')"
+mkdir -p "$CACHE_DIR/plugins"
+cp scafctl-auth-okta "$CACHE_DIR/plugins/"
 ```
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
@@ -797,7 +798,8 @@ cp scafctl-auth-okta "$(scafctl paths cache)/plugins/"
 go build -o scafctl-auth-okta .
 
 # Install to plugin cache
-$pluginDir = "$(scafctl paths cache)/plugins"
+$cacheDir = scafctl config paths -q -w '_.name == "Cache"' -e '_[0].path'
+$pluginDir = Join-Path $cacheDir "plugins"
 New-Item -ItemType Directory -Force -Path $pluginDir
 Copy-Item scafctl-auth-okta $pluginDir
 ```

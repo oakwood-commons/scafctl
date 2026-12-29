@@ -323,7 +323,7 @@ Multiple templates can be specified -- they are applied left to right. The resol
 Templates can extend other templates. **Extends chain depth is limited to 10 levels.**
 Circular extends chains and references to non-existent test names are validation errors.
 
-> `scafctl lint` produces a **warning** for templates that are never referenced by any `extends` field.
+> `scafctl validate` produces a **warning** for templates that are never referenced by any `extends` field.
 
 ---
 
@@ -1189,10 +1189,10 @@ Each test gets its own isolated sandbox -- no shared mutable state between concu
 
 ## Verbose Output
 
-Use `-v` to see command details, init output, and assertion counts:
+Use `--verbose` to see command details, init output, and assertion counts:
 
 ```shell
-scafctl test functional -f solution.yaml -v
+scafctl test functional -f solution.yaml --verbose
 ```
 
 Verbose output for passing tests shows assertion counts:
@@ -1459,7 +1459,7 @@ in the directory also triggers re-discovery and a new run.
 
 - **Use with `--verbose`** to see full assertion counts on each re-run:
 ```shell
-scafctl test functional -f solution.yaml --watch -v
+scafctl test functional -f solution.yaml --watch --verbose
 ```
 - **Combine with `--fail-fast`** to stop early when iterating on a broken test:
 ```shell
@@ -1974,19 +1974,18 @@ generate -> curate -> commit -> CI
 
 ---
 
-## Future Enhancements
+## Multi-Solution & Catalog Regression Testing
 
-### Catalog Regression Testing (`scafctl pipeline`)
-
-A future command that executes functional tests across solutions in a remote catalog. This enables the scafctl team to validate that changes to scafctl don't break existing solutions.
+Execute functional tests across a directory of solutions or directly against a published catalog reference to validate that changes do not break existing solutions:
 
 ~~~shell
-scafctl pipeline test --catalog https://catalog.example.com --solutions "terraform-*"
+scafctl test functional --tests-path ./solutions/ --solution "terraform-*"
+scafctl test functional my-solution@1.0.0
 ~~~
 
-Would fetch matching solutions, extract bundled test files, run `test functional` against each, and report aggregate results.
+This fetches or discovers matching solutions, stages bundled test files, runs `test functional` against each, and reports aggregate results.
 
-This is the primary use case for requiring test files to be bundled and why `scafctl lint` errors on unbundled test files.
+This is the primary use case for requiring test files to be bundled and why `scafctl validate` errors on unbundled test files.
 
 ---
 
