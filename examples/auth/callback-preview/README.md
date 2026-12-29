@@ -56,4 +56,4 @@ from the toolbar at the top of the gallery page without restarting the server.
 ## Related
 
 - [Customizing the Browser OAuth Callback Page](../custom-auth-page.md)
-- [Embedder Guide: Custom Browser Authentication Pages](../../../docs/design/auth-callback-pages.md)
+- [Embedder Guide: Custom Browser Authentication Pages](../../../docs/contributing/design/auth-callback-pages.md)

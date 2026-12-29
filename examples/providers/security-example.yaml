@@ -2,8 +2,8 @@
 # Run: scafctl run resolver -f examples/providers/security-example.yaml
 #
 # Related documentation:
-#   - docs/tutorials/security-hardening.md
-#   - docs/tutorials/provider-reference.md
+#   - docs/concepts/security-hardening.md
+#   - docs/reference/provider-reference.md
 
 apiVersion: scafctl.io/v1
 kind: Solution

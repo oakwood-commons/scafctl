@@ -69,10 +69,10 @@ diff-scoped review is most likely to under-weight, not a general checklist:
   `Unimplemented` RPC handling on both host and plugin, and a warning release
   followed by a major release before raising minimum supported protocol
   versions or changing handshakes per
-  `docs/design/plugin-protocol-contract.md`; Flexible pre-1.0 surfaces such as
+  `docs/contributing/design/plugin-protocol-contract.md`; Flexible pre-1.0 surfaces such as
   `pkg/...` Go APIs, Go-side `scafctl-plugin-sdk` helpers, MCP/REST schemas,
   `lsp`, and human TUI layout may break in `0.MINOR.0` when noted in the PR
-  title/body with `!` -- see `docs/stability.md`.)
+  title/body with `!` -- see `docs/concepts/stability.md`.)
 - **Concurrency and synchronization** (races, deadlocks, shared mutable
   state), **resource cleanup** (files, connections, goroutines/threads,
   locks), and **context/timeout/cancellation handling** -- classes of bug

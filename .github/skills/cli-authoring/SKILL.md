@@ -11,7 +11,7 @@ Thin wiring only: CLI command packages parse flags, call shared domain packages
 ## 1. Command Grammar & Lanes
 
 Pick a command's home using the object-vs-subsystem test (full rationale in
-`docs/design/cli-command-grammar.md`):
+`docs/contributing/design/cli-command-grammar.md`):
 
 - **Lane 1 -- Object (verb-first):** `<verb> <object> [name] [flags]` for
   polymorphic operations on user artifacts (`run`, `render`, `get`, `explain`,

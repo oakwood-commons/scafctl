@@ -4,7 +4,7 @@ This example demonstrates how to share solutions between teams using a remote OC
 
 ## Prerequisites
 
-1. **scafctl installed** - See [Getting Started](../../docs/tutorials/getting-started.md)
+1. **scafctl installed** - See [Getting Started](../../docs/getting-started/getting-started.md)
 2. **Container registry access** - Docker Hub, GitHub Container Registry, or other OCI registry
 3. **Authenticated** - `docker login` or `podman login` to your registry
 

@@ -208,6 +208,6 @@ if auth.HasCapability(handler.Capabilities(), auth.CapScopesOnTokenRequest) {
 
 ## Related Documentation
 
-- [Authentication Design](../../docs/design/auth.md) — architecture overview and design decisions
-- [Auth Tutorial](../../docs/tutorials/auth-tutorial.md) — getting started guide
-- [Auth Handler Development](../../docs/tutorials/auth-handler-development.md) — writing new handlers
+- [Authentication Design](../../docs/contributing/design/auth.md) -- architecture overview and design decisions
+- [Auth Tutorial](../../docs/guides/auth/auth-tutorial.md) -- getting started guide
+- [Auth Handler Development](../../docs/guides/extending/auth-handler-development.md) -- writing new handlers

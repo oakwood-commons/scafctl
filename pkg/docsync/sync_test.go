@@ -343,12 +343,12 @@ func TestSyncDirAndCheckDir(t *testing.T) {
 	filesDir := filepath.Join(tmp, "files")
 	docsDir := filepath.Join(tmp, "docs")
 	require.NoError(t, os.MkdirAll(filepath.Join(filesDir, "track"), 0o755))
-	require.NoError(t, os.MkdirAll(filepath.Join(docsDir, "sub"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(docsDir, "guides", "sub"), 0o755))
 	require.NoError(t, os.MkdirAll(filepath.Join(docsDir, ".hidden"), 0o755))
 
 	require.NoError(t, os.WriteFile(filepath.Join(filesDir, "track", "demo.yaml"), []byte("apiVersion: scafctl.io/v1\nkind: Solution\n"), 0o600))
 
-	docPath := filepath.Join(docsDir, "sub", "demo.md")
+	docPath := filepath.Join(docsDir, "guides", "sub", "demo.md")
 	require.NoError(t, os.WriteFile(docPath, []byte("# Demo\r\n\r\n<!-- tutorial-file: track/demo.yaml -->\r\n```yaml\r\nstale: true\r\n```\r\n<!-- /tutorial-file -->\r\n"), 0o600))
 
 	// Hidden dir and symlinked .md files in docsDir must be skipped.
@@ -360,18 +360,18 @@ func TestSyncDirAndCheckDir(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrDriftDetected)
 	require.NotNil(t, checkSum)
-	assert.Equal(t, []string{"sub/demo.md"}, checkSum.DriftedFiles)
+	assert.Equal(t, []string{"guides/sub/demo.md"}, checkSum.DriftedFiles)
 
 	rawBefore, err := os.ReadFile(docPath)
 	require.NoError(t, err)
 	assert.Contains(t, string(rawBefore), "stale: true")
 
-	// SyncDir updates sub/demo.md and preserves 0o600 permissions.
+	// SyncDir updates guides/sub/demo.md and preserves 0o600 permissions.
 	syncSum, err := SyncDir(filesDir, docsDir)
 	require.NoError(t, err)
 	assert.Equal(t, 1, syncSum.CheckedFiles)
 	assert.Equal(t, 1, syncSum.SyncedMarkers)
-	assert.Equal(t, []string{"sub/demo.md"}, syncSum.UpdatedFiles)
+	assert.Equal(t, []string{"guides/sub/demo.md"}, syncSum.UpdatedFiles)
 
 	info, err := os.Stat(docPath)
 	require.NoError(t, err)

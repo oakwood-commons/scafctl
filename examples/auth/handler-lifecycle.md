@@ -169,6 +169,6 @@ scafctl auth diagnose
 
 ## Related
 
-- [Auth Tutorial](../../docs/tutorials/auth-tutorial.md) -- full auth walkthrough
+- [Auth Tutorial](../../docs/guides/auth/auth-tutorial.md) -- full auth walkthrough
 - [Diagnose Workflow](diagnose-workflow.md) -- troubleshooting auth issues
 - [Auth README](README.md) -- overview of auth examples

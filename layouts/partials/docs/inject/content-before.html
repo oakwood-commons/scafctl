@@ -2,14 +2,11 @@
 {{- if $page.IsPage -}}
   {{- with $page.File -}}
     {{- $relPath := replace .Path "\\" "/" -}}
-    {{- $excluded := slice "provider-reference" "provider-output-shapes" "extension-concepts" -}}
-    {{- if and (hasPrefix $relPath "docs/tutorials/") (not (in $excluded .ContentBaseName)) (ne $page.Params.bookHidden true) (ne $page.Params.BookHidden true) (ne $page.Params.bpWalkthrough false) -}}
-      {{- with $page.Site.GetPage "/docs/tutorials" -}}
+    {{- if and (hasPrefix $relPath "docs/getting-started/") (ne $page.Params.bookHidden true) (ne $page.Params.BookHidden true) (ne $page.Params.bpWalkthrough false) -}}
+      {{- with $page.Site.GetPage "/docs/getting-started" -}}
         {{- $steps := slice -}}
         {{- range .RegularPages -}}
-          {{- $base := "" -}}
-          {{- with .File }}{{ $base = .ContentBaseName }}{{ end -}}
-          {{- if and (ne (strings.TrimSpace .RawContent) "") (not (in $excluded $base)) (ne .Params.bookHidden true) (ne .Params.BookHidden true) (ne .Params.bpWalkthrough false) -}}
+          {{- if and (ne (strings.TrimSpace .RawContent) "") (ne .Params.bookHidden true) (ne .Params.BookHidden true) (ne .Params.bpWalkthrough false) -}}
             {{- $steps = $steps | append . -}}
           {{- end -}}
         {{- end -}}

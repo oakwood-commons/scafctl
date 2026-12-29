@@ -28,7 +28,7 @@
 # This is the pattern for a workflow where a human iterates locally (state
 # accumulates in the full file, immutable locks persist across runs) and then
 # publishes the lean intent file for a pipeline to later replay via
-# `--state-file` (see docs/tutorials/state-tutorial.md).
+# `--state-file` (see docs/guides/state-and-snapshots/state-tutorial.md).
 #
 # Usage:
 #   # First run -- provide inputs via CLI parameters
@@ -85,7 +85,7 @@ state:
       format: intent
       # Only the domain parameters (appName, deploymentId) reach the
       # committed intent -- "mode" is a run-control parameter and is
-      # deliberately excluded. See docs/design/state/state.md, "Parameter
+      # deliberately excluded. See docs/contributing/design/state/_index.md, "Parameter
       # Narrowing".
       parameters:
         exclude: ["mode"]

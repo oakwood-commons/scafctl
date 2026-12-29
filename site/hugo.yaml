@@ -57,7 +57,7 @@ markup:
     style: github-dark
     lineNos: false
     codeFences: true
-    guessSyntax: true
+    guessSyntax: false
   goldmark:
     extensions:
       typographer: false

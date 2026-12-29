@@ -1903,4 +1903,4 @@ spec:
             - --files-dir
             - examples/solutions/tutorials/files
             - --docs-dir
-            - docs/tutorials
+            - docs

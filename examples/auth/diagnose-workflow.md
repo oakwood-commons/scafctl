@@ -80,6 +80,6 @@ scafctl auth diagnose -o json | jq -e '.summary.fail == 0'
 
 ## Related
 
-- [Auth Tutorial](../../docs/tutorials/auth-tutorial.md) -- full auth walkthrough
+- [Auth Tutorial](../../docs/guides/auth/auth-tutorial.md) -- full auth walkthrough
 - [Handler Lifecycle](handler-lifecycle.md) -- install/remove handler plugins
 - [Custom OAuth2 Config](custom-oauth2-config.md) -- adding custom handlers

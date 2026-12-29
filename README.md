@@ -7,7 +7,7 @@
 </div>
 
 <p align="center">
-  <a href="https://scafctl.oakwood-commons.org/docs/stability/"><img src="https://img.shields.io/badge/Status-Beta-00b4d8" alt="Status: Beta"></a>
+  <a href="https://scafctl.oakwood-commons.org/docs/concepts/stability/"><img src="https://img.shields.io/badge/Status-Beta-00b4d8" alt="Status: Beta"></a>
   <a href="https://goreportcard.com/report/github.com/oakwood-commons/scafctl"><img src="https://goreportcard.com/badge/github.com/oakwood-commons/scafctl" alt="Go Report Card"></a>
   <a href="https://github.com/oakwood-commons/scafctl/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License"></a>
   <a href="https://github.com/oakwood-commons/scafctl/releases"><img src="https://img.shields.io/github/v/release/oakwood-commons/scafctl" alt="Release"></a>
@@ -22,7 +22,7 @@
 > removal on Stable-track surfaces (such as Solution YAML fields or core CLI
 > commands/flags) ships with a deprecation warning for at least one minor (`0.x`)
 > release first. See
-> [Stability & Versioning](https://scafctl.oakwood-commons.org/docs/stability/)
+> [Stability & Versioning](https://scafctl.oakwood-commons.org/docs/concepts/stability/)
 > for details, or start a
 > [Discussion](https://github.com/oakwood-commons/scafctl/discussions) with
 > questions.
@@ -226,38 +226,38 @@ scafctl ships with 22 providers: 11 compiled in (built-in) and 11 distributed as
 | `static` | Return static values |
 | `validation` | Validate values against rules |
 
-See the [Provider Reference](docs/tutorials/provider-reference.md) and [Provider Development](docs/tutorials/provider-development.md) tutorials.
+See the [Provider Reference](docs/reference/provider-reference.md) and [Provider Development](docs/guides/extending/provider-development.md) guide.
 
 ## Documentation
 
-### Tutorials
+### Tutorials & Guides
 
-- [Getting Started](docs/tutorials/getting-started.md) -- First steps with scafctl
-- [Resolvers](docs/tutorials/resolver-tutorial.md) -- Gathering and transforming data
-- [Actions](docs/tutorials/actions-tutorial.md) -- Executing operations
-- [Authentication](docs/tutorials/auth-tutorial.md) -- Microsoft Entra ID, GitHub, Google Cloud, and OpenShift authentication
-- [Catalog](docs/tutorials/catalog-tutorial.md) -- Publishing and sharing solutions
-- [CEL Expressions](docs/tutorials/cel-tutorial.md) -- Dynamic evaluation with CEL
-- [Go Templates](docs/tutorials/go-templates-tutorial.md) -- Templating with Go templates
-- [Configuration](docs/tutorials/config-tutorial.md) -- Managing application settings
-- [Logging](docs/tutorials/logging-tutorial.md) -- Controlling log output, formats, and destinations
-- [Caching](docs/tutorials/cache-tutorial.md) -- Provider result caching
-- [Directory Provider](docs/tutorials/directory-provider-tutorial.md) -- Listing, scanning, and managing directories
-- [Snapshots](docs/tutorials/snapshots-tutorial.md) -- Capturing and diffing output
-- [Provider Development](docs/tutorials/provider-development.md) -- Building providers (builtin and plugin)
-- [Auth Handler Development](docs/tutorials/auth-handler-development.md) -- Building auth handlers (builtin and plugin)
-- [Extension Concepts](docs/tutorials/extension-concepts.md) -- Provider vs Auth Handler vs Plugin terminology
-- [Plugin Development](docs/tutorials/plugin-development.md) -- Plugin overview and discovery
-- [Language Server (LSP)](docs/tutorials/lsp-tutorial.md) -- Editor integration: diagnostics, hover, completion, code actions
-- [Refactoring](docs/tutorials/refactor-tutorial.md) -- Source-preserving renames of resolvers, actions, calls, and functions
-- [MCP Server](docs/tutorials/mcp-server-tutorial.md) -- Exposing scafctl to AI agents (Copilot, Claude, Cursor)
-- [Template Directory Rendering](docs/tutorials/template-directory-rendering.md) -- Rendering a directory tree of templates in one action
+- [Getting Started](docs/getting-started/getting-started.md) -- First steps with scafctl
+- [Resolvers](docs/getting-started/resolver-tutorial.md) -- Gathering and transforming data
+- [Actions](docs/getting-started/actions-tutorial.md) -- Executing operations
+- [Authentication](docs/guides/auth/auth-tutorial.md) -- Microsoft Entra ID, GitHub, Google Cloud, and OpenShift authentication
+- [Catalog](docs/getting-started/catalog-tutorial.md) -- Publishing and sharing solutions
+- [CEL Expressions](docs/getting-started/cel-tutorial.md) -- Dynamic evaluation with CEL
+- [Go Templates](docs/getting-started/go-templates-tutorial.md) -- Templating with Go templates
+- [Configuration](docs/guides/api-and-ops/config-tutorial.md) -- Managing application settings
+- [Logging](docs/guides/api-and-ops/logging-tutorial.md) -- Controlling log output, formats, and destinations
+- [Caching](docs/guides/api-and-ops/cache-tutorial.md) -- Provider result caching
+- [Directory Provider](docs/guides/templates-and-files/directory-provider-tutorial.md) -- Listing, scanning, and managing directories
+- [Snapshots](docs/guides/state-and-snapshots/snapshots-tutorial.md) -- Capturing and diffing output
+- [Provider Development](docs/guides/extending/provider-development.md) -- Building providers (builtin and plugin)
+- [Auth Handler Development](docs/guides/extending/auth-handler-development.md) -- Building auth handlers (builtin and plugin)
+- [Extension Concepts](docs/concepts/extension-concepts.md) -- Provider vs Auth Handler vs Plugin terminology
+- [Plugin Development](docs/guides/extending/plugin-development.md) -- Plugin overview and discovery
+- [Language Server (LSP)](docs/guides/authoring/lsp-tutorial.md) -- Editor integration: diagnostics, hover, completion, code actions
+- [Refactoring](docs/guides/authoring/refactor-tutorial.md) -- Source-preserving renames of resolvers, actions, calls, and functions
+- [MCP Server](docs/guides/api-and-ops/mcp-server-tutorial.md) -- Exposing scafctl to AI agents (Copilot, Claude, Cursor)
+- [Template Directory Rendering](docs/guides/templates-and-files/template-directory-rendering.md) -- Rendering a directory tree of templates in one action
 
-This is a curated set of the most-used tutorials -- see [docs/tutorials/_index.md](docs/tutorials/_index.md) for the full list (auth profiles, bundling, dry-run, functional testing, scaffolding, and more).
+This is a curated set of the most-used guides and tutorials -- see [docs/_index.md](docs/_index.md) for the full documentation map (Getting Started, Concepts, Guides, Cookbooks, and Reference).
 
 ### Design Documents
 
-Architecture and design decisions are documented in [docs/design/](docs/design/).
+Architecture and design decisions are documented in [docs/contributing/design/](docs/contributing/design/).
 
 ### Examples
 
@@ -329,7 +329,7 @@ spec:
               scope: "https://graph.microsoft.com/.default"
 ```
 
-See the [Authentication Tutorial](docs/tutorials/auth-tutorial.md) for more details.
+See the [Authentication Tutorial](docs/guides/auth/auth-tutorial.md) for more details.
 
 ## Catalog
 
@@ -350,7 +350,7 @@ scafctl catalog inspect my-solution@1.0.0
 scafctl catalog list
 ```
 
-See the [Catalog Tutorial](docs/tutorials/catalog-tutorial.md) and [Catalog Design](docs/design/catalog.md).
+See the [Catalog Tutorial](docs/getting-started/catalog-tutorial.md) and [Catalog Design](docs/contributing/design/catalog.md).
 
 ## Configuration
 
@@ -376,7 +376,7 @@ scafctl catalog remote add my-registry --type oci --url oci://ghcr.io/myorg
 scafctl catalog remote remove my-registry
 ```
 
-See the [Configuration Tutorial](docs/tutorials/config-tutorial.md).
+See the [Configuration Tutorial](docs/guides/api-and-ops/config-tutorial.md).
 
 ## Logging
 
@@ -421,7 +421,7 @@ export SCAFCTL_LOG_PATH=/tmp/scafctl.log  # Log to file
 
 Flag (`--log-level`) > `--debug` > environment variable > config file > default (`none`)
 
-See the [Logging Tutorial](docs/tutorials/logging-tutorial.md) for detailed examples.
+See the [Logging Tutorial](docs/guides/api-and-ops/logging-tutorial.md) for detailed examples.
 
 ## Secrets
 
@@ -472,7 +472,7 @@ spec:
 
 scafctl supports external plugins that extend the provider and auth handler systems. Plugins are standalone executables that communicate via gRPC.
 
-See the [Plugin Design](docs/design/plugins.md), [Provider Development Guide](docs/tutorials/provider-development.md#delivering-as-a-plugin), and [Auth Handler Development Guide](docs/tutorials/auth-handler-development.md#delivering-as-a-plugin).
+See the [Plugin Design](docs/contributing/design/plugins.md), [Provider Development Guide](docs/guides/extending/provider-development.md#delivering-as-a-plugin), and [Auth Handler Development Guide](docs/guides/extending/auth-handler-development.md#delivering-as-a-plugin).
 
 ## Actions Overview
 

@@ -429,4 +429,4 @@ reserved and rejected by `secret://`.
 
 ## Related
 
-- [Authentication Tutorial](../../docs/tutorials/auth-tutorial.md) -- interactive login walkthroughs, custom OAuth2 handlers, and troubleshooting
+- [Authentication Tutorial](../../docs/guides/auth/auth-tutorial.md) -- interactive login walkthroughs, custom OAuth2 handlers, and troubleshooting
