@@ -496,6 +496,136 @@ func TestLiveRenderer_SkipCollapsingAndVerboseGating(t *testing.T) {
 		assert.Contains(t, out, "skipped: deploy (dependency-failed)")
 		assert.NotContains(t, out, "downstream action")
 	})
+
+	t.Run("WithShowConditionSkips emits condition-false skip line in plain mode only", func(t *testing.T) {
+		t.Parallel()
+		var plainNoColor bytes.Buffer
+		rPlain := NewLiveRenderer(&plainNoColor,
+			WithProgressMode(ProgressModePlain),
+			WithNoColor(true),
+			WithShowConditionSkips(true),
+		)
+		rPlain.Emit(ProgressEvent{Kind: ProgressEventItemSkipped, Name: "prod_secrets", Reason: "condition"})
+		rPlain.Stop()
+		assert.Contains(t, plainNoColor.String(), "[skip] prod_secrets (condition false)")
+
+		var plainColor bytes.Buffer
+		rColor := NewLiveRenderer(&plainColor,
+			WithProgressMode(ProgressModePlain),
+			WithNoColor(false),
+			WithShowConditionSkips(true),
+		)
+		rColor.Emit(ProgressEvent{Kind: ProgressEventItemSkipped, Name: "prod_secrets", Reason: "condition"})
+		rColor.Stop()
+		assert.Contains(t, plainColor.String(), "○ prod_secrets (condition false)")
+
+		var ttyBuf bytes.Buffer
+		rTTY := NewLiveRenderer(&ttyBuf,
+			WithProgressMode(ProgressModeTTY),
+			WithNoColor(true),
+			WithCommitCompleted(false),
+			WithShowConditionSkips(true),
+		)
+		rTTY.Emit(ProgressEvent{Kind: ProgressEventItemSkipped, Name: "prod_secrets", Reason: "condition"})
+		rTTY.Stop()
+		assert.NotContains(t, ttyBuf.String(), "prod_secrets", "transient TTY mode must not emit condition skip scrollback")
+	})
+
+	t.Run("WithItemNoun customizes dependency-failed skip summary without emitting condition false", func(t *testing.T) {
+		t.Parallel()
+		var singleBuf bytes.Buffer
+		rSingle := NewLiveRenderer(&singleBuf,
+			WithProgressMode(ProgressModePlain),
+			WithNoColor(true),
+			WithShowConditionSkips(true),
+			WithItemNoun("resolver", "resolvers"),
+		)
+		rSingle.Emit(ProgressEvent{Kind: ProgressEventItemSkipped, Name: "downstream", Reason: "dependency-failed"})
+		rSingle.Stop()
+		assert.Contains(t, singleBuf.String(), "[skip] 1 downstream resolver skipped (use --verbose for full list)")
+		assert.NotContains(t, singleBuf.String(), "condition false")
+
+		var pluralBuf bytes.Buffer
+		rPlural := NewLiveRenderer(&pluralBuf,
+			WithProgressMode(ProgressModePlain),
+			WithNoColor(true),
+			WithShowConditionSkips(true),
+			WithItemNoun("resolver", "resolvers"),
+		)
+		rPlural.Emit(ProgressEvent{Kind: ProgressEventItemSkipped, Name: "depA", Reason: "dependency-failed"})
+		rPlural.Emit(ProgressEvent{Kind: ProgressEventItemSkipped, Name: "depB", Reason: "dependency-failed"})
+		rPlural.Stop()
+		assert.Contains(t, pluralBuf.String(), "[skip] 2 downstream resolvers skipped (use --verbose for full list)")
+		assert.NotContains(t, pluralBuf.String(), "condition false")
+	})
+}
+
+func TestLiveRenderer_CommitCompletedFalse_SuppressesTTYFailureLine(t *testing.T) {
+	t.Parallel()
+
+	t.Run("TTY mode with commitCompleted=false suppresses item failure line", func(t *testing.T) {
+		t.Parallel()
+		var buf syncBuffer
+		r := NewLiveRenderer(&buf,
+			WithProgressMode(ProgressModeTTY),
+			WithNoColor(true),
+			WithCommitCompleted(false),
+		)
+		r.Start()
+		r.Emit(ProgressEvent{Kind: ProgressEventItemStart, Name: "email"})
+		r.Emit(ProgressEvent{Kind: ProgressEventItemFailed, Name: "email", Elapsed: 0})
+		r.Stop()
+
+		out := buf.String()
+		assert.NotContains(t, out, "[fail] email")
+		assert.False(t, r.PrintedFailure())
+		assert.Equal(t, 1, r.Snapshot().Failed)
+	})
+
+	t.Run("TTY mode with default commitCompleted=true retains item failure line", func(t *testing.T) {
+		t.Parallel()
+		var buf syncBuffer
+		r := NewLiveRenderer(&buf,
+			WithProgressMode(ProgressModeTTY),
+			WithNoColor(true),
+		)
+		r.Start()
+		r.Emit(ProgressEvent{Kind: ProgressEventItemStart, Name: "deploy"})
+		r.Emit(ProgressEvent{Kind: ProgressEventItemFailed, Name: "deploy", ErrText: "exit 1"})
+		r.Stop()
+
+		out := buf.String()
+		assert.Contains(t, out, "[fail] deploy")
+		assert.True(t, r.PrintedFailure())
+		assert.Equal(t, 1, r.Snapshot().Failed)
+	})
+
+	t.Run("plain and verbose modes still emit item failure line when commitCompleted=false", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name    string
+			mode    ProgressMode
+			verbose bool
+		}{
+			{name: "plain", mode: ProgressModePlain, verbose: false},
+			{name: "tty verbose", mode: ProgressModeTTY, verbose: true},
+		} {
+			var buf syncBuffer
+			r := NewLiveRenderer(&buf,
+				WithProgressMode(tc.mode),
+				WithNoColor(true),
+				WithCommitCompleted(false),
+				WithVerbose(tc.verbose),
+			)
+			r.Start()
+			r.Emit(ProgressEvent{Kind: ProgressEventItemStart, Name: "email"})
+			r.Emit(ProgressEvent{Kind: ProgressEventItemFailed, Name: "email", Elapsed: 0})
+			r.Stop()
+
+			assert.Contains(t, buf.String(), "[fail] email", tc.name)
+			assert.True(t, r.PrintedFailure(), tc.name)
+		}
+	})
 }
 
 func TestLiveRenderer_GlyphsNoColorAndCIDialect(t *testing.T) {

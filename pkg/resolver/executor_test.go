@@ -409,9 +409,16 @@ func TestExecutor_Execute_ConditionalSkipped(t *testing.T) {
 	result, _ := FromContext(ctx)
 	require.NotNil(t, result)
 
-	// Conditional resolver should be skipped - absent from context (not in _)
+	// Conditional resolver should be skipped - absent from _ (evaluation map)
+	// while preserving its skipped ExecutionResult metadata in results.
 	_, ok := result.Get("conditional")
 	assert.False(t, ok, "skipped resolver should be absent from resolver context")
+	assert.False(t, result.Has("conditional"), "Has must return false for skipped resolver")
+
+	condExecResult, hasResult := result.GetResult("conditional")
+	require.True(t, hasResult, "skipped resolver should record ExecutionResult metadata")
+	assert.Equal(t, ExecutionStatusSkipped, condExecResult.Status)
+	assert.Equal(t, 2, condExecResult.Phase)
 
 	// Enabled resolver should have its value
 	enabledVal, ok := result.Get("enabled")
@@ -2903,4 +2910,72 @@ func TestExecutor_Execute_RequestContextVariable(t *testing.T) {
 		require.True(t, ok)
 		assert.NotContains(t, wholeMap, celexp.VarRequest, "whole-map _ must never expose __request")
 	})
+}
+
+type recordingSkipReasonCallback struct {
+	mu      sync.Mutex
+	skipped map[string]string
+}
+
+func (c *recordingSkipReasonCallback) OnPhaseStart(_ int, _ []string)               {}
+func (c *recordingSkipReasonCallback) OnResolverComplete(_ string, _ time.Duration) {}
+func (c *recordingSkipReasonCallback) OnResolverFailed(_ string, _ error)           {}
+func (c *recordingSkipReasonCallback) OnResolverSkipped(name string) {
+	c.OnResolverSkippedWithReason(name, "untyped")
+}
+
+func (c *recordingSkipReasonCallback) OnResolverSkippedWithReason(name, reason string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.skipped == nil {
+		c.skipped = make(map[string]string)
+	}
+	c.skipped[name] = reason
+}
+
+func TestExecutor_SkipReasonProgressCallback(t *testing.T) {
+	reg := newMockRegistry()
+	require.NoError(t, reg.Register(&mockProvider{
+		name: "failer",
+		executeFunc: func(_ context.Context, inputs map[string]any) (*provider.Output, error) {
+			return nil, fmt.Errorf("boom: %v", inputs)
+		},
+	}))
+	require.NoError(t, reg.Register(&mockProvider{
+		name: "static",
+		executeFunc: func(_ context.Context, inputs map[string]any) (*provider.Output, error) {
+			return &provider.Output{Data: inputs["value"]}, nil
+		},
+	}))
+
+	cb := &recordingSkipReasonCallback{}
+	executor := NewExecutor(reg, WithProgressCallback(cb), WithValidateAll(true))
+
+	resolvers := []*Resolver{
+		{
+			Name: "condSkipped",
+			When: &Condition{Expr: celExpPtr("false")},
+			Resolve: &ResolvePhase{
+				With: []ProviderSource{{Provider: "static", Inputs: map[string]*ValueRef{"value": {Literal: "unused"}}}},
+			},
+		},
+		{
+			Name: "broken",
+			Resolve: &ResolvePhase{
+				With: []ProviderSource{{Provider: "failer"}},
+			},
+		},
+		{
+			Name:      "depSkipped",
+			DependsOn: []string{"broken"},
+			Resolve: &ResolvePhase{
+				With: []ProviderSource{{Provider: "static", Inputs: map[string]*ValueRef{"value": {Literal: "_.broken"}}}},
+			},
+		},
+	}
+
+	_, err := executor.Execute(context.Background(), resolvers, nil)
+	require.Error(t, err)
+	assert.Equal(t, SkipReasonCondition, cb.skipped["condSkipped"])
+	assert.Equal(t, SkipReasonDependencyFailed, cb.skipped["depSkipped"])
 }

@@ -19,6 +19,7 @@ import (
 
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
+	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/output"
@@ -85,19 +86,22 @@ func TestProgressReporter_UnknownResolversDoNotPanic(t *testing.T) {
 func TestProgressCallback(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer
-	pr := NewProgressReporter(&buf, 3)
+	pr := NewProgressReporter(&buf, 4)
 	cb := NewProgressCallback(pr)
 
-	cb.OnPhaseStart(1, []string{"r1", "r2", "r3"})
+	cb.OnPhaseStart(1, []string{"r1", "r2", "r3", "r4"})
 	cb.OnResolverComplete("r1", 50*time.Millisecond)
 	cb.OnResolverFailed("r2", errors.New("failed"))
 	cb.OnResolverSkipped("r3")
+	cb.OnResolverSkippedWithReason("r4", resolver.SkipReasonDependencyFailed)
 	pr.Wait()
 
 	snap := pr.Renderer().Snapshot()
 	assert.Equal(t, 1, snap.Succeeded)
 	assert.Equal(t, 1, snap.Failed)
-	assert.Equal(t, 1, snap.Skipped)
+	assert.Equal(t, 2, snap.Skipped)
+	assert.Equal(t, 1, snap.ConditionSkipped)
+	assert.Equal(t, 1, snap.DepFailedSkipped)
 }
 
 func TestProgressReporter_MultiPhase_ConcurrentSafety(t *testing.T) {
@@ -515,5 +519,167 @@ spec:
 		require.Error(t, err)
 		assert.NotContains(t, stderr.String(), "super-secret-key-999", "progress output must never leak sensitive resolver values")
 		assert.NotContains(t, stdout.String(), "super-secret-key-999")
+	})
+
+	t.Run("run resolver --progress=plain emits condition false for skipped resolvers", func(t *testing.T) {
+		t.Parallel()
+		const condSol = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: conditional-resolver-progress
+  version: 1.0.0
+spec:
+  resolvers:
+    env:
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: dev
+    prod_secrets:
+      when:
+        expr: "_.env == 'prod'"
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: secret
+`
+		condFile := filepath.Join(t.TempDir(), "solution.yaml")
+		require.NoError(t, os.WriteFile(condFile, []byte(condSol), 0o600))
+
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		cliParams.ExitOnError = false
+
+		cmd := CommandResolver(cliParams, streams, "scafctl/run")
+		cmd.SetArgs([]string{"-f", condFile, "--progress=plain"})
+		ctx := writer.WithWriter(logger.WithLogger(context.Background(), logger.Get(0)), writer.New(streams, cliParams))
+		cmd.SetContext(ctx)
+
+		require.NoError(t, cmd.Execute(), stderr.String())
+		assert.Contains(t, stderr.String(), "[ok] env (")
+		assert.Contains(t, stderr.String(), "[skip] prod_secrets (condition false)")
+	})
+
+	t.Run("run resolver --progress=plain reports dependency-failed skips without condition false", func(t *testing.T) {
+		t.Parallel()
+		const depFailSol = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: dep-fail-resolver-progress
+  version: 1.0.0
+spec:
+  resolvers:
+    upstream:
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "missingVar + 1"
+    downstream:
+      dependsOn: [upstream]
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: ok
+`
+		depFailFile := filepath.Join(t.TempDir(), "solution.yaml")
+		require.NoError(t, os.WriteFile(depFailFile, []byte(depFailSol), 0o600))
+
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		cliParams.ExitOnError = false
+
+		cmd := CommandResolver(cliParams, streams, "scafctl/run")
+		cmd.SetArgs([]string{"-f", depFailFile, "--progress=plain"})
+		ctx := writer.WithWriter(logger.WithLogger(context.Background(), logger.Get(0)), writer.New(streams, cliParams))
+		cmd.SetContext(ctx)
+
+		err := cmd.Execute()
+		require.Error(t, err)
+		errText := stderr.String()
+		assert.Contains(t, errText, "[fail] upstream")
+		assert.Contains(t, errText, "[skip] 1 downstream resolver skipped (use --verbose for full list)")
+		assert.NotContains(t, errText, "downstream (condition false)")
+
+		var vOut, vErr bytes.Buffer
+		vStreams := &terminal.IOStreams{Out: &vOut, ErrOut: &vErr}
+		vParams := settings.NewCliParams()
+		vParams.NoColor = true
+		vParams.Verbose = true
+		vParams.ExitOnError = false
+
+		vCmd := CommandResolver(vParams, vStreams, "scafctl/run")
+		vCmd.SetArgs([]string{"-f", depFailFile, "--progress=plain"})
+		vCtx := writer.WithWriter(logger.WithLogger(context.Background(), logger.Get(0)), writer.New(vStreams, vParams))
+		vCmd.SetContext(vCtx)
+
+		err = vCmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, vErr.String(), "skipped: downstream (dependency-failed)")
+		assert.NotContains(t, vErr.String(), "condition false")
+	})
+
+	t.Run("run resolver --progress=tty suppresses duplicate fail progress line while run action retains it", func(t *testing.T) {
+		t.Parallel()
+		const failResSol = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: tty-fail-progress
+  version: 1.0.0
+spec:
+  resolvers:
+    email:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "bad"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              match: "^ok$"
+              message: "Invalid email format"
+  workflow:
+    actions:
+      broken:
+        provider: go-template
+        inputs:
+          template: "{{ undefinedFunc }}"
+`
+		failFile := filepath.Join(t.TempDir(), "solution.yaml")
+		require.NoError(t, os.WriteFile(failFile, []byte(failResSol), 0o600))
+
+		var resOut, resErr bytes.Buffer
+		resStreams := &terminal.IOStreams{Out: &resOut, ErrOut: &resErr}
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		cliParams.ExitOnError = false
+
+		resCmd := CommandResolver(cliParams, resStreams, "scafctl/run")
+		resCmd.SetArgs([]string{"-f", failFile, "--progress=tty"})
+		resCtx := writer.WithWriter(logger.WithLogger(context.Background(), logger.Get(0)), writer.New(resStreams, cliParams))
+		resCmd.SetContext(resCtx)
+		require.NoError(t, resCmd.Execute(), resErr.String())
+		assert.NotContains(t, resErr.String(), "[fail] email")
+		assert.Contains(t, resErr.String(), "[warn] 1 resolver(s) failed validation:")
+
+		var actOut, actErr bytes.Buffer
+		actStreams := &terminal.IOStreams{Out: &actOut, ErrOut: &actErr}
+		actCmd := CommandAction(cliParams, actStreams, "scafctl/run")
+		actCmd.SetArgs([]string{"broken", "-f", failFile, "--progress=tty", "--on-validation-error=ignore"})
+		actCtx := writer.WithWriter(logger.WithLogger(context.Background(), logger.Get(0)), writer.New(actStreams, cliParams))
+		actCmd.SetContext(actCtx)
+		err := actCmd.Execute()
+		require.Error(t, err)
+		assert.Contains(t, actErr.String(), "[fail] broken")
 	})
 }

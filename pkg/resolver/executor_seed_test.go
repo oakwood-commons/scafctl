@@ -216,10 +216,14 @@ func TestExecutor_SeededResult_SkippedStaysAbsent(t *testing.T) {
 	result, ok := FromContext(ctx)
 	require.True(t, ok)
 
-	// The skipped seed leaves the resolver absent from _.
+	// The skipped seed leaves the resolver absent from _ while preserving its
+	// skipped metadata in results.
 	assert.False(t, result.Has("seeded"), "skipped seeded resolver must be absent from the resolver context map")
 	_, ok = result.Get("seeded")
 	assert.False(t, ok, "skipped seeded resolver value must not be visible in _")
+	seededMeta, hasMeta := result.GetResult("seeded")
+	require.True(t, hasMeta, "skipped seeded resolver should keep metadata in results")
+	assert.Equal(t, ExecutionStatusSkipped, seededMeta.Status)
 	// And it never invokes its provider (execution is still short-circuited).
 	assert.Equal(t, int64(0), atomic.LoadInt64(&calls), "skipped seeded resolver must not invoke its provider")
 }

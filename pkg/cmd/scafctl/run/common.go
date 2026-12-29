@@ -328,6 +328,18 @@ type sharedResolverOptions struct {
 	// liveTUIRunner optionally overrides launching the interactive kvx viewer
 	// for both post-run (-i) and live graph (-o graph -i) headless tests. Nil in production.
 	liveTUIRunner func(kvxOpts *kvx.OutputOptions, initial any) error
+
+	// isTTYStreamsFn optionally overrides interactive TTY stream detection in tests.
+	isTTYStreamsFn func(streams *terminal.IOStreams) bool
+}
+
+func (o *sharedResolverOptions) hasInteractiveTTYStreams() bool {
+	if o.isTTYStreamsFn != nil {
+		return o.isTTYStreamsFn(o.IOStreams)
+	}
+	return o.IOStreams != nil &&
+		output.IsTerminalWriter(o.IOStreams.Out) &&
+		output.IsTerminalWriter(o.IOStreams.ErrOut)
 }
 
 // getEffectiveResolverConfig returns resolver config values, using app config
@@ -731,6 +743,10 @@ func (o *sharedResolverOptions) executeResolvers(
 			if res == nil {
 				continue
 			}
+			if res.Status == resolver.ExecutionStatusSkipped {
+				rctx.SetSkippedResult(name, res)
+				continue
+			}
 			rctx.SetResult(name, res)
 			if res.Status == resolver.ExecutionStatusSuccess {
 				resolverData[name] = res.Value
@@ -770,7 +786,9 @@ func (o *sharedResolverOptions) executeResolvers(
 				output.WithQuiet(quiet),
 				output.WithTotal(len(resolvers)),
 				output.WithLabel("Resolving"),
+				output.WithItemNoun("resolver", "resolvers"),
 				output.WithCommitCompleted(commitCompleted),
+				output.WithShowConditionSkips(true),
 			)
 			progress = NewProgressReporterWithRenderer(renderer, len(resolvers))
 			progressCallback = NewProgressCallback(progress)
@@ -920,7 +938,7 @@ func (o *sharedResolverOptions) executeResolvers(
 		}
 		if result.Status == resolver.ExecutionStatusSuccess {
 			resolverData[name] = result.Value
-		} else if result.Value != nil {
+		} else if result.Status != resolver.ExecutionStatusSkipped && result.Value != nil {
 			resolverData[name] = result.Value
 		}
 	}

@@ -403,6 +403,81 @@ func TestBuildExecutionData_MissingResult(t *testing.T) {
 	assert.Equal(t, "http", missingMeta["provider"])
 }
 
+func TestBuildExecutionData_SkippedResolver(t *testing.T) {
+	t.Parallel()
+
+	resolverCtx := resolver.NewContext()
+	resolverCtx.SetResult("environment", &resolver.ExecutionResult{
+		Value:             "development",
+		Status:            resolver.ExecutionStatusSuccess,
+		Phase:             1,
+		Provider:          "parameter",
+		ProviderCallCount: 1,
+		TotalDuration:     2 * time.Millisecond,
+	})
+	resolverCtx.SetSkippedResult("prod_secrets", &resolver.ExecutionResult{
+		Status:        resolver.ExecutionStatusSkipped,
+		Phase:         2,
+		TotalDuration: 0,
+	})
+	resolverCtx.SetResult("active_static", &resolver.ExecutionResult{
+		Value:             "ok",
+		Status:            resolver.ExecutionStatusSuccess,
+		Phase:             1,
+		Provider:          "static",
+		ProviderVersion:   "1.0.0",
+		ProviderSource:    "builtin",
+		ProviderCallCount: 1,
+		TotalDuration:     4 * time.Millisecond,
+	})
+
+	resolvers := []*resolver.Resolver{
+		{
+			Name: "environment",
+			Resolve: &resolver.ResolvePhase{
+				With: []resolver.ProviderSource{{Provider: "parameter"}},
+			},
+		},
+		{
+			Name: "prod_secrets",
+			Resolve: &resolver.ResolvePhase{
+				With: []resolver.ProviderSource{{Provider: "static"}},
+			},
+		},
+		{
+			Name: "active_static",
+			Resolve: &resolver.ResolvePhase{
+				With: []resolver.ProviderSource{{Provider: "static"}},
+			},
+		},
+	}
+
+	data := BuildExecutionData(resolverCtx, resolvers, 5*time.Millisecond)
+
+	// Skipped resolver must remain absent from the evaluation data map (_).
+	assert.NotContains(t, resolverCtx.ToMap(), "prod_secrets")
+
+	resolversMeta := data["resolvers"].(map[string]any)
+	skippedMeta, ok := resolversMeta["prod_secrets"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "skipped", skippedMeta["status"])
+	assert.Equal(t, 2, skippedMeta["phase"])
+	assert.Equal(t, "static", skippedMeta["provider"])
+
+	summary := data["summary"].(map[string]any)
+	assert.Equal(t, 2, summary["phaseCount"])
+
+	// Skipped resolvers must not be counted as provider failures or successes.
+	provSummary := data["providerSummary"].(map[string]any)
+	staticSummary := provSummary["static"].(map[string]any)
+	assert.Equal(t, 2, staticSummary["resolverCount"])
+	assert.Equal(t, 1, staticSummary["successCount"])
+	assert.Equal(t, 0, staticSummary["failedCount"])
+	assert.Equal(t, 1, staticSummary["callCount"])
+	assert.Equal(t, "1.0.0", staticSummary["version"])
+	assert.Equal(t, "builtin", staticSummary["source"])
+}
+
 func TestBuildExecutionData_WithFailedAttempts(t *testing.T) {
 	t.Parallel()
 

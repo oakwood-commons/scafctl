@@ -57,6 +57,30 @@ func TestDiagnosticsFromError(t *testing.T) {
 		assert.Empty(t, diags[0].Resolver)
 		assert.Equal(t, "something broke", diags[0].Message)
 	})
+
+	t.Run("aggregated deferred validation error maps each resolver", func(t *testing.T) {
+		defErr := &resolver.AggregatedDeferredValidationError{
+			Failures: []resolver.DeferredValidationFailure{
+				{
+					ResolverName: "region",
+					Failures:     []resolver.ValidationFailure{{Message: "regions must differ"}},
+				},
+				{
+					ResolverName: "cidr",
+					Failures: []resolver.ValidationFailure{
+						{Message: "cidr too broad"},
+						{Message: "overlaps vpc"},
+					},
+				},
+			},
+		}
+		diags := execute.DiagnosticsFromError(defErr)
+		require.Len(t, diags, 2)
+		assert.Equal(t, "region", diags[0].Resolver)
+		assert.Equal(t, "regions must differ", diags[0].Message)
+		assert.Equal(t, "cidr", diags[1].Resolver)
+		assert.Contains(t, diags[1].Message, "cidr too broad")
+	})
 }
 
 const badValidationSolution = `apiVersion: scafctl.io/v1
@@ -311,6 +335,12 @@ func TestIsValidationOnlyFailure(t *testing.T) {
 
 	t.Run("bare validation error is validation-only", func(t *testing.T) {
 		assert.True(t, execute.IsValidationOnlyFailure(&resolver.AggregatedValidationError{ResolverName: "a"}))
+	})
+
+	t.Run("bare deferred validation error is validation-only", func(t *testing.T) {
+		assert.True(t, execute.IsValidationOnlyFailure(&resolver.AggregatedDeferredValidationError{
+			Failures: []resolver.DeferredValidationFailure{{ResolverName: "a"}},
+		}))
 	})
 
 	t.Run("bare generic error is not validation-only", func(t *testing.T) {

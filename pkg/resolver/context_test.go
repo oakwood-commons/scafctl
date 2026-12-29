@@ -375,3 +375,26 @@ func TestContext_SetContextVar_ExcludesFromResultsAndSnapshots(t *testing.T) {
 	assert.NotContains(t, snap.Resolvers, "__cwd", "snapshots must not persist machine-specific __cwd paths")
 	assert.Contains(t, snap.Resolvers, "greeting")
 }
+
+func TestContext_SetSkippedResult_AbsentFromDataPresentInResults(t *testing.T) {
+	rc := NewContext()
+	rc.Set("prod_secrets", "stale-value")
+	rc.SetSkippedResult("prod_secrets", &ExecutionResult{
+		Status: ExecutionStatusSkipped,
+		Phase:  2,
+	})
+
+	_, hasInData := rc.Get("prod_secrets")
+	assert.False(t, hasInData, "skipped resolver must be absent from evaluation data map")
+	assert.False(t, rc.Has("prod_secrets"))
+	assert.NotContains(t, rc.ToMap(), "prod_secrets")
+
+	res, ok := rc.GetResult("prod_secrets")
+	require.True(t, ok, "skipped resolver metadata must be stored in results")
+	assert.Equal(t, ExecutionStatusSkipped, res.Status)
+	assert.Equal(t, 2, res.Phase)
+
+	all := rc.GetAllResults()
+	require.Contains(t, all, "prod_secrets")
+	assert.Equal(t, ExecutionStatusSkipped, all["prod_secrets"].Status)
+}

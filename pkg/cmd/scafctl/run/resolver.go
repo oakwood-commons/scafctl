@@ -5,8 +5,10 @@ package run
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -1016,8 +1018,22 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 
 	// Surface non-fatal diagnostics on stderr so the resolved values
 	// (on stdout) remain useful for troubleshooting and machine consumption.
+	// When both stdout and stderr are interactive TTYs (outside alt-screen
+	// interactive viewers and -o test), render diagnostics after the stdout
+	// table so the warning summary reads cleanly below the values.
+	var diagnosticsRendered bool
+	renderDiagnosticsOnce := func() {
+		if execErr != nil && !diagnosticsRendered {
+			diagnosticsRendered = true
+			o.renderResolverDiagnostics(ctx, execErr)
+		}
+	}
+	deferDiagnostics := execErr != nil && !o.Interactive && !strings.EqualFold(o.Output, "test") && o.hasInteractiveTTYStreams()
+
 	if execErr != nil {
-		o.renderResolverDiagnostics(ctx, execErr)
+		if !deferDiagnostics {
+			renderDiagnosticsOnce()
+		}
 		// In structured output (json/yaml), also attach the failure envelope
 		// (__status/__diagnostics) to the stdout document so machine consumers
 		// can detect and inspect the failure programmatically, and still see
@@ -1041,6 +1057,7 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 	if strings.EqualFold(o.Output, string(kvx.OutputFormatGraph)) {
 		graph, graphErr := resolver.BuildGraph(resolvers, lookup)
 		if graphErr != nil {
+			renderDiagnosticsOnce()
 			return o.exitWithCode(ctx, fmt.Errorf("failed to build dependency graph: %w", graphErr), exitcode.GeneralError)
 		}
 		sensitiveVals := o.humanDisplaySensitiveValues()
@@ -1055,11 +1072,14 @@ func (o *ResolverOptions) Run(ctx context.Context) error {
 		}
 		view := graphview.FromResolverExecution(graph, resolverCtx, results, execOpts)
 		if err := o.writeGraphView(ctx, view, o.BinaryName+subCmd); err != nil {
+			renderDiagnosticsOnce()
 			return o.exitWithCode(ctx, err, exitcode.GeneralError)
 		}
 	} else if err := o.writeResolverOutput(ctx, results, o.BinaryName+subCmd); err != nil {
+		renderDiagnosticsOnce()
 		return err
 	}
+	renderDiagnosticsOnce()
 
 	// Choose the exit code by failure kind. The resolved values were already
 	// written to stdout above (with the failure envelope in structured mode),
@@ -1375,6 +1395,167 @@ func (o *ResolverOptions) failStructured(ctx context.Context, results map[string
 	return exitcode.WithCode(redactedErr, code)
 }
 
+type diagnosticEntry struct {
+	resolver      string
+	phase         int
+	message       string
+	customMessage string
+	failures      []resolver.ValidationFailure
+	isValidation  bool
+}
+
+func collectDiagnosticEntries(execErr error) []diagnosticEntry {
+	if execErr == nil {
+		return nil
+	}
+
+	var aggExec *resolver.AggregatedExecutionError
+	if errors.As(execErr, &aggExec) {
+		entries := make([]diagnosticEntry, 0, len(aggExec.Errors))
+		for _, fr := range aggExec.Errors {
+			if fr == nil {
+				continue
+			}
+			var aggVal *resolver.AggregatedValidationError
+			if fr.Err != nil && errors.As(fr.Err, &aggVal) {
+				entries = append(entries, diagnosticEntry{
+					resolver:      cmp.Or(aggVal.ResolverName, fr.ResolverName),
+					phase:         fr.Phase,
+					customMessage: aggVal.CustomMessage,
+					failures:      aggVal.Failures,
+					isValidation:  true,
+				})
+				continue
+			}
+			msg := fr.ErrMessage
+			if msg == "" && fr.Err != nil {
+				msg = fr.Err.Error()
+			}
+			entries = append(entries, diagnosticEntry{
+				resolver: fr.ResolverName,
+				phase:    fr.Phase,
+				message:  msg,
+			})
+		}
+		slices.SortFunc(entries, func(a, b diagnosticEntry) int {
+			return cmp.Or(cmp.Compare(a.phase, b.phase), cmp.Compare(a.resolver, b.resolver), cmp.Compare(a.message, b.message))
+		})
+		return entries
+	}
+
+	var aggVal *resolver.AggregatedValidationError
+	if errors.As(execErr, &aggVal) {
+		return []diagnosticEntry{{
+			resolver:      aggVal.ResolverName,
+			customMessage: aggVal.CustomMessage,
+			failures:      aggVal.Failures,
+			isValidation:  true,
+		}}
+	}
+
+	var aggDef *resolver.AggregatedDeferredValidationError
+	if errors.As(execErr, &aggDef) {
+		entries := make([]diagnosticEntry, 0, len(aggDef.Failures))
+		for _, rf := range aggDef.Failures {
+			entries = append(entries, diagnosticEntry{
+				resolver:     rf.ResolverName,
+				failures:     rf.Failures,
+				isValidation: true,
+			})
+		}
+		return entries
+	}
+
+	diags := execute.DiagnosticsFromError(execErr)
+	entries := make([]diagnosticEntry, 0, len(diags))
+	for _, d := range diags {
+		entries = append(entries, diagnosticEntry{
+			resolver: d.Resolver,
+			phase:    d.Phase,
+			message:  d.Message,
+		})
+	}
+	return entries
+}
+
+func cleanValidationRuleMessage(f resolver.ValidationFailure) string {
+	msg := strings.TrimSpace(f.Error())
+	return strings.TrimPrefix(msg, "validation: ")
+}
+
+func stripResolverPrefix(msg, resolverName string) string {
+	trimmed := strings.TrimSpace(msg)
+	if resolverName == "" {
+		return trimmed
+	}
+	prefixes := []string{
+		fmt.Sprintf("resolver %q failed: ", resolverName),
+		fmt.Sprintf("resolver %q: ", resolverName),
+		fmt.Sprintf("resolver %q ", resolverName),
+	}
+	for {
+		matched := false
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(trimmed, prefix) {
+				trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return trimmed
+		}
+	}
+}
+
+func renderDiagnosticEntry(w *writer.Writer, entry diagnosticEntry, scrub func(string) string) {
+	if entry.isValidation {
+		name := entry.resolver
+		switch {
+		case entry.customMessage != "":
+			msg := scrub(entry.customMessage)
+			if name != "" {
+				w.Sublinef("- %s: %s", name, msg)
+			} else {
+				w.Sublinef("- %s", msg)
+			}
+		case len(entry.failures) == 1:
+			msg := scrub(cleanValidationRuleMessage(entry.failures[0]))
+			if name != "" {
+				w.Sublinef("- %s: %s", name, msg)
+			} else {
+				w.Sublinef("- %s", msg)
+			}
+		case len(entry.failures) > 1:
+			if name != "" {
+				w.Sublinef("- %s:", name)
+			}
+			for _, f := range entry.failures {
+				msg := scrub(cleanValidationRuleMessage(f))
+				if name != "" {
+					w.Sublinef("  - %s", msg)
+				} else {
+					w.Sublinef("- %s", msg)
+				}
+			}
+		default:
+			if name != "" {
+				w.Sublinef("- %s: validation failed", name)
+			} else {
+				w.Sublinef("- validation failed")
+			}
+		}
+		return
+	}
+
+	msg := scrub(stripResolverPrefix(entry.message, entry.resolver))
+	if entry.resolver != "" {
+		w.Sublinef("- %s: %s", entry.resolver, msg)
+	} else {
+		w.Sublinef("- %s", msg)
+	}
+}
+
 // renderResolverDiagnostics writes a human-readable summary of resolver
 // failures to stderr. It is used by the non-fatal inspection path so the
 // resolved values on stdout are not polluted. It handles both validation-only
@@ -1387,26 +1568,33 @@ func (o *sharedResolverOptions) renderResolverDiagnostics(ctx context.Context, e
 		// Fall back to a writer built from the command's IO streams so
 		// diagnostics are still emitted when the caller did not seed a writer
 		// into the context (e.g. embedders or direct Run invocations).
-		if o.IOStreams != nil {
-			cliParams := o.CliParams
-			if cliParams == nil {
-				// Writer methods dereference cliParams; default it so direct
-				// ResolverOptions.Run() calls outside the cobra wiring do not panic.
-				cliParams = &settings.Run{}
-			}
-			w = writer.New(o.IOStreams, cliParams)
-		} else {
+		if o.IOStreams == nil {
 			return
 		}
+		cliParams := o.CliParams
+		if cliParams == nil {
+			// Writer methods dereference cliParams; default it so direct
+			// ResolverOptions.Run() calls outside the cobra wiring do not panic.
+			cliParams = &settings.Run{}
+		}
+		w = writer.New(o.IOStreams, cliParams, writer.WithHumanToStderr())
+	} else {
+		// Ensure Sublinef and Hintf always route to stderr even when the root
+		// writer uses stdout for human output (such as table mode).
+		w = w.Clone(writer.WithHumanToStderr())
 	}
 
-	diags := execute.DiagnosticsFromError(execErr)
-	if scrubbed, ok := execute.RedactDisplayValue(diags, o.humanDisplaySensitiveValues(), redact.FromContext(ctx)).([]execute.ResolverDiagnostic); ok {
-		diags = scrubbed
+	sensitiveVals := o.humanDisplaySensitiveValues()
+	tracker := redact.FromContext(ctx)
+	scrub := func(s string) string {
+		redacted, _ := execute.RedactDisplayValue(s, sensitiveVals, tracker).(string)
+		return redacted
 	}
+
+	entries := collectDiagnosticEntries(execErr)
 	validationOnly := execute.IsValidationOnlyFailure(execErr)
-	if len(diags) == 0 {
-		errMsg, _ := execute.RedactDisplayValue(execErr.Error(), o.humanDisplaySensitiveValues(), redact.FromContext(ctx)).(string)
+	if len(entries) == 0 {
+		errMsg := scrub(execErr.Error())
 		if validationOnly {
 			w.WarnStderrf("resolver validation failed: %s", errMsg)
 		} else {
@@ -1416,23 +1604,25 @@ func (o *sharedResolverOptions) renderResolverDiagnostics(ctx context.Context, e
 	}
 
 	if validationOnly {
-		w.WarnStderrf("%d resolver(s) failed validation:", len(diags))
+		w.WarnStderrf("%d resolver(s) failed validation:", len(entries))
 	} else {
-		w.WarnStderrf("%d resolver(s) failed:", len(diags))
+		w.WarnStderrf("%d resolver(s) failed:", len(entries))
 	}
-	for _, d := range diags {
-		if d.Resolver != "" {
-			w.PlainStderrf("  - %s: %s", d.Resolver, d.Message)
-		} else {
-			w.PlainStderrf("  - %s", d.Message)
-		}
+	for _, entry := range entries {
+		renderDiagnosticEntry(w, entry, scrub)
 	}
 	// The hint only applies to validation-only failures, which exit 0 under the
 	// "warn" policy. Resolve/transform failures always exit non-zero, and under
 	// the "error" policy validation failures already exit non-zero, so suppress
 	// the hint in those cases to avoid implying the exit code is opt-in.
 	if validationOnly && o.validationPolicy != settings.ValidationError {
-		w.PlainStderrf("(resolved values are still emitted on stdout; pass --on-validation-error error to exit non-zero)")
+		binName := o.resolveBinaryName(ctx, "")
+		cmdPrefix := settings.CommandPrefixFromContext(ctx)
+		if len(cmdPrefix) == 0 && o.CliParams != nil {
+			cmdPrefix = o.CliParams.CommandPrefix
+		}
+		invPrefix := settings.InvocationPrefix(binName, cmdPrefix)
+		w.Hintf("run '%s validate resolver' or pass --on-validation-error=error to exit non-zero", invPrefix)
 	}
 }
 
