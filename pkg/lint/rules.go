@@ -964,6 +964,28 @@ var KnownRules = map[string]RuleMeta{
 			"# Problem: child workflow defines 'deploy' (alias 'd'), not 'deply'\nworkflow:\n  actions:\n    runDeploy:\n      provider: solution\n      inputs:\n        source: ./child.yaml\n        actions:\n          - deply\n\n# Fix: use a valid child action name or alias\nworkflow:\n  actions:\n    runDeploy:\n      provider: solution\n      inputs:\n        source: ./child.yaml\n        actions:\n          - deploy",
 		},
 	},
+	ruleWriteOperationInResolver: {
+		Rule:        ruleWriteOperationInResolver,
+		Severity:    string(SeverityError),
+		Category:    "provider",
+		Description: "A resolver step (resolve, transform, or validate) invokes a literal write operation on a provider whose descriptor marks that operation as mutating.",
+		Why:         "Resolvers execute for real during 'run solution --dry-run', 'render solution', and 'validate resolver' (only 'spec.workflow.actions' is skipped under '--dry-run'). Running write operations inside 'spec.resolvers' causes external side effects during dry runs and is rejected at runtime.",
+		Fix:         "Move mutating provider steps to 'spec.workflow.actions' (and reference any prerequisite resolver values via 'rslvr:', 'expr:', or 'tmpl:'), keeping only read operations in 'spec.resolvers'.",
+		Examples: []string{
+			"# Problem: write operation inside a resolver\nspec:\n  resolvers:\n    cleanup:\n      resolve:\n        with:\n          - provider: file\n            inputs:\n              operation: delete\n              path: ./tmp/out.txt\n\n# Fix: move mutating step to workflow.actions\nspec:\n  workflow:\n    actions:\n      cleanup:\n        provider: file\n        inputs:\n          operation: delete\n          path: ./tmp/out.txt",
+		},
+	},
+	ruleHTTPMutatingInResolver: {
+		Rule:        ruleHTTPMutatingInResolver,
+		Severity:    string(SeverityWarning),
+		Category:    "provider",
+		Description: "A resolver step sends an HTTP PUT, PATCH, DELETE, GraphQL mutation POST, or generic REST POST request using the 'http' provider.",
+		Why:         "Resolvers execute during '--dry-run', 'render solution', and 'validate resolver'. Mutating HTTP requests inside 'spec.resolvers' cause external side effects before workflow actions run. Read-only GraphQL 'query' POST requests are allowed without warning; intentional read-only POST search or RPC endpoints can suppress the warning with '# scafctl-lint-ignore: http-mutating-in-resolver'.",
+		Fix:         "Move mutating HTTP requests to 'spec.workflow.actions', or add '# scafctl-lint-ignore: http-mutating-in-resolver' when a resolver POST endpoint is intentionally read-only.",
+		Examples: []string{
+			"# Mutating HTTP method in a resolver -> move to workflow.actions\nspec:\n  workflow:\n    actions:\n      removeItem:\n        provider: http\n        inputs:\n          url: https://api.example.com/items/1\n          method: DELETE\n\n# Read-only GraphQL query POST in a resolver -> allowed without warning\nspec:\n  resolvers:\n    viewer:\n      resolve:\n        with:\n          - provider: http\n            inputs:\n              url: https://api.example.com/graphql\n              method: POST\n              body:\n                query: \"{ viewer { login } }\"",
+		},
+	},
 }
 
 // ListRules returns all known lint rules sorted by severity (error > warning > info)

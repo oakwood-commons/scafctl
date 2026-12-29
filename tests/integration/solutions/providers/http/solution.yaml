@@ -29,6 +29,7 @@ spec:
               headers:
                 Accept: application/json
 
+    # scafctl-lint-ignore: http-mutating-in-resolver
     postData:
       description: POST request with echo to verify request body
       resolve:
@@ -42,6 +43,7 @@ spec:
               headers:
                 Content-Type: application/json
 
+    # scafctl-lint-ignore: http-mutating-in-resolver
     postStructured:
       description: POST an object body serialized to JSON with defaulted Content-Type
       resolve:
@@ -55,6 +57,7 @@ spec:
               body:
                 expr: '{"action": "create", "name": "test-item"}'
 
+    # scafctl-lint-ignore: http-mutating-in-resolver
     postStructuredArray:
       description: POST an array body serialized to JSON
       resolve:

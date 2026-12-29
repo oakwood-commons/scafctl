@@ -41,6 +41,7 @@ spec:
     # POST an object body built from a CEL expression. The provider serializes
     # it to JSON and defaults Content-Type to application/json. httpbin echoes
     # the request back so you can inspect the serialized json/headers fields.
+    # scafctl-lint-ignore: http-mutating-in-resolver
     createRecord:
       description: POST a structured object body (serialized to JSON)
       type: any
@@ -55,6 +56,7 @@ spec:
                 expr: '{"query": _.graphQuery, "variables": {"id": _.recordId}}'
 
     # POST an array body. Arrays are serialized to JSON just like objects.
+    # scafctl-lint-ignore: http-mutating-in-resolver
     bulkTags:
       description: POST an array body (serialized to JSON)
       type: any

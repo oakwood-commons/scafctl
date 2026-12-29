@@ -58,6 +58,7 @@ spec:
 
     # This resolver uses the mock to echo back headers so we can verify
     # that no Authorization header is injected when authProvider is empty.
+    # scafctl-lint-ignore: http-mutating-in-resolver
     echoNoAuth:
       description: Echo request to verify no auth header is injected without authProvider
       resolve:

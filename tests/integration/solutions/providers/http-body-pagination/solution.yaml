@@ -17,6 +17,7 @@ bundle:
 
 spec:
   resolvers:
+    # scafctl-lint-ignore: http-mutating-in-resolver
     paginatedPost:
       description: POST with bodyTemplate pagination
       resolve:

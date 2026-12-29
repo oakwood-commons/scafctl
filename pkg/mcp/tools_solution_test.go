@@ -13,11 +13,16 @@ import (
 	"github.com/Masterminds/semver/v3"
 	"github.com/adrg/xdg"
 	"github.com/go-logr/logr"
+	"github.com/google/jsonschema-go/jsonschema"
 	mcpclient "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	pkglint "github.com/oakwood-commons/scafctl/pkg/lint"
+	"github.com/oakwood-commons/scafctl/pkg/plugin"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
 	"github.com/oakwood-commons/scafctl/pkg/solution/soltesting"
@@ -332,6 +337,224 @@ spec:
 		for _, f := range lintResult.Findings {
 			assert.NotEqual(t, "missing-provider", f.RuleName)
 		}
+	})
+
+	t.Run("flags write-operation-in-resolver and http-mutating-in-resolver while allowing GraphQL query POST", func(t *testing.T) {
+		srv, err := NewServer(WithServerVersion("test"))
+		require.NoError(t, err)
+
+		dir := t.TempDir()
+		file := filepath.Join(dir, "solution.yaml")
+		require.NoError(t, os.WriteFile(file, []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: lint-mutations
+spec:
+  resolvers:
+    delFile:
+      description: delete file
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: delete
+              path: ./tmp.txt
+    delHttp:
+      description: delete http
+      resolve:
+        with:
+          - provider: http
+            inputs:
+              url: https://api.example.com/items/1
+              method: DELETE
+    gqlQuery:
+      description: read-only GraphQL query
+      resolve:
+        with:
+          - provider: http
+            inputs:
+              url: https://api.example.com/graphql
+              method: POST
+              body: '{"query":"{ viewer { login } }"}'
+`), 0o600))
+
+		request := mcp.CallToolRequest{}
+		request.Params.Name = "lint_solution"
+		request.Params.Arguments = map[string]any{"file": file}
+
+		result, err := srv.handleLintSolution(context.Background(), request)
+		require.NoError(t, err)
+		require.False(t, result.IsError)
+
+		var lintResult struct {
+			Findings []struct {
+				RuleName string `json:"ruleName"`
+				Location string `json:"location"`
+			} `json:"findings"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(result.Content[0].(mcp.TextContent).Text), &lintResult))
+
+		rulesByLoc := make(map[string]string)
+		for _, f := range lintResult.Findings {
+			rulesByLoc[f.Location] = f.RuleName
+		}
+		assert.Equal(t, "write-operation-in-resolver", rulesByLoc["resolvers.delFile.resolve.with[0].inputs.operation"])
+		assert.Equal(t, "http-mutating-in-resolver", rulesByLoc["resolvers.delHttp.resolve.with[0].inputs.method"])
+		assert.NotContains(t, rulesByLoc, "resolvers.gqlQuery.resolve.with[0].inputs.method")
+	})
+
+	t.Run("reuses DescriptorCache offline for cached plugins and honors signature enforce", func(t *testing.T) {
+		tmpRoot := t.TempDir()
+		t.Setenv("XDG_CACHE_HOME", filepath.Join(tmpRoot, "xdg-cache"))
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpRoot, "xdg-config"))
+		xdg.Reload()
+		t.Cleanup(xdg.Reload)
+
+		const bin = "mcptest"
+		pCache := plugin.NewCache(settings.PluginCacheDirFor(bin))
+		binPath, putErr := pCache.Put("acme-mcp", "1.0.0", plugin.CurrentPlatform(), []byte("non-executable-stub"))
+		require.NoError(t, putErr)
+
+		srv, err := NewServer(WithServerName(bin), WithServerVersion("test"))
+		require.NoError(t, err)
+		require.NoError(t, srv.descriptorCache.PutForBinary("acme-mcp", binPath, provider.Descriptor{
+			Name:            "acme-mcp",
+			APIVersion:      "v1",
+			Version:         semver.MustParse("1.0.0"),
+			Description:     "Acme MCP test provider",
+			Capabilities:    []provider.Capability{provider.CapabilityFrom, provider.CapabilityAction},
+			WriteOperations: []string{"apply"},
+			Schema: schemahelper.ObjectSchema([]string{"operation"}, map[string]*jsonschema.Schema{
+				"operation": schemahelper.StringProp("Operation", schemahelper.WithEnum("read", "apply")),
+			}),
+		}))
+
+		solDir := t.TempDir()
+		file := filepath.Join(solDir, "solution.yaml")
+		require.NoError(t, os.WriteFile(file, []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: mcp-cached-plugin
+bundle:
+  plugins:
+    - name: acme-mcp
+      kind: provider
+      version: "^1.0.0"
+spec:
+  resolvers:
+    op:
+      description: cached plugin op
+      resolve:
+        with:
+          - provider: acme-mcp
+            inputs:
+              operation: apply
+              unknownArg: 1
+`), 0o600))
+
+		request := mcp.CallToolRequest{}
+		request.Params.Name = "lint_solution"
+		request.Params.Arguments = map[string]any{"file": file}
+
+		result, err := srv.handleLintSolution(context.Background(), request)
+		require.NoError(t, err)
+		require.False(t, result.IsError)
+
+		var lintResult struct {
+			Findings []struct {
+				RuleName string `json:"ruleName"`
+			} `json:"findings"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(result.Content[0].(mcp.TextContent).Text), &lintResult))
+		rules := make(map[string]bool)
+		for _, f := range lintResult.Findings {
+			rules[f.RuleName] = true
+		}
+		assert.True(t, rules["write-operation-in-resolver"])
+		assert.True(t, rules["unknown-provider-input"])
+		assert.False(t, rules["missing-provider"])
+
+		// Signature enforce disables offline descriptor fallback.
+		enforcedCfg := &config.Config{
+			Plugins: config.PluginsConfig{
+				Signatures: config.PluginSignaturesConfig{Mode: "enforce"},
+			},
+		}
+		enforcedSrv, err := NewServer(
+			WithServerName(bin),
+			WithServerVersion("test"),
+			WithServerContext(config.WithConfig(context.Background(), enforcedCfg)),
+		)
+		require.NoError(t, err)
+
+		enforcedResult, err := enforcedSrv.handleLintSolution(context.Background(), request)
+		require.NoError(t, err)
+		require.False(t, enforcedResult.IsError)
+
+		var enforcedLint struct {
+			Findings []struct {
+				RuleName string `json:"ruleName"`
+			} `json:"findings"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(enforcedResult.Content[0].(mcp.TextContent).Text), &enforcedLint))
+		for _, f := range enforcedLint.Findings {
+			assert.NotEqual(t, "write-operation-in-resolver", f.RuleName)
+			assert.NotEqual(t, "unknown-provider-input", f.RuleName)
+		}
+
+		// Restricted provider policy skips offline DescriptorCache lookup for denied providers.
+		deniedCfg := &config.Config{
+			Providers: config.ProvidersPolicyConfig{Denied: []string{"acme-mcp"}},
+		}
+		deniedSrv, err := NewServer(
+			WithServerName(bin),
+			WithServerVersion("test"),
+			WithServerContext(config.WithConfig(context.Background(), deniedCfg)),
+		)
+		require.NoError(t, err)
+
+		deniedResult, err := deniedSrv.handleLintSolution(context.Background(), request)
+		require.NoError(t, err)
+		require.False(t, deniedResult.IsError)
+
+		var deniedLint struct {
+			Findings []struct {
+				RuleName string `json:"ruleName"`
+			} `json:"findings"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(deniedResult.Content[0].(mcp.TextContent).Text), &deniedLint))
+		for _, f := range deniedLint.Findings {
+			assert.NotEqual(t, "write-operation-in-resolver", f.RuleName)
+			assert.NotEqual(t, "unknown-provider-input", f.RuleName)
+		}
+
+		// Denying an unrelated provider preserves offline DescriptorCache lookup for allowed providers.
+		otherDeniedCfg := &config.Config{
+			Providers: config.ProvidersPolicyConfig{Denied: []string{"unrelated-plugin"}},
+		}
+		otherDeniedSrv, err := NewServer(
+			WithServerName(bin),
+			WithServerVersion("test"),
+			WithServerContext(config.WithConfig(context.Background(), otherDeniedCfg)),
+		)
+		require.NoError(t, err)
+
+		otherDeniedResult, err := otherDeniedSrv.handleLintSolution(context.Background(), request)
+		require.NoError(t, err)
+		require.False(t, otherDeniedResult.IsError)
+
+		var otherDeniedLint struct {
+			Findings []struct {
+				RuleName string `json:"ruleName"`
+			} `json:"findings"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(otherDeniedResult.Content[0].(mcp.TextContent).Text), &otherDeniedLint))
+		otherRules := make(map[string]bool)
+		for _, f := range otherDeniedLint.Findings {
+			otherRules[f.RuleName] = true
+		}
+		assert.True(t, otherRules["write-operation-in-resolver"])
+		assert.True(t, otherRules["unknown-provider-input"])
 	})
 }
 

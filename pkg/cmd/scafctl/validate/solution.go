@@ -17,6 +17,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	pkglint "github.com/oakwood-commons/scafctl/pkg/lint"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
+	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -70,9 +71,22 @@ func (o *SolutionOptions) effectiveTargets() []string {
 }
 
 func (o *SolutionOptions) lintOptions(ctx context.Context) []pkglint.Option {
+	binName := ""
+	if o != nil {
+		binName = o.BinaryName
+		if binName == "" && o.CliParams != nil {
+			binName = o.CliParams.BinaryName
+		}
+	}
+	if binName == "" {
+		binName = settings.BinaryNameFromContext(ctx)
+	}
 	return []pkglint.Option{
 		pkglint.WithOfficialFromContext(ctx),
 		pkglint.WithStrict(o.Strict),
+		pkglint.WithDescriptorCache(plugin.OfflineDescriptorConfig{
+			BinaryName: binName,
+		}),
 	}
 }
 
@@ -558,6 +572,9 @@ func batchResultFailure(batch *pkglint.BatchResult, strict bool) error {
 	return nil
 }
 
+// defaultRegistry returns the host built-in provider registry. Cached
+// external plugin descriptors are layered per-solution via lintOptions so
+// missing-provider classification and bundle.plugins version matching stay exact.
 func defaultRegistry(ctx context.Context) *provider.Registry {
 	reg, err := builtin.DefaultRegistry(ctx)
 	if err != nil {

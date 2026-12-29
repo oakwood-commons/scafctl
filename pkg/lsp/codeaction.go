@@ -60,7 +60,7 @@ func (s *Server) codeAction(_ *glsp.Context, params *protocol.CodeActionParams) 
 	if onlyAllows(params.Context.Only, protocol.CodeActionKindQuickFix) {
 		docPath := uriToPath(params.TextDocument.URI)
 		solPath := entry.Sol.GetPath()
-		result := lint.Solution(entry.Sol, docPath, s.registry)
+		result := s.lintSolution(entry.Sol, docPath)
 		for _, f := range result.Findings {
 			if isForeignSourceFile(f.SourceFile, docPath, solPath) {
 				continue

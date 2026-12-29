@@ -346,6 +346,11 @@ func (p *Pool) spawnCacheEntry(spawnCtx, resolveCtx context.Context, entry *pool
 				return
 			}
 			registered = append(registered, provName)
+			var binName string
+			if f := p.poolFetcher(); f != nil {
+				binName = f.binaryName
+			}
+			persistDefaultPluginDescriptor(resolveCtx, p.poolFetcher(), binName, res.Path, provName, w.Descriptor())
 		}
 	}
 	p.mu.Lock()

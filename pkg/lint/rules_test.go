@@ -34,8 +34,8 @@ func TestKnownRulesHaveRequiredFields(t *testing.T) {
 }
 
 func TestKnownRulesCount(t *testing.T) {
-	// We expect exactly 95 rules -- update this when rules are added/removed
-	assert.Equal(t, 95, len(KnownRules), "expected 95 known lint rules")
+	// We expect exactly 97 rules -- update this when rules are added/removed
+	assert.Equal(t, 97, len(KnownRules), "expected 97 known lint rules")
 }
 
 func TestListRules(t *testing.T) {
@@ -187,6 +187,8 @@ func TestRuleSummaryTextRegressionPins(t *testing.T) {
 	assert.True(t, tiers["Info"]["solution-source-unresolved"])
 	assert.True(t, tiers["Warnings"]["internal-on-finally"])
 	assert.True(t, tiers["Warnings"]["unused-internal-action"])
+	assert.True(t, tiers["Errors"]["write-operation-in-resolver"])
+	assert.True(t, tiers["Warnings"]["http-mutating-in-resolver"])
 }
 
 func BenchmarkRuleSummaryText(b *testing.B) {
