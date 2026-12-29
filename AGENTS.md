@@ -14,12 +14,12 @@ security fixes only (zero breaking changes). Public Solution YAML fields
 (`scafctl.io/v1`), core CLI commands/flags, structured `-o json`/`-o yaml`
 output, `solution.lock`, OCI bundle layout, and supported Beta state file
 formats follow at least a one-minor-release deprecation runway before removal
-(see `### Deprecating a spec field` and [`docs/stability.md`](docs/stability.md));
+(see `### Deprecating a spec field` and [`docs/concepts/stability.md`](docs/concepts/stability.md));
 gRPC plugin wire and handshake changes preserve additive protobuf compatibility,
 `Unimplemented` RPC fallbacks on both host and plugin, and a warning release
 followed by a major release before raising minimum supported protocol versions
 or changing handshakes (see
-[`docs/design/plugin-protocol-contract.md`](docs/design/plugin-protocol-contract.md));
+[`docs/contributing/design/plugin-protocol-contract.md`](docs/contributing/design/plugin-protocol-contract.md));
 internal Go packages (`pkg/...`), Go-side `scafctl-plugin-sdk` helpers, MCP/REST
 schemas, `lsp`, and human TTY/TUI layout may evolve in `0.MINOR.0` (note
 breaking changes with `!` in the commit/PR) and do not carry compatibility shims
@@ -231,9 +231,13 @@ roots) and returns all discovered paths.
 - **Go modules**: run `go mod tidy -v` after adding/removing dependencies;
   never edit `go.sum` manually; pin dependencies to versions, not branches;
   `go mod verify` for integrity.
-- **Markdown**: ASCII only; use `--` instead of em dashes, straight quotes, and
-  standard hyphens; use tilde fences when a code block contains backticks (4+
-  backtick fences if tilde is unsuitable).
+- **Markdown**: ASCII only in prose and hand-authored code/diagram fences; use
+  `--` instead of em dashes, straight quotes, and standard hyphens; use tilde
+  fences when a code block contains backticks (4+ backtick fences if tilde is
+  unsuitable). Captured terminal output blocks (tagged ```` ```output ```` or
+  unlabeled CLI captures) may retain authentic Unicode box-drawing characters
+  (`╭─╮│╰╯─`) emitted by TTY `kvx`/TUI views, while keeping piped non-TTY
+  output captures in ASCII dashes as emitted.
 
 ### Deprecating a spec field
 

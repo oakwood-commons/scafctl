@@ -211,4 +211,4 @@ logged into.
 ## Related
 
 - [Auth examples README](README.md) -- `auth alias` quick reference
-- [Auth Tutorial](../../docs/tutorials/auth-tutorial.md)
+- [Auth Tutorial](../../docs/guides/auth/auth-tutorial.md)

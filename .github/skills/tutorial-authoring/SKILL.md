@@ -1,11 +1,11 @@
 ---
 name: tutorial-authoring
-description: "Author and update hands-on scafctl tutorials using the tutorials catalog solution (examples/solutions/tutorials/) and deterministic doc-sync markers in docs/tutorials/*.md."
+description: "Author and update hands-on scafctl tutorials using the tutorials catalog solution (examples/solutions/tutorials/) and deterministic doc-sync markers across docs/."
 ---
 
 # Tutorial Authoring Workflow
 
-Every hands-on, file-backed tutorial lives in `examples/solutions/tutorials/files/<category>/<slug>/` and stays byte-for-byte synchronized with `docs/tutorials/*.md` via `<!-- tutorial-file: <path> -->` markers.
+Every hands-on, file-backed tutorial lives in `examples/solutions/tutorials/files/<category>/<slug>/` and stays byte-for-byte synchronized with user-facing pages under `docs/` (`docs/getting-started/`, `docs/guides/`, `docs/concepts/`) via `<!-- tutorial-file: <path> -->` markers.
 
 ## When to Add a Lab Folder vs. Inline Commands
 
@@ -23,13 +23,14 @@ Place tracks under:
 
 `examples/solutions/tutorials/solution.yaml` discovers all `<category>/<slug>` tracks dynamically via `directory` `list` and reads the H1 `# Title` from each track's `README.md.tpl` for the root `README.md`. Adding a new track folder requires zero edits to `solution.yaml` or root `files/README.md.tpl`.
 
-## `README.md.tpl` Conventions
+## `README.md.tpl` and Output Capture Conventions
 
 - Write concise, offline-ready lab sheets (`README.md.tpl`) that render cleanly for both Unix (`bash`) and Windows (`powershell`) using template data injected by `solution.yaml`:
   - `{{ .bin }}` -- effective CLI binary name (`scafctl` or embedder name)
   - `{{ .shell }}` -- `"bash"` on Linux/macOS, `"powershell"` on Windows
   - `{{ .os }}`, `{{ .arch }}`, `{{ .isWindows }}`
-- Use tilde fences (`~~~{{ .shell }}`) when code blocks contain backticks, and keep all markdown strictly ASCII-only (`--` instead of em dashes, straight quotes).
+- Use tilde fences (`~~~{{ .shell }}`) when code blocks contain backticks, and keep all Markdown prose strictly ASCII-only (`--` instead of em dashes, straight quotes).
+- Captured terminal output blocks (tagged ```` ```output ```` or unlabeled CLI captures) may retain authentic Unicode box-drawing characters (`╭─╮│╰╯─`) emitted by interactive TTY `kvx`/TUI views, while keeping piped non-TTY output captures in ASCII dashes as emitted.
 - Non-`.md.tpl` fixtures (`.yaml`, `.yml`, `.json`, `.tmpl`, `.hcl`, `.tf`, `.tfvars`, `.toml`, `.txt`, `.sh`, `.ps1`, `.raw`) are copied verbatim via `rawGlobs` so `{{ ... }}` Go template fixtures and `${{ ... }}` workflows are never double-rendered.
 
 ## Authoring Loop
@@ -48,9 +49,9 @@ Place tracks under:
    scafctl run solution -f examples/solutions/tutorials/solution.yaml track=<category>/<slug> --output-dir temp/tut-check
    ~~~
 
-   Execute the tutorial's commands against the materialized files inside `temp/tut-check/` so every example output in `README.md.tpl` and `docs/tutorials/<page>.md` reflects live behavior. Clean up `temp/tut-check` when done.
+   Execute the tutorial's commands against the materialized files inside `temp/tut-check/` so every example output in `README.md.tpl` and the corresponding page under `docs/` reflects live behavior. Clean up `temp/tut-check` when done.
 
-4. **Link the canonical files in `docs/tutorials/<page>.md`**:
+4. **Link the canonical files in the matching `docs/` page**:
    - Add a short callout showing how to materialize the track (`scafctl run solution tutorials track=<category>/<slug>`).
    - Wrap standalone payload code blocks with markers matching the path relative to `examples/solutions/tutorials/files/`:
 

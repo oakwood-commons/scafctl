@@ -189,7 +189,7 @@ exit code as a failure to spawn a plugin (8).
 
 Unknown protobuf fields are tolerated silently in both directions. The complete
 contract, the compatibility table, and the rules for changing the protocol are in
-[docs/design/plugin-protocol-contract.md](../../docs/design/plugin-protocol-contract.md).
+[docs/contributing/design/plugin-protocol-contract.md](../../docs/contributing/design/plugin-protocol-contract.md).
 
 ## Creating a Plugin
 

@@ -15,11 +15,11 @@ type: docs
       <h1 class="bp-hero-title" id="bp-hero-heading">Discover data, shape config,<br>and run portable workflows.</h1>
       <p class="bp-hero-desc"><code>scafctl</code> is a cross-platform CLI and workflow engine for humans and AI agents that turns project setup, configuration, and automation into testable, reusable <strong>Solutions</strong>. Gather live data from APIs, files, Git, and environments, transform and merge configuration safely with <a href="https://cel.dev/">CEL</a>, execute parallel action graphs across Linux, macOS, Windows, and CI, share versioned bundles via OCI registries, and let AI coding assistants inspect schemas and preview changes deterministically over MCP.</p>
       <div class="bp-cta-row">
-        <a class="bp-btn-primary" href="docs/tutorials/getting-started/">Get Started -&gt;</a>
-        <a class="bp-btn-secondary" href="docs/tutorials/">Explore Tutorials</a>
+        <a class="bp-btn-primary" href="docs/getting-started/getting-started/">Get Started -&gt;</a>
+        <a class="bp-btn-secondary" href="docs/guides/">Explore Guides</a>
       </div>
       <div class="bp-hero-badges">
-        <a href="docs/stability/"><img src="https://img.shields.io/badge/Status-Beta-00b4d8" alt="Status: Beta"></a>
+        <a href="docs/concepts/stability/"><img src="https://img.shields.io/badge/Status-Beta-00b4d8" alt="Status: Beta"></a>
         <a href="https://goreportcard.com/report/github.com/oakwood-commons/scafctl"><img src="https://goreportcard.com/badge/github.com/oakwood-commons/scafctl" alt="Go Report Card"></a>
         <a href="https://github.com/oakwood-commons/scafctl/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License"></a>
         <a href="https://github.com/oakwood-commons/scafctl/releases"><img src="https://img.shields.io/github/v/release/oakwood-commons/scafctl" alt="Release"></a>
@@ -50,7 +50,7 @@ type: docs
   </div>
   <div class="bp-hero-footer">
     <span>DECLARATIVE BY DESIGN.</span>
-    <span class="bp-state">LINUX / MACOS / WINDOWS // 22 PROVIDERS // MCP READY</span>
+    <span class="bp-state">LINUX / MACOS / WINDOWS // 24 PROVIDERS // MCP READY</span>
   </div>
 </div>
 
@@ -125,7 +125,7 @@ type: docs
       <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
       <h3>Provider</h3>
     </div>
-    <p>A stateless execution primitive that powers resolvers and actions. Ships with 11 built-in providers and 11 official plugin providers auto-fetched from OCI catalogs.</p>
+    <p>A stateless execution primitive that powers resolvers and actions. Ships with 11 built-in providers and 13 official plugin providers auto-fetched from OCI catalogs.</p>
   </div>
 </div>
 
@@ -133,9 +133,9 @@ type: docs
 
 ## Providers
 
-`scafctl` ships with 11 built-in providers and 11 official plugin providers (22 total, auto-resolved on first use):
+`scafctl` ships with 11 built-in providers and 13 official plugin providers (24 total, auto-resolved on first use):
 
-`cel` | `debug` | `directory` | `env` | `exec` | `file` | `git` | `github` | `go-template` | `hcl` | `http` | `identity` | `kubeconfig` | `message` | `metadata` | `parameter` | `secret` | `sleep` | `solution` | `state` | `static` | `validation`
+`cel` | `cosign` | `debug` | `directory` | `env` | `exec` | `file` | `git` | `github` | `go-template` | `hcl` | `http` | `identity` | `kubeconfig` | `message` | `metadata` | `oci` | `parameter` | `secret` | `sleep` | `solution` | `state` | `static` | `validation`
 
 ```shell
 # List all providers
@@ -213,17 +213,18 @@ scafctl get provider http
 ## Documentation
 
 ### Get Started
-- [Getting Started](docs/tutorials/getting-started/): Install and run your first solution
-- [Resolvers](docs/tutorials/resolver-tutorial/): Gather and transform data
-- [Actions](docs/tutorials/actions-tutorial/): Execute operations
-- [Stability & Versioning](docs/stability/): Pre-1.0 Beta guarantees and deprecation policy
+- [Getting Started](docs/getting-started/getting-started/): Install and run your first solution
+- [Resolvers](docs/getting-started/resolver-tutorial/): Gather and transform data
+- [Actions](docs/getting-started/actions-tutorial/): Execute operations
+- [Mental Model & Execution Lifecycle](docs/concepts/mental-model-and-lifecycle/): Resolver stages, DAG phases, and `--dry-run`
+- [Stability & Versioning](docs/concepts/stability/): Pre-1.0 Beta guarantees and deprecation policy
 
 ### Go Deeper
-- [CEL Expressions](docs/tutorials/cel-tutorial/): Dynamic evaluation
-- [Catalog](docs/tutorials/catalog-tutorial/): Share solutions via OCI
-- [Publishing Catalog Solutions](docs/tutorials/publishing-solutions-tutorial/): Design, sign, and publish reusable solutions
-- [MCP Server](docs/tutorials/mcp-server-tutorial/): Connect AI coding agents (`scafctl mcp serve`)
-- [Provider Reference](docs/tutorials/provider-reference/): All 22 providers
+- [CEL Expressions](docs/getting-started/cel-tutorial/): Dynamic evaluation
+- [Catalog](docs/getting-started/catalog-tutorial/): Share solutions via OCI
+- [Publishing Catalog Solutions](docs/guides/packaging/publishing-solutions-tutorial/): Design, sign, and publish reusable solutions
+- [MCP Server](docs/guides/api-and-ops/mcp-server-tutorial/): Connect AI coding agents (`scafctl mcp serve`)
+- [Provider Reference](docs/reference/provider-reference/): All 24 providers
 
 ---
 
@@ -276,7 +277,7 @@ spec:
           method: POST
 ```
 
-Watch any workflow stream live through its dependency phases in the terminal with `-o graph -i` (shown below running the [Getting Started](docs/tutorials/getting-started/) `action-deps.yaml` example):
+Watch any workflow stream live through its dependency phases in the terminal with `-o graph -i` (shown below running the [Getting Started](docs/getting-started/getting-started/) `action-deps.yaml` example):
 
 ```shell
 scafctl run solution -f pipeline.yaml -o graph -i

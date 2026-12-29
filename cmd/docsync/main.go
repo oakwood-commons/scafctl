@@ -14,7 +14,7 @@ import (
 
 const (
 	defaultFilesDir = "examples/solutions/tutorials/files"
-	defaultDocsDir  = "docs/tutorials"
+	defaultDocsDir  = "docs"
 )
 
 func main() {

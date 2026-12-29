@@ -57,5 +57,5 @@ For this solution, `test init` produces:
 
 ## Tutorial
 
-See the [Functional Testing Tutorial](../../../docs/tutorials/functional-testing.md#test-scaffolding-scafctl-test-init)
+See the [Functional Testing Tutorial](../../../docs/guides/authoring/functional-testing.md#test-scaffolding-scafctl-test-init)
 for a comprehensive guide.

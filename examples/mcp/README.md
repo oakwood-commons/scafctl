@@ -19,7 +19,7 @@ scafctl mcp init --print
 scafctl mcp init --skill-dir .windsurf/skills
 ~~~
 
-See the [MCP Harness Setup Tutorial](../../docs/tutorials/mcp-init-tutorial.md) for all flags and target paths, or use the manual snippets below.
+See the [MCP Harness Setup Tutorial](../../docs/guides/api-and-ops/mcp-init-tutorial.md) for all flags and target paths, or use the manual snippets below.
 
 ## Manual Quick Start
 
@@ -82,7 +82,7 @@ Restart Windsurf. See [windsurf-mcp.json](windsurf-mcp.json).
 
 ## Tutorial Solution
 
-The `tutorial-solution.yaml` is a sample solution used in the [MCP Server Tutorial](../../docs/tutorials/mcp-server-tutorial.md). Copy it to follow along:
+The `tutorial-solution.yaml` is a sample solution used in the [MCP Server Tutorial](../../docs/guides/api-and-ops/mcp-server-tutorial.md). Copy it to follow along:
 
 ```bash
 mkdir -p mcp-demo
@@ -135,4 +135,4 @@ Enable file logging for troubleshooting:
 | `get_openapi_spec` | Generate full OpenAPI specification for the REST API |
 | `list_api_endpoints` | List all REST API endpoints with method, path, and summary |
 
-For the full tutorials, see the [MCP Harness Setup Tutorial](../../docs/tutorials/mcp-init-tutorial.md) and [MCP Server Tutorial](../../docs/tutorials/mcp-server-tutorial.md).
+For the full tutorials, see the [MCP Harness Setup Tutorial](../../docs/guides/api-and-ops/mcp-init-tutorial.md) and [MCP Server Tutorial](../../docs/guides/api-and-ops/mcp-server-tutorial.md).

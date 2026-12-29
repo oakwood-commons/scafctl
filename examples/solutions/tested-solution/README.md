@@ -48,5 +48,5 @@ scafctl test functional -f solution.yaml -v
 
 ## Tutorial
 
-See the [Functional Testing Tutorial](../../../docs/tutorials/functional-testing.md) for
+See the [Functional Testing Tutorial](../../../docs/guides/authoring/functional-testing.md) for
 a comprehensive guide to all testing features.

@@ -274,35 +274,50 @@ func isClosingMarkdownFence(trimmed string, fenceChar byte, minLen int) bool {
 	return true
 }
 
-func checkDocsNoUnbundledExamplesCLI(t *testing.T, docsDir string) {
-	t.Helper()
-
+func listUserFacingDocFiles(rootFS iofs.FS) ([]string, error) {
 	var docFiles []string
-	err := filepath.WalkDir(docsDir, func(path string, d iofs.DirEntry, walkErr error) error {
+	err := iofs.WalkDir(rootFS, "docs", func(path string, d iofs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if d.IsDir() || !strings.EqualFold(filepath.Ext(d.Name()), ".md") {
+		if d.IsDir() {
+			if path == "docs/contributing" || strings.HasPrefix(d.Name(), ".") {
+				return iofs.SkipDir
+			}
 			return nil
 		}
-		docFiles = append(docFiles, path)
+		if strings.EqualFold(filepath.Ext(d.Name()), ".md") {
+			docFiles = append(docFiles, path)
+		}
 		return nil
 	})
-	require.NoError(t, err)
+	if err != nil {
+		return nil, err
+	}
 	sort.Strings(docFiles)
-	require.GreaterOrEqual(t, len(docFiles), minTutorialDocFiles, "expected tutorial markdown files under %s", docsDir)
+	return docFiles, nil
+}
+
+func checkDocsNoUnbundledExamplesCLI(t *testing.T, projectRoot string) {
+	t.Helper()
+
+	root, err := os.OpenRoot(projectRoot)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = root.Close() })
+
+	docFiles, err := listUserFacingDocFiles(root.FS())
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(docFiles), minTutorialDocFiles, "expected user-facing markdown files under docs/")
 
 	var allRefs []string
-	for _, docPath := range docFiles {
-		raw, readErr := os.ReadFile(docPath)
+	for _, relPath := range docFiles {
+		raw, readErr := root.ReadFile(relPath)
 		require.NoError(t, readErr)
-		rel, relErr := filepath.Rel(docsDir, docPath)
-		require.NoError(t, relErr)
-		for _, ref := range findUnbundledExamplesCLIRefs(filepath.ToSlash(rel), string(raw)) {
+		for _, ref := range findUnbundledExamplesCLIRefs(relPath, string(raw)) {
 			allRefs = append(allRefs, fmt.Sprintf("%s:%d: %s", ref.File, ref.Line, ref.Text))
 		}
 	}
-	assert.Empty(t, allRefs, "docs/tutorials/*.md must not invoke scafctl CLI commands against unbundled checkout-relative examples/... paths:\n%s", strings.Join(allRefs, "\n"))
+	assert.Empty(t, allRefs, "user-facing docs/*.md must not invoke scafctl CLI commands against unbundled checkout-relative examples/... paths:\n%s", strings.Join(allRefs, "\n"))
 }
 
 var (
@@ -794,6 +809,8 @@ func isHistoricalAliasProse(text string) bool {
 		"removed aliases",
 		"historical alias",
 		"historical aliases",
+		"hidden forwarding command",
+		"hidden forwarding commands",
 	} {
 		if strings.Contains(lower, marker) {
 			return true
@@ -1619,22 +1636,12 @@ func checkDocsCLIGrammar(t *testing.T, projectRoot string) {
 	t.Cleanup(func() { _ = root.Close() })
 	rootFS := root.FS()
 
-	var tutorialDocs []string
-	err = iofs.WalkDir(rootFS, "docs/tutorials", func(path string, d iofs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if !d.IsDir() && strings.EqualFold(filepath.Ext(d.Name()), ".md") {
-			tutorialDocs = append(tutorialDocs, path)
-		}
-		return nil
-	})
+	userDocs, err := listUserFacingDocFiles(rootFS)
 	require.NoError(t, err)
-	sort.Strings(tutorialDocs)
 
-	docTargets := make([]string, 0, 2+len(tutorialDocs))
+	docTargets := make([]string, 0, 2+len(userDocs))
 	docTargets = append(docTargets, "README.md", "home/_index.md")
-	docTargets = append(docTargets, tutorialDocs...)
+	docTargets = append(docTargets, userDocs...)
 
 	var tplTargets []string
 	err = iofs.WalkDir(rootFS, "examples/solutions/tutorials/files", func(path string, d iofs.DirEntry, walkErr error) error {
@@ -1725,6 +1732,11 @@ func TestCheckMarkdownCLIGrammar(t *testing.T) {
 		{
 			name:           "allowed explicit historical alias prose still validates replacement spans",
 			content:        "> Older `scafctl lint` and `scafctl check` invocations remain supported as hidden, deprecated aliases. Prefer `scafctl validate rules`.",
+			wantViolations: 0,
+		},
+		{
+			name:           "allowed hidden forwarding command prose still validates replacement spans",
+			content:        "Retained as hidden forwarding commands (for example `scafctl lint` forwarding to `scafctl validate`, or `scafctl vendor` forwarding to `scafctl lock`).",
 			wantViolations: 0,
 		},
 		{
@@ -2079,17 +2091,118 @@ spec:
 	require.Error(t, err)
 }
 
+func TestDiataxisDocsStructureAndAliases(t *testing.T) {
+	t.Parallel()
+
+	root := findProjectRoot()
+	docsDir := filepath.Join(root, "docs")
+
+	for _, section := range []string{"getting-started", "concepts", "guides", "cookbooks", "reference", "contributing"} {
+		require.DirExists(t, filepath.Join(docsDir, section))
+		require.FileExists(t, filepath.Join(docsDir, section, "_index.md"))
+	}
+	assert.NoDirExists(t, filepath.Join(docsDir, "tutorials"))
+	assert.NoDirExists(t, filepath.Join(docsDir, "design"))
+	assert.NoFileExists(t, filepath.Join(docsDir, "stability.md"))
+
+	gsEntries, err := os.ReadDir(filepath.Join(docsDir, "getting-started"))
+	require.NoError(t, err)
+	var gsLessons []string
+	gsWeights := make(map[int]string)
+	for _, entry := range gsEntries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".md") && entry.Name() != "_index.md" {
+			gsLessons = append(gsLessons, entry.Name())
+			raw, readErr := os.ReadFile(filepath.Join(docsDir, "getting-started", entry.Name()))
+			require.NoError(t, readErr)
+			text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+			if strings.HasPrefix(text, "---\n") {
+				if endIdx := strings.Index(text[4:], "\n---\n"); endIdx >= 0 {
+					var fm struct {
+						Weight int `yaml:"weight"`
+					}
+					require.NoError(t, yaml.Unmarshal([]byte(text[4:4+endIdx]), &fm))
+					require.Positive(t, fm.Weight, "getting-started lesson %s must define positive weight", entry.Name())
+					if prev, dup := gsWeights[fm.Weight]; dup {
+						t.Fatalf("duplicate getting-started weight %d between %s and %s", fm.Weight, prev, entry.Name())
+					}
+					gsWeights[fm.Weight] = entry.Name()
+				}
+			}
+		}
+	}
+	assert.Len(t, gsLessons, 6, "getting-started must contain the 6-lesson Core Onboarding Track, got %v", gsLessons)
+
+	aliasSet := make(map[string]string)
+	err = filepath.WalkDir(docsDir, func(path string, d iofs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || !strings.EqualFold(filepath.Ext(d.Name()), ".md") {
+			return nil
+		}
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		if !strings.HasPrefix(text, "---\n") {
+			return nil
+		}
+		endIdx := strings.Index(text[4:], "\n---\n")
+		if endIdx < 0 {
+			return nil
+		}
+		var fm struct {
+			Aliases []string `yaml:"aliases"`
+		}
+		if yamlErr := yaml.Unmarshal([]byte(text[4:4+endIdx]), &fm); yamlErr != nil {
+			return fmt.Errorf("parsing frontmatter in %s: %w", path, yamlErr)
+		}
+		rel, _ := filepath.Rel(docsDir, path)
+		relSlash := filepath.ToSlash(rel)
+		for _, alias := range fm.Aliases {
+			if prev, exists := aliasSet[alias]; exists {
+				return fmt.Errorf("duplicate Hugo alias %q on %s and %s", alias, prev, relSlash)
+			}
+			aliasSet[alias] = relSlash
+		}
+		return nil
+	})
+	require.NoError(t, err)
+
+	requiredAliases := []string{
+		"/docs/tutorials/",
+		"/docs/tutorials/getting-started/",
+		"/docs/tutorials/resolver-tutorial/",
+		"/docs/tutorials/actions-tutorial/",
+		"/docs/tutorials/cel-tutorial/",
+		"/docs/tutorials/go-templates-tutorial/",
+		"/docs/tutorials/catalog-tutorial/",
+		"/docs/tutorials/api-server-tutorial/",
+		"/docs/tutorials/serve-tutorial/",
+		"/docs/tutorials/provider-reference/",
+		"/docs/tutorials/extension-concepts/",
+		"/docs/stability/",
+		"/docs/hugo-guide/",
+		"/docs/design/",
+		"/docs/design/plugin-protocol-contract/",
+	}
+	for _, alias := range requiredAliases {
+		assert.Contains(t, aliasSet, alias, "missing legacy redirect alias %s", alias)
+	}
+}
+
 func TestTutorialsDrift(t *testing.T) {
 	t.Parallel()
 
 	root := findProjectRoot()
 	tutorialsDir := filepath.Join(root, "examples", "solutions", "tutorials")
 	filesDir := filepath.Join(tutorialsDir, "files")
-	docsDir := filepath.Join(root, "docs", "tutorials")
+	docsDir := filepath.Join(root, "docs")
 	solPath := filepath.Join(tutorialsDir, "solution.yaml")
 	lockPath := filepath.Join(tutorialsDir, "solution.lock")
 
-	checkDocsNoUnbundledExamplesCLI(t, docsDir)
+	checkDocsNoUnbundledExamplesCLI(t, root)
 	checkDocsCLIGrammar(t, root)
 
 	summary, err := docsync.CheckDir(filesDir, docsDir)

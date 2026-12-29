@@ -15,6 +15,7 @@ $bp-caption: #7894af;
 $bp-steel: #4e8298;
 $bp-border: rgba(67, 102, 123, 0.38);
 $bp-divider: rgba(82, 117, 142, 0.28);
+$bp-mono: "Cascadia Mono", "JetBrains Mono", "SFMono-Regular", Consolas, ui-monospace, monospace;
 
 @mixin theme-blueprint {
   color-scheme: dark;
@@ -225,11 +226,27 @@ body {
 
   // Plain <pre> blocks outside .highlight
   pre {
+    position: relative;
     background: $bp-code-bg !important;
     border: 1px solid $bp-border;
     border-radius: 6px;
+    padding: 1rem;
+    overflow-x: auto;
+    font-family: $bp-mono;
+    line-height: 1.38;
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0;
     scrollbar-width: thin;
     scrollbar-color: rgba(99, 162, 187, 0.32) transparent;
+
+    > code {
+      display: inline-block;
+      min-width: 100%;
+      font-family: inherit;
+      line-height: inherit;
+      font-variant-ligatures: inherit;
+      font-feature-settings: inherit;
+    }
 
     &::-webkit-scrollbar {
       height: 6px;
@@ -247,6 +264,30 @@ body {
         background: rgba(0, 233, 242, 0.5);
       }
     }
+  }
+
+  pre:has(> code[data-lang="output"]) {
+    padding-top: 1.65rem;
+  }
+
+  pre > code[data-lang="output"]::before {
+    content: "OUTPUT";
+    position: absolute;
+    top: 0;
+    left: 0;
+    padding: 2px 9px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 0.65em;
+    line-height: 1.6;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: $bp-muted;
+    background: rgba(155, 175, 196, 0.1);
+    border-bottom: 1px solid $bp-border;
+    border-right: 1px solid $bp-border;
+    border-bottom-right-radius: 5px;
+    pointer-events: none;
+    user-select: none;
   }
 
   pre:has(> code[data-lang="text"]) {
@@ -358,6 +399,10 @@ body {
     border-radius: 6px;
     padding: 1.65rem 1rem 1rem !important;
     overflow-x: auto;
+    font-family: $bp-mono;
+    line-height: 1.38;
+    font-variant-ligatures: none;
+    font-feature-settings: "liga" 0, "calt" 0;
     scrollbar-width: thin;
     scrollbar-color: rgba(99, 162, 187, 0.32) transparent;
 
@@ -379,9 +424,36 @@ body {
     }
   }
 
+  pre code {
+    display: inline-block;
+    min-width: 100%;
+    font-family: inherit;
+    line-height: inherit;
+    font-variant-ligatures: inherit;
+    font-feature-settings: inherit;
+  }
+
+  .hl,
+  pre code > span[style*="background-color"] {
+    margin-inline: -1rem;
+    padding-inline: 1rem;
+    background-color: rgba(0, 233, 242, 0.13) !important;
+    box-shadow: inset 3px 0 0 $bp-cyan;
+  }
+
+  .hl {
+    display: block;
+  }
+
   pre:has(> code[data-lang="text"]) {
     white-space: pre-wrap;
     overflow-wrap: break-word;
+  }
+
+  pre:has(> code[data-lang="fallback"]),
+  pre:has(> code[data-lang="text"]),
+  pre:has(> code[data-lang="plaintext"]) {
+    padding-top: 1rem !important;
   }
 
   pre code[data-lang]::before {
@@ -402,6 +474,20 @@ body {
     border-bottom-right-radius: 5px;
     pointer-events: none;
     user-select: none;
+  }
+
+  pre code[data-lang="fallback"]::before,
+  pre code[data-lang="text"]::before,
+  pre code[data-lang="plaintext"]::before {
+    content: none;
+  }
+
+  pre code[data-lang="output"]::before {
+    content: "OUTPUT";
+    color: $bp-muted;
+    background: rgba(155, 175, 196, 0.1);
+    border-bottom-color: $bp-border;
+    border-right-color: $bp-border;
   }
 }
 

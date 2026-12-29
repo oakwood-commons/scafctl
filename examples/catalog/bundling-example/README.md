@@ -99,6 +99,6 @@ When you build this solution:
 
 ## Next Steps
 
-- See the [Catalog Tutorial](../../../docs/tutorials/catalog-tutorial.md#advanced-bundling) for more details
+- See the [Catalog Tutorial](../../../docs/getting-started/catalog-tutorial.md#advanced-bundling) for more details
 - Try modifying `bundle.include`/`bundle.exclude` and rebuilding
 - Use `scafctl diff bundle` to compare versions after changes

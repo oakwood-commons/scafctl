@@ -29,5 +29,5 @@ curl -H "Authorization: Bearer <user-token>" \
 
 ## See Also
 
-- [API Mode Authentication](../../../docs/tutorials/api-authentication.md)
-- [API Token Delegation Design](../../../docs/design/api-token-delegation.md)
+- [API Mode Authentication](../../../docs/guides/api-and-ops/api-authentication.md)
+- [API Token Delegation Design](../../../docs/contributing/design/api-token-delegation.md)

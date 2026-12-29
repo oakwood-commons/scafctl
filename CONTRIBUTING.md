@@ -415,9 +415,12 @@ func (m *MockProvider) Execute(ctx context.Context, input any) (*Output, error) 
 scafctl/
 ├── cmd/scafctl/          # Main entry point
 ├── docs/                  # Documentation
-│   ├── design/           # Design documents
-│   ├── internal/         # Implementation notes
-│   └── tutorials/        # User guides
+│   ├── getting-started/  # Onboarding tutorials
+│   ├── concepts/         # Architecture, glossary, and stability
+│   ├── guides/           # Task-oriented how-to guides
+│   ├── cookbooks/        # End-to-end recipes
+│   ├── reference/        # Provider, CLI, and API references
+│   └── contributing/     # Design documents and contributor docs
 ├── examples/             # Example solutions and configs
 ├── pkg/                  # Library code
 │   ├── action/           # Action execution
@@ -444,7 +447,7 @@ scafctl/
 5. Add examples to `Descriptor.Examples`
 6. Update provider reference docs if public
 
-See [Provider Development Guide](docs/tutorials/provider-development.md).
+See [Provider Development Guide](docs/guides/extending/provider-development.md).
 
 ## Adding a New CLI Command
 
@@ -452,7 +455,7 @@ See [Provider Development Guide](docs/tutorials/provider-development.md).
 2. Implement command factory function
 3. Register in parent command (e.g., `root.go`)
 4. Add integration tests in `tests/integration/cli_test.go`
-5. Update docs/design/cli.md
+5. Update docs/contributing/design/cli.md
 
 Pattern:
 
@@ -485,17 +488,17 @@ func CommandMyCommand(cliParams *settings.Run, ioStreams *terminal.IOStreams, pa
 ## Documentation
 
 - Keep README.md up to date
-- Add tutorials for new features in `docs/tutorials/`
+- Add guides or tutorials for new features under `docs/guides/` (or `docs/getting-started/` for core onboarding)
 - Update TODO.md when completing items
 - Include examples in provider descriptors
 
 ## Breaking Changes
 
-`scafctl` is in pre-1.0 Beta (`v0.x`). See [Stability & Versioning](docs/stability.md) for the full surface tier contract:
+`scafctl` is in pre-1.0 Beta (`v0.x`). See [Stability & Versioning](docs/concepts/stability.md) for the full surface tier contract:
 
 - **Patch releases (`0.x.PATCH`)**: Zero breaking changes -- backward-compatible bug fixes and security patches only.
 - **Stable-track surfaces** (public `apiVersion: scafctl.io/v1` Solution YAML fields, core CLI commands/flags and reserved shorthands, `-o json` / `-o yaml` output, `solution.lock`, OCI bundle layout, and supported Beta state file formats): Keep deprecated behavior functional **and** emit a deprecation warning through at least one `0.MINOR` release and all its `0.N.x` patches before removal (`deprecated:"true"` / `deprecated-field` plus continued parse/translate support for spec fields; a hidden forwarding alias or deprecated flag that still works while writing a deprecation notice to `stderr` for CLI changes; and continued read support with a deprecation warning plus a documented migration path before retiring a supported Beta artifact/state format).
-- **gRPC plugin wire & handshake protocol**: Governed by the [Plugin Protocol Contract](docs/design/plugin-protocol-contract.md) -- keep protobuf wire changes additive, handle `Unimplemented` for new RPCs on both host and plugin, and require a warning release followed by a major release before raising the minimum supported protocol version or changing a handshake version.
+- **gRPC plugin wire & handshake protocol**: Governed by the [Plugin Protocol Contract](docs/contributing/design/plugin-protocol-contract.md) -- keep protobuf wire changes additive, handle `Unimplemented` for new RPCs on both host and plugin, and require a warning release followed by a major release before raising the minimum supported protocol version or changing a handshake version.
 - **Flexible pre-1.0 surfaces** (`pkg/...` Go packages and Go-side `scafctl-plugin-sdk` helpers, MCP tool and `serve` REST schemas, `scafctl lsp`, `beta: true` providers/solutions, and human TTY/TUI layout): May evolve in `0.MINOR.0` releases without compatibility shims once superseded.
 
 When introducing a breaking change in `0.MINOR.0` (including removing a Stable-track surface after its deprecation window):
@@ -517,7 +520,7 @@ git push origin v0.2.0
 
 - Open an issue for bugs or feature requests
 - Check existing issues and discussions
-- Review design docs in `docs/design/`
+- Review design docs in `docs/contributing/design/`
 - For security reports, see [SECURITY.md](.github/SECURITY.md)
 
 ## Recognition

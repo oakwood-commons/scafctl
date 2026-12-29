@@ -3,75 +3,33 @@ title: "scafctl Documentation"
 type: docs
 ---
 
-# scafctl
+# scafctl Documentation
 
-**Declaratively discover data, shape configuration, and run portable workflows for humans and AI agents.**
-
-`scafctl` is a cross-platform CLI and workflow engine that turns project setup, configuration, and automation into testable, reusable **Solutions**. Gather live data from APIs, files, Git, and environments, transform and merge configuration safely with [CEL](https://cel.dev/), execute parallel action graphs identically across Linux, macOS, Windows, and CI, distribute versioned bundles through OCI registries, and let AI coding assistants inspect schemas, lint, and preview changes deterministically via `scafctl mcp serve`.
+`scafctl` documentation is organized into six sections so you can start with the fundamentals and jump directly to the concept, task guide, recipe, or reference lookup you need.
 
 > [!NOTE]
-> **Status: Beta (`v0.x`)** -- Core Solution YAML (`scafctl.io/v1`) and CLI workflows are settled for day-to-day use, patch releases (`0.x.PATCH`) ship backward-compatible bug and security fixes only, and deprecations on Stable-track surfaces carry at least one minor (`0.x`) release of warning before removal. See [Stability & Versioning](stability.md) for full details.
+> **Status: Beta (`v0.x`)** -- Core Solution YAML (`scafctl.io/v1`) and CLI workflows are settled for day-to-day use, patch releases (`0.x.PATCH`) ship backward-compatible bug and security fixes only, and deprecations on Stable-track surfaces carry at least one minor (`0.x`) release of warning before removal. See [Stability & Versioning](concepts/stability.md) for full details.
 
-## Quick Install
+## Documentation Map
 
-```bash
-brew install oakwood-commons/tap/scafctl
-```
+- **[Getting Started](getting-started/_index.md)** -- Six-lesson onboarding track (`STEP 01` to `STEP 06`): installation, resolvers, actions, CEL expressions, Go templates, and catalogs
+- **[Concepts](concepts/_index.md)** -- Mental model, execution lifecycle, resolver stages vs. DAG phases, `--dry-run` semantics, glossary, security hardening, and stability guarantees
+- **[How-To Guides](guides/_index.md)** -- Task-oriented guides grouped by job: Authoring & Validation, Auth & Credentials, State & Snapshots, Templates & Files, Packaging & Signing, REST API & MCP, and Extending with Plugins
+- **[Cookbooks](cookbooks/_index.md)** -- Embedded starter recipes (`scafctl get examples`) and out-of-the-box catalog solutions
+- **[Reference](reference/_index.md)** -- CLI grammar and live lookups, all 24 providers, provider output shapes, and REST API endpoints
+- **[Contributing](contributing/_index.md)** -- Hugo site guide, architecture specs, and design decision records
 
-Or download a binary from [GitHub Releases](https://github.com/oakwood-commons/scafctl/releases).
+## Try Examples and Lab Workspaces Without Cloning
 
-## 30-Second Example
+Every starter recipe and multi-file tutorial lab ships directly in the `scafctl` CLI and official catalog:
 
-```yaml
-apiVersion: scafctl.io/v1
-kind: Solution
-metadata:
-  name: hello
-  version: 1.0.0
-spec:
-  resolvers:
-    greeting:
-      type: string
-      resolve:
-        with:
-          - provider: cel
-            inputs:
-              expression: "'Hello, ' + 'world!'"
-```
-
-```shell
-scafctl run resolver -f hello.yaml -o yaml
-# greeting: Hello, world!
-```
-
-## Documentation
-
-- **[Getting Started](tutorials/getting-started/)**: Install `scafctl` and run your first solution
-- **[Stability & Versioning](stability.md)**: Pre-1.0 Beta guarantees, version semantics, and deprecation policy
-- **[Tutorials](tutorials/)**: Step-by-step guides for resolvers, actions, CEL, catalogs, MCP, and more
-- **[Authoring & Publishing Catalog Solutions](tutorials/publishing-solutions-tutorial/)**: Design, test, sign, and publish reusable solutions
-- **[MCP Server](tutorials/mcp-server-tutorial/)**: Expose live schemas and dry-run validation to AI coding agents
-- **[State Tutorial](tutorials/state-tutorial/)**: Persist resolver values across executions
-- **[Design](design/)**: Architecture, design docs, and contributor guides
-
-## Examples
-
-Runnable examples are located in the [`/examples`](https://github.com/oakwood-commons/scafctl/tree/main/examples) directory:
-
-- [`examples/actions/`](https://github.com/oakwood-commons/scafctl/tree/main/examples/actions): Action workflow examples
-- [`examples/config/`](https://github.com/oakwood-commons/scafctl/tree/main/examples/config): Configuration examples
-- [`examples/exec/`](https://github.com/oakwood-commons/scafctl/tree/main/examples/exec): Shell execution examples
-- [`examples/mcp/`](https://github.com/oakwood-commons/scafctl/tree/main/examples/mcp): MCP server integration examples
-- [`examples/providers/`](https://github.com/oakwood-commons/scafctl/tree/main/examples/providers): Provider examples
-- [`examples/resolvers/`](https://github.com/oakwood-commons/scafctl/tree/main/examples/resolvers): Resolver examples
-- [`examples/snapshots/`](https://github.com/oakwood-commons/scafctl/tree/main/examples/snapshots): Snapshot examples
-- [`examples/solutions/`](https://github.com/oakwood-commons/scafctl/tree/main/examples/solutions): Complete solution examples
-- [`examples/plugins/`](https://github.com/oakwood-commons/scafctl/tree/main/examples/plugins): Plugin examples
-- [`examples/serve/`](https://github.com/oakwood-commons/scafctl/tree/main/examples/serve): REST API server examples
-
-Browse examples from the CLI:
-
-```shell
+~~~shell
+# Browse and extract embedded starter YAML recipes
 scafctl get examples
+scafctl get examples -i
 scafctl get examples resolvers/hello-world.yaml
-```
+
+# Materialize runnable multi-file tutorial labs into ./scafctl-tutorials/
+scafctl run solution tutorials
+scafctl run solution tutorials track=getting-started/01-getting-started
+~~~

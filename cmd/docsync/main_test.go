@@ -16,6 +16,9 @@ import (
 func TestRun(t *testing.T) {
 	t.Parallel()
 
+	assert.Equal(t, "docs", defaultDocsDir)
+	assert.Equal(t, "examples/solutions/tutorials/files", defaultFilesDir)
+
 	tmp := t.TempDir()
 	filesDir := filepath.Join(tmp, "files")
 	docsDir := filepath.Join(tmp, "docs")
