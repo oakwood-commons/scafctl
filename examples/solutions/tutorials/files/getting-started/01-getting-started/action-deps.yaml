@@ -3,17 +3,47 @@ kind: Solution
 metadata:
   name: action-deps
   version: 1.0.0
+  description: Parallel fan-out and fan-in workflow with automatic dependency inference
 
 spec:
+  resolvers:
+    service:
+      description: Service name to build and verify
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: billing-api
+
   workflow:
     actions:
-      fetch-data:
-        provider: http
+      prepare:
+        description: Initialize build metadata
+        provider: cel
         inputs:
-          url: https://httpbin.org/get
+          expression: '{"service": _.service, "version": "1.2.0"}'
 
-      process:
+      lint:
+        description: Run static analysis in parallel with unit tests
         provider: exec
         inputs:
           command:
-            expr: "'echo Got status: ' + string(__actions['fetch-data'].results.statusCode)"
+            expr: "'echo Linting ' + __actions.prepare.results.service"
+
+      test:
+        description: Run unit tests in parallel with linting
+        provider: exec
+        inputs:
+          command:
+            expr: "'echo Testing ' + __actions.prepare.results.service + '@' + __actions.prepare.results.version"
+
+      package:
+        description: Package artifact after lint and test both succeed
+        provider: exec
+        dependsOn:
+          - lint
+          - test
+        inputs:
+          command:
+            expr: "'echo Packaged ' + __actions.prepare.results.service + ':' + __actions.prepare.results.version"

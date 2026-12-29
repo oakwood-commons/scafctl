@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 968.8 398.0" width="969" height="398" role="img" aria-label="Interactive side-by-side Before and After solution diff viewer">
+<title>scafctl diff solution -f solution-v1.yaml -f solution-v2.yaml -i</title>
+<defs><style>text{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;font-size:13.5px;white-space:pre}.bx{fill:none;stroke-width:1.25;stroke-linecap:round;stroke-linejoin:round}.bd{font-weight:700}.it{font-style:italic}</style></defs>
+<rect x="0.5" y="0.5" width="967.8" height="397.0" rx="8" fill="#041020" stroke="#43667b" stroke-opacity="0.65"/>
+<path d="M0.5 8.5 A8 8 0 0 1 8.5 0.5 H960.3 A8 8 0 0 1 968.3 8.5 V34.0 H0.5 Z" fill="#071e3d"/>
+<line x1="0.5" y1="34.0" x2="968.3" y2="34.0" stroke="#43667b" stroke-opacity="0.45"/>
+<circle cx="18" cy="17" r="4.5" fill="#ff8585" fill-opacity="0.85"/>
+<circle cx="34" cy="17" r="4.5" fill="#ffc28e" fill-opacity="0.85"/>
+<circle cx="50" cy="17" r="4.5" fill="#a4f6c5" fill-opacity="0.85"/>
+<text x="68" y="21.5" fill="#00e9f2" font-weight="700">$</text>
+<text x="80" y="21.5" fill="#eff7ff">scafctl diff solution -f solution-v1.yaml -f solution-v2.yaml -i</text>
+<text x="952.8" y="21.5" fill="#7894af" text-anchor="end" font-size="10.5" letter-spacing="1.2">INTERACTIVE TUI</text>
+<g>
+<rect x="324.8" y="63.0" width="92.4" height="17.0" fill="#303030"/>
+<rect x="22.4" y="148.0" width="924.0" height="17.0" fill="#0b2547"/>
+<rect x="14.0" y="369.0" width="8.4" height="17.0" fill="#585858"/>
+<rect x="72.8" y="369.0" width="8.4" height="17.0" fill="#585858"/>
+<rect x="131.6" y="369.0" width="8.4" height="17.0" fill="#585858"/>
+<rect x="207.2" y="369.0" width="8.4" height="17.0" fill="#585858"/>
+<rect x="282.8" y="369.0" width="8.4" height="17.0" fill="#585858"/>
+<rect x="375.2" y="369.0" width="8.4" height="17.0" fill="#585858"/>
+<rect x="434.0" y="369.0" width="8.4" height="17.0" fill="#585858"/>
+<path class="bx" stroke="#7894af" d="M18.2 57.5 Q18.2 54.5 21.2 54.5 H22.4 M18.2 57.5 V63.0 M22.4 54.5H459.2 M509.6 54.5H946.4 M946.4 54.5 H947.6 Q950.6 54.5 950.6 57.5 V63.0 M18.2 63.0 V80.0 M950.6 63.0 V80.0 M18.2 80.0 V97.0 M950.6 80.0 V97.0 M18.2 97.0 V114.0 M950.6 97.0 V114.0 M18.2 114.0 V131.0 M950.6 114.0 V131.0 M18.2 131.0 V148.0 M950.6 131.0 V148.0 M18.2 148.0 V165.0 M950.6 148.0 V165.0 M18.2 165.0 V182.0 M950.6 165.0 V182.0 M18.2 182.0 V199.0 M22.4 190.5H39.2 M442.4 190.5H946.4 M950.6 182.0 V199.0 M18.2 199.0 V216.0 M480.2 199.0 V216.0 M950.6 199.0 V216.0 M18.2 216.0 V233.0 M22.4 224.5H476.0 M476.0 224.5 H484.4 M480.2 216.0 V233.0 M484.4 224.5H946.4 M950.6 216.0 V233.0 M18.2 233.0 V250.0 M480.2 233.0 V250.0 M950.6 233.0 V250.0 M18.2 250.0 V267.0 M480.2 250.0 V267.0 M950.6 250.0 V267.0 M18.2 267.0 V284.0 M480.2 267.0 V284.0 M950.6 267.0 V284.0 M18.2 284.0 V301.0 M480.2 284.0 V301.0 M950.6 284.0 V301.0 M18.2 301.0 V318.0 M480.2 301.0 V318.0 M950.6 301.0 V318.0 M18.2 318.0 V335.0 M480.2 318.0 V335.0 M950.6 318.0 V335.0 M18.2 335.0 V352.0 M480.2 335.0 V352.0 M950.6 335.0 V352.0 M18.2 352.0 V357.5 Q18.2 360.5 21.2 360.5 H22.4 M22.4 360.5H854.0 M950.6 352.0 V357.5 Q950.6 360.5 947.6 360.5 H946.4"/>
+<text x="467.6" y="59.3" fill="#00e9f2" class="bd">Diff</text>
+<text x="30.8" y="76.3" fill="#a4f6c5">+2 added</text>
+<text x="114.8" y="76.3" fill="#00e9f2">~5 modified</text>
+<text x="224.0" y="76.3" fill="#ff8585">-0 removed</text>
+<text x="333.2" y="76.3" fill="#00e9f2" class="bd">kind: all</text>
+<text x="39.2" y="93.3" fill="#00e9f2">[~] metadata.description</text>
+<text x="39.2" y="110.3" fill="#00e9f2">[~] metadata.name</text>
+<text x="39.2" y="127.3" fill="#00e9f2">[~] metadata.version</text>
+<text x="39.2" y="144.3" fill="#a4f6c5">[+]</text>
+<text x="72.8" y="144.3" fill="#00e9f2">spec.resolvers.health_check_url</text>
+<text x="22.4" y="161.3" fill="#bcbcbc" class="bd">&gt; [~] spec.resolvers.replicas.description</text>
+<text x="39.2" y="178.3" fill="#00e9f2">[~] spec.workflow.actions.deploy.description</text>
+<text x="47.6" y="195.3" fill="#00e9f2" class="bd">spec.resolvers.replicas.description (modified)</text>
+<text x="22.4" y="212.3" fill="#ff8585" class="bd">Before</text>
+<text x="492.8" y="212.3" fill="#a4f6c5" class="bd">After</text>
+<text x="22.4" y="246.3" fill="#ff8585">&quot;Number of replicas&quot;</text>
+<text x="492.8" y="246.3" fill="#a4f6c5">&quot;Number of replicas (scaled up)&quot;</text>
+<text x="862.4" y="365.3" fill="#a4f6c5">diff: 5/7</text>
+<text x="14.0" y="382.3" fill="#eff7ff" class="bd">?</text>
+<text x="30.8" y="382.3" fill="#cbdae8">help</text>
+<text x="72.8" y="382.3" fill="#eff7ff" class="bd">v</text>
+<text x="89.6" y="382.3" fill="#cbdae8">view</text>
+<text x="131.6" y="382.3" fill="#eff7ff" class="bd">/</text>
+<text x="148.4" y="382.3" fill="#cbdae8">search</text>
+<text x="207.2" y="382.3" fill="#eff7ff" class="bd">f</text>
+<text x="224.0" y="382.3" fill="#cbdae8">filter</text>
+<text x="282.8" y="382.3" fill="#eff7ff" class="bd">c</text>
+<text x="299.6" y="382.3" fill="#cbdae8">kind:all</text>
+<text x="375.2" y="382.3" fill="#eff7ff" class="bd">y</text>
+<text x="392.0" y="382.3" fill="#cbdae8">copy</text>
+<text x="434.0" y="382.3" fill="#eff7ff" class="bd">q</text>
+<text x="450.8" y="382.3" fill="#cbdae8">quit</text>
+</g>
+</svg>

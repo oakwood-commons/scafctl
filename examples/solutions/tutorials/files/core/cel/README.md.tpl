@@ -24,4 +24,6 @@ This lab folder contains runnable CEL expression solutions from the CEL Expressi
 {{ .bin }} run resolver -f cel-common-patterns.yaml -o json
 {{ .bin }} run resolver -f cel-extensions.yaml -o json
 {{ .bin }} run resolver -f cel-transforms.yaml -o json
+{{ .bin }} get cel functions -i
+{{ .bin }} get cel functions --custom -i
 ~~~

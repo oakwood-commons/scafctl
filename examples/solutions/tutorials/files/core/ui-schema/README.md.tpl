@@ -17,4 +17,7 @@ This lab folder contains a parameter-rich service provisioner solution, UI overr
 {{ .bin }} get schema -f ui-schema.yaml --override-file ui-schema-overrides.yaml -o json
 {{ .bin }} get schema -f ui-schema.yaml --output-file params.schema.json
 {{ .bin }} validate schema --schema params.schema.json --data params.yaml
+{{ .bin }} get schema -f ui-schema.yaml -i
+{{ .bin }} run solution -f ui-schema.yaml --interactive-params
+{{ .bin }} run action deploy -f ui-schema.yaml --interactive-params
 ~~~

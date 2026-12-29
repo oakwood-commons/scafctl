@@ -276,6 +276,14 @@ spec:
           method: POST
 ```
 
+Watch any workflow stream live through its dependency phases in the terminal with `-o graph -i` (shown below running the [Getting Started](docs/tutorials/getting-started/) `action-deps.yaml` example):
+
+```shell
+scafctl run solution -f pipeline.yaml -o graph -i
+```
+
+![Interactive phased DAG execution](/images/tutorials/getting-started-dag.svg)
+
 ---
 
 ## Links

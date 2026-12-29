@@ -259,6 +259,9 @@ scafctl diff snapshot before.json after.json --ignore-unchanged
 # Human-readable (default)
 scafctl diff snapshot before.json after.json
 
+# Interactive side-by-side Before / After view (requires terminal)
+scafctl diff snapshot before.json after.json -i
+
 # JSON for CI pipelines
 scafctl diff snapshot before.json after.json -o json
 
@@ -349,8 +352,9 @@ scafctl render solution -f solution.yaml -r env=staging \
 scafctl render solution -f solution.yaml -r env=production \
   --snapshot --snapshot-file=production.json
 
-# Compare configurations
+# Compare configurations (add -i for side-by-side Before / After view)
 scafctl diff snapshot staging.json production.json --ignore-unchanged
+scafctl diff snapshot staging.json production.json --ignore-unchanged -i
 ```
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
@@ -363,8 +367,9 @@ scafctl render solution -f solution.yaml -r env=staging `
 scafctl render solution -f solution.yaml -r env=production `
   --snapshot --snapshot-file=production.json
 
-# Compare configurations
+# Compare configurations (add -i for side-by-side Before / After view)
 scafctl diff snapshot staging.json production.json --ignore-unchanged
+scafctl diff snapshot staging.json production.json --ignore-unchanged -i
 ~~~
 {{< /shell-pane >}}
 {{< /shell-toggle >}}
@@ -398,7 +403,8 @@ Materialize the `core/snapshots` track (`scafctl run solution tutorials track=co
 
 | Flag | Commands | Description |
 |------|----------|-------------|
-| `-o`, `--output` | get snapshot, diff | Structured output format (get snapshot: table/json/yaml/quiet; diff: human/json/unified) |
+| `-i`, `--interactive` | get snapshot, diff | Launch interactive TUI (graph/list view for `get snapshot`, side-by-side `Before / After` view for `diff snapshot`) |
+| `-o`, `--output` | get snapshot, diff | Structured output format (get snapshot: table/json/yaml/graph/quiet; diff: text/table/json/yaml) |
 | `--detail` | get snapshot | Show the per-resolver detail view |
 | `--verbose` | get snapshot | Include additional detail |
 | `--ignore-unchanged` | diff | Only show differences |

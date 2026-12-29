@@ -2354,6 +2354,14 @@ Output as JSON:
 scafctl get template functions -o json
 ```
 
+Explore interactively in a TUI (use `/` to search, `Right`/`l` to drill into signatures and examples, or `-w` to filter with CEL):
+
+```shell
+scafctl get template functions -i
+scafctl get template functions --custom -i
+scafctl get template functions -w '_.custom'
+```
+
 ### Using the MCP Server
 
 If you use an AI agent with the scafctl MCP server, you can ask:

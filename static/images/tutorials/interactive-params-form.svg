@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 968.8 398.0" width="969" height="398" role="img" aria-label="Interactive schema-driven parameter form with masked credentials">
+<title>scafctl run solution -f ui-schema.yaml --interactive-params</title>
+<defs><style>text{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;font-size:13.5px;white-space:pre}.bx{fill:none;stroke-width:1.25;stroke-linecap:round;stroke-linejoin:round}.bd{font-weight:700}.it{font-style:italic}</style></defs>
+<rect x="0.5" y="0.5" width="967.8" height="397.0" rx="8" fill="#041020" stroke="#43667b" stroke-opacity="0.65"/>
+<path d="M0.5 8.5 A8 8 0 0 1 8.5 0.5 H960.3 A8 8 0 0 1 968.3 8.5 V34.0 H0.5 Z" fill="#071e3d"/>
+<line x1="0.5" y1="34.0" x2="968.3" y2="34.0" stroke="#43667b" stroke-opacity="0.45"/>
+<circle cx="18" cy="17" r="4.5" fill="#ff8585" fill-opacity="0.85"/>
+<circle cx="34" cy="17" r="4.5" fill="#ffc28e" fill-opacity="0.85"/>
+<circle cx="50" cy="17" r="4.5" fill="#a4f6c5" fill-opacity="0.85"/>
+<text x="68" y="21.5" fill="#00e9f2" font-weight="700">$</text>
+<text x="80" y="21.5" fill="#eff7ff">scafctl run solution -f ui-schema.yaml --interactive-params</text>
+<text x="952.8" y="21.5" fill="#7894af" text-anchor="end" font-size="10.5" letter-spacing="1.2">INTERACTIVE TUI</text>
+<g>
+<rect x="224.0" y="114.0" width="8.4" height="17.0" fill="#c0c0c0"/>
+<rect x="14.0" y="369.0" width="16.8" height="17.0" fill="#585858"/>
+<rect x="81.2" y="369.0" width="50.4" height="17.0" fill="#585858"/>
+<rect x="190.4" y="369.0" width="50.4" height="17.0" fill="#585858"/>
+<rect x="308.0" y="369.0" width="25.2" height="17.0" fill="#585858"/>
+<path class="bx" stroke="#7894af" d="M18.2 57.5 Q18.2 54.5 21.2 54.5 H22.4 M18.2 57.5 V63.0 M22.4 54.5H350.0 M618.8 54.5H946.4 M946.4 54.5 H947.6 Q950.6 54.5 950.6 57.5 V63.0 M18.2 63.0 V80.0 M950.6 63.0 V80.0 M18.2 80.0 V97.0 M950.6 80.0 V97.0 M18.2 97.0 V114.0 M950.6 97.0 V114.0 M18.2 114.0 V131.0 M950.6 114.0 V131.0 M18.2 131.0 V148.0 M950.6 131.0 V148.0 M18.2 148.0 V165.0 M950.6 148.0 V165.0 M18.2 165.0 V182.0 M950.6 165.0 V182.0 M18.2 182.0 V199.0 M950.6 182.0 V199.0 M18.2 199.0 V216.0 M950.6 199.0 V216.0 M18.2 216.0 V233.0 M950.6 216.0 V233.0 M18.2 233.0 V250.0 M950.6 233.0 V250.0 M18.2 250.0 V267.0 M950.6 250.0 V267.0 M18.2 267.0 V284.0 M950.6 267.0 V284.0 M18.2 284.0 V301.0 M950.6 284.0 V301.0 M18.2 301.0 V318.0 M950.6 301.0 V318.0 M18.2 318.0 V335.0 M950.6 318.0 V335.0 M18.2 335.0 V340.5 Q18.2 343.5 21.2 343.5 H22.4 M22.4 343.5H854.0 M950.6 335.0 V340.5 Q950.6 343.5 947.6 343.5 H946.4"/>
+<text x="358.4" y="59.3" fill="#00e9f2" class="bd">Service Provisioner Parameters</text>
+<text x="39.2" y="76.3" fill="#00e9f2">Provide parameter values and press Ctrl+S to run (y to copy command).</text>
+<text x="39.2" y="110.3" fill="#cbdae8">&#x25B8;</text>
+<text x="56.0" y="110.3" fill="#00e9f2" class="bd">Registry Token</text>
+<text x="182.0" y="110.3" fill="#ff8585" class="bd">*</text>
+<text x="207.2" y="110.3" fill="#949494">&#x2014; Credentials used to pull container images</text>
+<text x="56.0" y="127.3" fill="#00e9f2" class="bd">&gt;</text>
+<text x="72.8" y="127.3" fill="#949494">&#x2022;&#x2022;&#x2022;&#x2022;&#x2022;&#x2022;&#x2022;&#x2022;&#x2022;&#x2022;&#x2022;&#x2022;&#x2022;&#x2022;&#x2022;&#x2022;&#x2022;&#x2022;</text>
+<text x="862.4" y="127.3" fill="#949494">(18 chars)</text>
+<text x="56.0" y="144.3" fill="#00e9f2">Service Name</text>
+<text x="165.2" y="144.3" fill="#ff8585" class="bd">*</text>
+<text x="190.4" y="144.3" fill="#949494">&#x2014; Lowercase DNS-compatible service identifier</text>
+<text x="72.8" y="161.3" fill="#949494">billing-api</text>
+<text x="56.0" y="178.3" fill="#00e9f2">Environment</text>
+<text x="165.2" y="178.3" fill="#949494">&#x2014; Target deployment environment</text>
+<text x="56.0" y="195.3" fill="#949494">&#x25C0; prod &#x25B6;</text>
+<text x="140.0" y="195.3" fill="#949494">dev | [prod] | staging</text>
+<text x="56.0" y="212.3" fill="#00e9f2">Replicas</text>
+<text x="140.0" y="212.3" fill="#949494">&#x2014; Desired pod replica count</text>
+<text x="72.8" y="229.3" fill="#949494">3</text>
+<text x="56.0" y="246.3" fill="#00e9f2">Rollout Strategy</text>
+<text x="207.2" y="246.3" fill="#949494">&#x2014; Deployment rollout strategy for explicit deploy action</text>
+<text x="56.0" y="263.3" fill="#949494">&#x25C0; canary &#x25B6;</text>
+<text x="156.8" y="263.3" fill="#949494">blue-green | [canary] | rolling</text>
+<text x="39.2" y="297.3" fill="#00e9f2" class="bd">Command:</text>
+<text x="114.8" y="297.3" fill="#a4f6c5">scafctl run solution -f ui-schema.yaml registryToken=&apos;********&apos; serviceName=billing-api</text>
+<text x="114.8" y="314.3" fill="#a4f6c5">environment=prod replicas=3</text>
+<text x="56.0" y="331.3" fill="#00e9f2">[ Submit ]</text>
+<text x="173.6" y="331.3" fill="#00e9f2">[ Copy Command ]</text>
+<text x="862.4" y="348.3" fill="#a4f6c5">form: 1/5</text>
+<text x="14.0" y="382.3" fill="#eff7ff" class="bd">F1</text>
+<text x="39.2" y="382.3" fill="#cbdae8">help</text>
+<text x="81.2" y="382.3" fill="#eff7ff" class="bd">Tab/&#x2191;&#x2193;</text>
+<text x="140.0" y="382.3" fill="#cbdae8">field</text>
+<text x="190.4" y="382.3" fill="#eff7ff" class="bd">Ctrl+s</text>
+<text x="249.2" y="382.3" fill="#cbdae8">submit</text>
+<text x="308.0" y="382.3" fill="#eff7ff" class="bd">Esc</text>
+<text x="341.6" y="382.3" fill="#cbdae8">cancel</text>
+</g>
+</svg>

@@ -26,6 +26,22 @@ flowchart LR
 > cd scafctl-tutorials/getting-started/02-scaffolding
 > ~~~
 
+### Interactive Wizard (`-i`)
+
+Prefer guided prompts over memorizing flags? Launch the interactive scaffolding wizard:
+
+```shell
+# Open the interactive scaffold form
+scafctl new solution -i
+
+# Or pre-fill a name and customize the rest interactively
+scafctl new solution my-app -i
+```
+
+Inside the form, pick features and provider examples, press `Alt+D` to preview the generated YAML live, `Tab` to `[ Copy Command ]` (or press `y` when focus is outside a text input) to copy the equivalent CLI command, and press `Ctrl+S` to emit or save the file.
+
+![Interactive solution scaffolding wizard with live YAML preview](/images/tutorials/scaffolding-wizard.svg)
+
 ### Generate a Basic Solution
 
 {{< shell-toggle >}}
@@ -141,7 +157,7 @@ Specify which providers to include in the scaffolded solution:
 # Include specific providers
 scafctl new solution api-collector \
   -d "Collect data from APIs" \
-  --providers http,cel,exec \
+  --providers http,exec,go-template \
   --output-file api-collector.yaml
 ```
 {{< /shell-pane >}}
@@ -150,7 +166,7 @@ scafctl new solution api-collector \
 # Include specific providers
 scafctl new solution api-collector `
   -d "Collect data from APIs" `
-  --providers http,cel,exec `
+  --providers http,exec,go-template `
   --output-file api-collector.yaml
 ~~~
 {{< /shell-pane >}}
@@ -160,10 +176,11 @@ The generator creates resolver examples using each specified provider with corre
 
 ### Available Providers
 
-Not sure which providers to use? List them first:
+Not sure which providers to use? List them in a table or browse interactively with `/` search and detail drill-down (`Right`):
 
 ```shell
 scafctl get provider
+scafctl get provider -i
 ```
 
 Or get details on a specific provider:
@@ -179,8 +196,9 @@ Instead of scaffolding from scratch, you can also start from an existing example
 {{< shell-toggle >}}
 {{< shell-pane "bash" >}}
 ```bash
-# Browse available solution examples
+# Browse available solution examples (or explore interactively with -i)
 scafctl get examples --category solutions
+scafctl get examples --category solutions -i
 
 # Download one as a starting point
 scafctl get examples solutions/email-notifier/solution.yaml > my-solution.yaml
@@ -192,6 +210,7 @@ scafctl validate -f my-solution.yaml
 {{< shell-pane "powershell" >}}
 ```powershell
 scafctl get examples --category solutions
+scafctl get examples --category solutions -i
 scafctl get examples solutions/email-notifier/solution.yaml > my-solution.yaml
 scafctl validate -f my-solution.yaml
 ```
@@ -372,7 +391,7 @@ scafctl run solution -f project-generator.yaml appName=billing-api environment=p
 
 The recommended scaffolding workflow:
 
-1. **Scaffold** -- `scafctl new solution my-app -d "My application" --output-file my-app.yaml`
+1. **Scaffold** -- `scafctl new solution my-app -d "My application" --output-file my-app.yaml` (or `scafctl new solution -i` interactively)
 2. **Validate** -- `scafctl validate -f my-app.yaml`
 3. **Edit** -- Modify resolvers and actions for your needs
 4. **Validate again** -- `scafctl validate -f my-app.yaml`

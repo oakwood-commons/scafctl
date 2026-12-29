@@ -32,4 +32,6 @@ This lab folder contains runnable Go template solutions and template fixtures fr
 {{ .bin }} run solution -f template-readme-generator.yaml
 {{ .bin }} run resolver -f template-tohcl.yaml -e _.hclOutput -o yaml
 {{ .bin }} run resolver -f author-functions-demo.yaml -o json
+{{ .bin }} get template functions -i
+{{ .bin }} get template functions --custom -i
 ~~~

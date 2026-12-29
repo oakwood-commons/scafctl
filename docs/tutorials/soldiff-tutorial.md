@@ -51,6 +51,16 @@ Diff (solution): solution-v1.yaml -> solution-v2.yaml
 Summary: 7 changes (+2 added, ~5 modified, -0 removed)
 ```
 
+### Interactive Side-by-Side Diff (`-i`)
+
+Pass `-i` to explore differences in a side-by-side `Before / After` terminal viewer with `/` search and change-kind cycling (`c`), or pass `-w` / `-e` to filter the flattened change list with CEL:
+
+```shell
+scafctl diff solution -f solution-v1.yaml -f solution-v2.yaml -i
+```
+
+![Interactive side-by-side solution diff viewer](/images/tutorials/soldiff-side-by-side.svg)
+
 ### JSON Output
 
 ```shell
@@ -290,18 +300,23 @@ for _, c := range result.Changes {
 }
 ```
 
-## Combining with Snapshots
+## Combining with Bundles and Snapshots
 
-Solution diff compares *structure* (YAML schema), while snapshot diff compares *runtime output* (resolver values, timing). Use both for comprehensive change analysis:
+All three `diff` subcommands (`solution`, `bundle`, and `snapshot`) share the same `-i` side-by-side `Before / After` viewer:
 
 ```shell
-# 1. Compare structure
+# 1. Compare solution structure (add -i for side-by-side Before / After view)
 scafctl diff solution -f v1.yaml -f v2.yaml
+scafctl diff solution -f v1.yaml -f v2.yaml -i
 
-# 2. Compare runtime behavior
+# 2. Compare bundled catalog versions
+scafctl diff bundle my-app@1.0.0 my-app@2.0.0 -i
+
+# 3. Compare runtime resolver snapshots
 scafctl run resolver -f v1.yaml --snapshot --snapshot-file=before.json
 scafctl run resolver -f v2.yaml --snapshot --snapshot-file=after.json
 scafctl diff snapshot before.json after.json
+scafctl diff snapshot before.json after.json -i
 ```
 
 ## See Also
