@@ -52,7 +52,7 @@ flowchart LR
 > **Ready-to-run lab files:** Materialize the complete `service-scaffold` package (`configs/`, `templates/`, and `solution.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=core/publishing-solutions
+> scafctl run solution scafctl-tutorials track=core/publishing-solutions
 > cd scafctl-tutorials/core/publishing-solutions
 > ~~~
 

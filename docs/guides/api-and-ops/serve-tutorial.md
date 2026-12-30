@@ -20,7 +20,7 @@ This guide walks you through starting `scafctl`'s built-in REST API server (`sca
 > **Ready-made lab files:** Materialize `api-server-config.yaml` and `demo-solution.yaml` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=operations/serve
+> scafctl run solution scafctl-tutorials track=operations/serve
 > cd scafctl-tutorials/operations/serve
 > ~~~
 

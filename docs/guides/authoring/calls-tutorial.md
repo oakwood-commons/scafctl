@@ -80,7 +80,7 @@ flowchart LR
 > **Skip manual copy-pasting:** Materialize the ready-to-run lab files (`calls-demo.yaml`, `calls-validate.yaml`, and `calls-actions.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=core/calls
+> scafctl run solution scafctl-tutorials track=core/calls
 > cd scafctl-tutorials/core/calls
 > ~~~
 

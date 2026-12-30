@@ -101,7 +101,7 @@ ERROR [schema-violation] resolver 'deploy': input 'name' does not match pattern 
 > **Ready-to-run lab files:** Materialize all validation pattern examples (`regex-patterns.yaml`, `cel-validation.yaml`, `cross-field.yaml`, `result-schema.yaml`, `schema.json`, `data.json`, and `two-phase-regions.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=core/validation-patterns
+> scafctl run solution scafctl-tutorials track=core/validation-patterns
 > cd scafctl-tutorials/core/validation-patterns
 > ~~~
 

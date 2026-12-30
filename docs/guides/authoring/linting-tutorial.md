@@ -16,7 +16,7 @@ Learn how to validate `scafctl` solutions offline, inspect rule explanations, au
 
 ~~~shell
 # Goal: drop solution.yaml, broken-solution.yaml, and lint-fix-demo.yaml into ./scafctl-tutorials/
-scafctl run solution tutorials track=core/linting
+scafctl run solution scafctl-tutorials track=core/linting
 cd scafctl-tutorials/core/linting
 ~~~
 

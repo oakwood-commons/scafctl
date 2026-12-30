@@ -12,8 +12,8 @@ weight: 40
 
 ~~~shell
 # Goal: materialize Lesson 04's scaffolding and linting lab folders
-scafctl run solution tutorials track=getting-started/02-scaffolding
-scafctl run solution tutorials track=core/linting
+scafctl run solution scafctl-tutorials track=getting-started/02-scaffolding
+scafctl run solution scafctl-tutorials track=core/linting
 cd scafctl-tutorials/getting-started/02-scaffolding
 ~~~
 

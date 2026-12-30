@@ -29,7 +29,7 @@ OTLP endpoint every signal is exported for backend analysis.
 > **Ready-made lab files:** Materialize `hello-world.yaml`, `telemetry-config.yaml`, `docker-compose.yaml`, and `collector-config.yaml` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=operations/telemetry
+> scafctl run solution scafctl-tutorials track=operations/telemetry
 > cd scafctl-tutorials/operations/telemetry
 > ~~~
 

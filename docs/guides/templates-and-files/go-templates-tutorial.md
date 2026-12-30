@@ -17,7 +17,7 @@ Learn how to render configuration files, Kubernetes manifests, HCL blocks, and f
 
 ~~~shell
 # Goal: materialize all 7 progressive Go template labs into ./scafctl-tutorials/
-scafctl run solution tutorials track=core/go-templates
+scafctl run solution scafctl-tutorials track=core/go-templates
 cd scafctl-tutorials/core/go-templates
 ~~~
 

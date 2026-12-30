@@ -18,7 +18,7 @@ This tutorial shows how to inject secrets (`scrt:`) and short-lived authenticati
 > **Skip manual copy-pasting:** Materialize the ready-to-run lab files (`deploy-service.yaml`, `inputs.yaml`, and `sensitive-resolver.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=core/credentials
+> scafctl run solution scafctl-tutorials track=core/credentials
 > cd scafctl-tutorials/core/credentials
 > ~~~
 

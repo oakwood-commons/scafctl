@@ -55,7 +55,7 @@ Materialize all 9 progressive resolver labs into `./scafctl-tutorials/`:
 
 ~~~shell
 # Goal: drop all core/resolvers lab files and an OS-native README into ./scafctl-tutorials/
-scafctl run solution tutorials track=core/resolvers
+scafctl run solution scafctl-tutorials track=core/resolvers
 cd scafctl-tutorials/core/resolvers
 ~~~
 

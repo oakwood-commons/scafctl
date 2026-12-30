@@ -53,7 +53,7 @@ You can optionally switch to an **external shell** (bash, pwsh, cmd) when you ne
 > **Skip manual copy-pasting:** Materialize the ready-to-run lab files (`simple-exec.yaml`, `shell-features.yaml`, and `error-handling.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=providers/exec-provider
+> scafctl run solution scafctl-tutorials track=providers/exec-provider
 > cd scafctl-tutorials/providers/exec-provider
 > ~~~
 

@@ -70,7 +70,7 @@ The state file stores several things:
 > **Ready-made lab files:** Materialize `state-demo.yaml`, `state-immutable.yaml`, `state-dynamic.yaml`, and `deploy-app.yaml` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=operations/state
+> scafctl run solution scafctl-tutorials track=operations/state
 > cd scafctl-tutorials/operations/state
 > ~~~
 

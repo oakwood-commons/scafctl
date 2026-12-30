@@ -14,7 +14,7 @@ aliases:
 
 ~~~shell
 # Goal: drop greeting.yaml, greeting-v2.yaml, and deploy-app/ into ./scafctl-tutorials/
-scafctl run solution tutorials track=core/catalog
+scafctl run solution scafctl-tutorials track=core/catalog
 cd scafctl-tutorials/core/catalog
 ~~~
 

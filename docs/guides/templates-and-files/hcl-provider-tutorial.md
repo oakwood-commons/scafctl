@@ -41,7 +41,7 @@ This tutorial walks you through using the `hcl` provider to parse Terraform and 
 > **Skip manual copy-pasting:** Materialize the ready-to-run lab files (`main.tf`, `parse-hcl.yaml`, `audit-hcl.yaml`, `fmt-hcl.yaml`, `generate-hcl.yaml`, and `format-input.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=providers/hcl-provider
+> scafctl run solution scafctl-tutorials track=providers/hcl-provider
 > cd scafctl-tutorials/providers/hcl-provider
 > ~~~
 

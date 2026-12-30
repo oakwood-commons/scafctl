@@ -60,7 +60,7 @@ Adds materialized inputs to each action in the report, showing exactly what valu
 > **Ready-to-run lab files:** Materialize `basic-dryrun.yaml`, `conditional-dryrun.yaml`, and an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=core/dryrun
+> scafctl run solution scafctl-tutorials track=core/dryrun
 > cd scafctl-tutorials/core/dryrun
 > ~~~
 

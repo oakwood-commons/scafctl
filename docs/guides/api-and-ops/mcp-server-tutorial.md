@@ -38,7 +38,7 @@ scafctl libraries (solution, provider, CEL, catalog, auth)
 > **Ready-made lab files:** Materialize editor MCP configs (`vscode-mcp.json`, `claude-desktop-config.json`, `cursor-mcp.json`, `windsurf-mcp.json`) and the sample `solution.yaml` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=operations/mcp-server
+> scafctl run solution scafctl-tutorials track=operations/mcp-server
 > cd scafctl-tutorials/operations/mcp-server
 > ~~~
 
@@ -211,7 +211,7 @@ Once connected, your AI agent can use scafctl tools through natural conversation
 
 ### Setup: Use the Sample Solution
 
-Most examples below reference `solution.yaml` from the materialized `operations/mcp-server` lab folder (`scafctl run solution tutorials track=operations/mcp-server`):
+Most examples below reference `solution.yaml` from the materialized `operations/mcp-server` lab folder (`scafctl run solution scafctl-tutorials track=operations/mcp-server`):
 
 > [!IMPORTANT]
 > **MCP working directory:** An editor-launched MCP server uses the editor's open workspace root as its working directory -- running `cd scafctl-tutorials/operations/mcp-server` in a terminal does not move it. Because the examples below pass a relative `"solution.yaml"` path (`inspect_solution`, `lint_solution`, `render_solution`, `package_solution`, `run_solution`), open `./scafctl-tutorials/operations/mcp-server` as your editor workspace (with `.vscode/mcp.json`, `.cursor/mcp.json`, or `.windsurf/mcp.json` inside that folder), or pass the lab folder's absolute path as the `cwd` parameter on tool calls (see [Working Directory (`cwd`) Parameter](#working-directory-cwd-parameter)). Without one of those, relative `"solution.yaml"` calls target the wrong file or fail to load.

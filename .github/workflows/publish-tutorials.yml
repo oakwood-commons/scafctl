@@ -98,7 +98,7 @@ jobs:
 
           TARGET_SOLUTION="${INPUT_SOLUTION}"
           if [ -z "$TARGET_SOLUTION" ] && [ -n "${INPUT_VERSION}" ]; then
-            TARGET_SOLUTION="tutorials"
+            TARGET_SOLUTION="scafctl-tutorials"
           fi
 
           IMAGE_REFS_FILE="${RUNNER_TEMP}/catalog-image-refs.json"
@@ -184,7 +184,7 @@ jobs:
               STABLE_LATEST_VER="0.0.0"
             fi
 
-            if [ "$SOL_NAME" = "tutorials" ]; then
+            if [ "$SOL_NAME" = "scafctl-tutorials" ]; then
               REF_VER="$(printf '%s\n%s\n' "$HIGHEST_VER" "$STABLE_LATEST_VER" | sort -V | tail -n1)"
             else
               REF_VER="$STABLE_LATEST_VER"

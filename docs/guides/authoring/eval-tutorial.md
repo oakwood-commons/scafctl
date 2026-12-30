@@ -31,7 +31,7 @@ These commands are especially useful when writing or debugging resolver expressi
 > **Skip manual copy-pasting:** Materialize the file-backed fixtures (`data.json`, `greeting.tmpl`, `config.tmpl`, `values.json`, and `sample-solution.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=core/eval
+> scafctl run solution scafctl-tutorials track=core/eval
 > cd scafctl-tutorials/core/eval
 > ~~~
 

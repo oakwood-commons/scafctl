@@ -28,7 +28,7 @@ scafctl uses a YAML configuration file to control application behavior including
 > **Ready-made lab files:** Materialize the sample configuration files (`minimal-config.yaml` and `server-delegation-config.yaml`) into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=operations/config
+> scafctl run solution scafctl-tutorials track=operations/config
 > cd scafctl-tutorials/operations/config
 > ~~~
 

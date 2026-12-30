@@ -17,7 +17,7 @@ Common Expression Language (CEL) powers dynamic data shaping, conditions (`when`
 
 ~~~shell
 # Goal: drop the 4 progressive CEL lab files into ./scafctl-tutorials/
-scafctl run solution tutorials track=core/cel
+scafctl run solution scafctl-tutorials track=core/cel
 cd scafctl-tutorials/core/cel
 ~~~
 

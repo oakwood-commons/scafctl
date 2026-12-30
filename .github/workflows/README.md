@@ -73,7 +73,7 @@ locally and in CI via `scafctl run action <name>`.
     previous release tag using `benchstat`
   - `publish-tutorials` (`needs: [release]`) and `sign-tutorials`
     (`needs: [publish-tutorials]`): package `examples/solutions/tutorials`, push
-    to `ghcr.io/oakwood-commons/solutions/tutorials`, and sign via
+    to `ghcr.io/oakwood-commons/solutions/scafctl-tutorials`, and sign via
     `oakwood-commons/scafctl/.github/workflows/sign-plugin.yml@sign-plugin/v1`
 
 ### 3. **`publish-tutorials.yml`** -- Tutorials Catalog Solution Publishing
@@ -84,7 +84,7 @@ locally and in CI via `scafctl run action <name>`.
 - **Jobs**:
   - `publish`: builds `scafctl`, runs `validate --strict` and `test` on
     `examples/solutions/tutorials/solution.yaml`, packages and pushes
-    `tutorials` + SPDX SBOM referrer to `ghcr.io/oakwood-commons/solutions/tutorials`
+    `scafctl-tutorials` + SPDX SBOM referrer to `ghcr.io/oakwood-commons/solutions/scafctl-tutorials`
   - `sign` (`needs: [publish]`): calls
     `oakwood-commons/scafctl/.github/workflows/sign-plugin.yml@sign-plugin/v1`
     to sign the solution artifact and attached SBOM referrers with keyless

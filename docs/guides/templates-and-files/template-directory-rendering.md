@@ -54,7 +54,7 @@ scafctl solves this with three operations:
 > **Ready-to-run lab files:** Materialize `solution.yaml`, the `templates/` directory, and an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=core/template-directory-rendering
+> scafctl run solution scafctl-tutorials track=core/template-directory-rendering
 > cd scafctl-tutorials/core/template-directory-rendering
 > ~~~
 

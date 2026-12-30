@@ -168,7 +168,7 @@ Auto-discovery works with every command that accepts `-f`:
 > **Ready-to-run lab files:** Materialize the auto-discovery lab (`solution.yaml`, `actions.yaml`, `taskfile.yaml`, `subfolder-demo/scafctl/solution.yaml`, and an OS-native `README.md`) into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=core/auto-discovery
+> scafctl run solution scafctl-tutorials track=core/auto-discovery
 > cd scafctl-tutorials/core/auto-discovery
 > ~~~
 

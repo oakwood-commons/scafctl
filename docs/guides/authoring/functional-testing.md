@@ -22,7 +22,7 @@ advanced CI integration.
 > **Ready-to-run lab files:** Materialize `solution.yaml`, `compose-demo/`, `init-demo.yaml`, `my-app.yaml`, and an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=core/functional-testing
+> scafctl run solution scafctl-tutorials track=core/functional-testing
 > cd scafctl-tutorials/core/functional-testing
 > ~~~
 

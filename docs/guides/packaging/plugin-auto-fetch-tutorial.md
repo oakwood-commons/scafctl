@@ -31,7 +31,7 @@ bundle.plugins          (source, official,       (cache hit/miss)     (gRPC plug
 > **Skip manual copy-pasting:** Materialize the ready-to-run lab files (`implicit-official.yaml` and `pinned-official.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=providers/plugin-auto-fetch
+> scafctl run solution scafctl-tutorials track=providers/plugin-auto-fetch
 > cd scafctl-tutorials/providers/plugin-auto-fetch
 > ~~~
 

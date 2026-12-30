@@ -78,7 +78,7 @@ Now materialize Lesson 01's lab files into `./scafctl-tutorials/`:
 
 ~~~shell
 # Goal: drop hello.yaml, action-deps.yaml, and an OS-native README into ./scafctl-tutorials/
-scafctl run solution tutorials track=getting-started/01-getting-started
+scafctl run solution scafctl-tutorials track=getting-started/01-getting-started
 cd scafctl-tutorials/getting-started/01-getting-started
 ~~~
 

@@ -51,7 +51,7 @@ tutorial for details on how plugin resolution works.
 > **Skip manual copy-pasting:** Materialize the ready-to-run lab files (`builtin-in-bundle-plugins.yaml` and `clean-bundle-plugins.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=providers/bundle-plugins
+> scafctl run solution scafctl-tutorials track=providers/bundle-plugins
 > cd scafctl-tutorials/providers/bundle-plugins
 > ~~~
 

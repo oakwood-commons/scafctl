@@ -16,7 +16,7 @@ The official catalog ships ready-to-run Cookbooks you can run without authoring 
 | `dev-bootstrap` | Verify required CLI tools and minimum semver versions in parallel, then non-destructively merge missing `.env.example` keys into `.env` | [dev-bootstrap](https://github.com/oakwood-commons/scafctl/tree/main/examples/solutions/cookbooks/dev-bootstrap/solution.yaml) |
 | `repo-drift-audit` | Scan `go.mod`, `Dockerfile`, `.devcontainer`, and `.github/workflows` for Go version drift in one pass, and align pins with `-a fix` | [repo-drift-audit](https://github.com/oakwood-commons/scafctl/tree/main/examples/solutions/cookbooks/repo-drift-audit/solution.yaml) |
 | `ai-harness-sync` | Resolve OS-appropriate config paths across macOS, Linux, and Windows and deep-merge team MCP server entries with `.bak` backups | [ai-harness-sync](https://github.com/oakwood-commons/scafctl/tree/main/examples/solutions/cookbooks/ai-harness-sync/solution.yaml) |
-| `tutorials` | Materialize runnable, OS-native tutorial lab workspaces synced with the Getting Started and How-To tracks | [tutorials](https://github.com/oakwood-commons/scafctl/tree/main/examples/solutions/tutorials/solution.yaml) |
+| `scafctl-tutorials` | Materialize runnable, OS-native tutorial lab workspaces synced with the Getting Started and How-To tracks | [scafctl-tutorials](https://github.com/oakwood-commons/scafctl/tree/main/examples/solutions/tutorials/solution.yaml) |
 
 > **First-publish GHCR visibility:** Newly created GitHub Container Registry packages default to private. After the first publish workflow pushes a new Cookbook package to `ghcr.io/oakwood-commons/solutions/<name>`, set its package visibility to **Public** in GitHub Packages settings before unauthenticated users can list or pull it.
 
@@ -106,14 +106,17 @@ scafctl run solution ai-harness-sync -r harness=vscode -r scope=workspace
 scafctl run solution ai-harness-sync -r harness=claude-code -r backup=true
 ```
 
-### `tutorials` -- Hands-On Lab Workspace
+### `scafctl-tutorials` -- Hands-On Lab Workspace
 
 ```shell
+# Inspect usage, parameters, and available actions
+scafctl get solution scafctl-tutorials --usage
+
 # Materialize all tutorial tracks into ./scafctl-tutorials/
-scafctl run solution tutorials
+scafctl run solution scafctl-tutorials
 
 # Materialize a single tutorial track
-scafctl run solution tutorials track=getting-started/01-getting-started
+scafctl run solution scafctl-tutorials track=getting-started/01-getting-started
 ```
 
 ## Pull, Extract, or Compare Versions
