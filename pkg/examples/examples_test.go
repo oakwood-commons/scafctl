@@ -935,33 +935,249 @@ func TestScan_ExcludesTutorialsAndCookbooksSubtreesWhileKeepingExactPathRead(t *
 func TestCompanionFiles(t *testing.T) {
 	t.Parallel()
 
-	companions, err := CompanionFiles("solutions/render-config/solution.yaml")
-	require.NoError(t, err)
-	assert.Empty(t, companions)
+	tests := []struct {
+		name    string
+		exPath  string
+		want    []string
+		wantErr error
+	}{
+		{
+			name:   "category-level multi-file template-render",
+			exPath: "actions/template-render.yaml",
+			want:   []string{"template-render/"},
+		},
+		{
+			name:   "category-level standalone hello-world",
+			exPath: "actions/hello-world.yaml",
+		},
+		{
+			name:   "category-level standalone cel-basics",
+			exPath: "resolvers/cel-basics.yaml",
+		},
+		{
+			name:   "category-level ignores sibling filename in metadata description",
+			exPath: "soldiff/solution-v1.yaml",
+		},
+		{
+			name:   "category-level ignores sibling dir name in bundle.plugins and provider",
+			exPath: "plugins/auto-fetch-solution.yaml",
+		},
+		{
+			name:   "category-level ignores bare command word matching sibling dir",
+			exPath: "plugins/strict-mode-solution.yaml",
+		},
+		{
+			name:   "category-level ignores metadata and static literals matching sibling dir",
+			exPath: "solutions/taskfile-discovery.yaml",
+		},
+		{
+			name:   "root-level standalone resolver-demo",
+			exPath: "resolver-demo.yaml",
+		},
+		{
+			name:   "nested standalone render-config",
+			exPath: "solutions/render-config/solution.yaml",
+		},
+		{
+			name:   "nested ignores README.md",
+			exPath: "solutions/scaffold-demo/solution.yaml",
+		},
+		{
+			name:   "nested ignores unreferenced sibling solution",
+			exPath: "solutions/state/solution.yaml",
+		},
+		{
+			name:   "nested compose-demo includes referenced sibling files",
+			exPath: "solutions/compose-demo/solution.yaml",
+			want:   []string{"resolvers.yaml", "workflow.yaml"},
+		},
+		{
+			name:   "nested template-mixed-tree includes referenced templates dir",
+			exPath: "solutions/template-mixed-tree/solution.yaml",
+			want:   []string{"templates/"},
+		},
+		{
+			name:   "nested catalog bundling-example includes configs and templates dirs",
+			exPath: "catalog/bundling-example/solution.yaml",
+			want:   []string{"configs/", "templates/"},
+		},
+		{
+			name:    "rejects path traversal",
+			exPath:  "../etc/passwd",
+			wantErr: ErrPathTraversal,
+		},
+	}
 
-	// README.md alongside a nested example does not make it multi-file.
-	companions, err = CompanionFiles("solutions/scaffold-demo/solution.yaml")
-	require.NoError(t, err)
-	assert.Empty(t, companions)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := CompanionFiles(tc.exPath)
+			if tc.wantErr != nil {
+				require.Error(t, err)
+				assert.ErrorIs(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			if len(tc.want) == 0 {
+				assert.Empty(t, got)
+			} else {
+				assert.Equal(t, tc.want, got)
+			}
+		})
+	}
+}
 
-	// Independent sibling solutions not referenced by the entry file are not companions.
-	companions, err = CompanionFiles("solutions/state/solution.yaml")
-	require.NoError(t, err)
-	assert.Empty(t, companions)
+func TestCompanionFilesFromFS(t *testing.T) {
+	t.Parallel()
 
-	// Top-level category directories hold independent examples, not companions.
-	companions, err = CompanionFiles("resolvers/cel-basics.yaml")
-	require.NoError(t, err)
-	assert.Empty(t, companions)
+	tests := []struct {
+		name    string
+		fs      fstest.MapFS
+		exPath  string
+		want    []string
+		wantErr error
+	}{
+		{
+			name: "category-level references examples/ path in subdirectory",
+			fs: fstest.MapFS{
+				"actions/render.yaml": {Data: []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: render
+spec:
+  resolvers:
+    tpl:
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: examples/actions/render/config.tmpl
+`)},
+				"actions/render/config.tmpl": {Data: []byte("hello")},
+			},
+			exPath: "actions/render.yaml",
+			want:   []string{"render/"},
+		},
+		{
+			name: "category-level references relative subdirectory file",
+			fs: fstest.MapFS{
+				"actions/render.yaml": {Data: []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: render
+spec:
+  resolvers:
+    tpl:
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: render/config.tmpl
+`)},
+				"actions/render/config.tmpl": {Data: []byte("hello")},
+			},
+			exPath: "actions/render.yaml",
+			want:   []string{"render/"},
+		},
+		{
+			name: "category-level references compose sibling file",
+			fs: fstest.MapFS{
+				"actions/composed.yaml": {Data: []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: composed
+compose:
+  - ./partials.yaml
+`)},
+				"actions/partials.yaml": {Data: []byte("spec: {}\n")},
+			},
+			exPath: "actions/composed.yaml",
+			want:   []string{"partials.yaml"},
+		},
+		{
+			name: "category-level references cross-category examples file",
+			fs: fstest.MapFS{
+				"actions/cross.yaml": {Data: []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: cross
+spec:
+  resolvers:
+    data:
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: examples/shared/data.json
+`)},
+				"shared/data.json": {Data: []byte("{}\n")},
+			},
+			exPath: "actions/cross.yaml",
+			want:   []string{"shared/data.json"},
+		},
+		{
+			name: "root-level ignores embed.go and command tokens matching category dirs",
+			fs: fstest.MapFS{
+				"embed.go": {Data: []byte("package examplefiles\n")},
+				"demo.yaml": {Data: []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: demo
+  description: Mentions actions/ and embed.go in prose
+spec:
+  testing:
+    cases:
+      lint-clean:
+        command: [lint]
+      self-ref:
+        command: [run, solution, -f, examples/demo.yaml]
+`)},
+				"lint/rule.yaml": {Data: []byte("kind: Solution\n")},
+			},
+			exPath: "demo.yaml",
+		},
+		{
+			name: "self-reference in spec.testing does not treat entry file as companion",
+			fs: fstest.MapFS{
+				"actions/app.yaml": {Data: []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: app
+spec:
+  testing:
+    cases:
+      run-it:
+        command: [run, solution, -f, examples/actions/app.yaml]
+`)},
+			},
+			exPath: "actions/app.yaml",
+		},
+		{
+			name:    "rejects dot path",
+			fs:      fstest.MapFS{"actions/app.yaml": {Data: []byte("kind: Solution\n")}},
+			exPath:  ".",
+			wantErr: fs.ErrNotExist,
+		},
+	}
 
-	companions, err = CompanionFiles("solutions/compose-demo/solution.yaml")
-	require.NoError(t, err)
-	assert.Equal(t, []string{"resolvers.yaml", "workflow.yaml"}, companions)
-
-	companions, err = CompanionFiles("solutions/template-mixed-tree/solution.yaml")
-	require.NoError(t, err)
-	assert.Equal(t, []string{"templates/"}, companions)
-
-	_, err = CompanionFiles("../etc/passwd")
-	assert.ErrorIs(t, err, ErrPathTraversal)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := companionFilesFromFS(tc.fs, ".", tc.exPath)
+			if tc.wantErr != nil {
+				require.Error(t, err)
+				assert.ErrorIs(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			if len(tc.want) == 0 {
+				assert.Empty(t, got)
+			} else {
+				assert.Equal(t, tc.want, got)
+			}
+		})
+	}
 }

@@ -393,10 +393,11 @@ func TestCommandSolution_FromExample(t *testing.T) {
 		t.Parallel()
 
 		cases := []struct {
-			name     string
-			args     []string
-			wantCode int
-			wantErr  string
+			name            string
+			args            []string
+			withTempOutFile bool
+			wantCode        int
+			wantErr         string
 		}{
 			{
 				name:     "conflicts with --features",
@@ -440,6 +441,13 @@ func TestCommandSolution_FromExample(t *testing.T) {
 				wantCode: exitcode.InvalidInput,
 				wantErr:  "requires companion files",
 			},
+			{
+				name:            "multi-file category-level template-render rejected without writing output file",
+				args:            []string{"--from-example", "template-render"},
+				withTempOutFile: true,
+				wantCode:        exitcode.InvalidInput,
+				wantErr:         "requires companion files",
+			},
 		}
 
 		for _, tc := range cases {
@@ -448,12 +456,21 @@ func TestCommandSolution_FromExample(t *testing.T) {
 				cliParams := settings.NewCliParams()
 				ioStreams, _, errOut := terminal.NewTestIOStreams()
 				cmd := CommandSolution(cliParams, ioStreams, "scafctl/new")
-				cmd.SetArgs(tc.args)
+				args := append([]string(nil), tc.args...)
+				var outFile string
+				if tc.withTempOutFile {
+					outFile = filepath.Join(t.TempDir(), "local.yaml")
+					args = append(args, "--output-file", outFile)
+				}
+				cmd.SetArgs(args)
 
 				err := cmd.Execute()
 				require.Error(t, err)
 				assert.Equal(t, tc.wantCode, exitcode.GetCode(err))
 				assert.Contains(t, errOut.String(), tc.wantErr)
+				if outFile != "" {
+					assert.NoFileExists(t, outFile)
+				}
 			})
 		}
 	})

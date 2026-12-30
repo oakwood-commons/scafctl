@@ -113,13 +113,42 @@ func TestFromExample_ActionsRecipeDefaultFilename(t *testing.T) {
 	assert.Contains(t, stateRes.YAML, "name: state-example")
 }
 
+func TestFromExample_StandaloneTopAndCategoryExamples(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		example  string
+		wantName string
+	}{
+		{name: "root-level resolver-demo", example: "resolver-demo", wantName: "resolver-demo"},
+		{name: "category-level cel-basics", example: "cel-basics", wantName: "cel-basics"},
+		{name: "category-level hello-world-action", example: "hello-world-action", wantName: "hello-world-action"},
+		{name: "category-level soldiff-demo-v1", example: "soldiff-demo-v1", wantName: "soldiff-demo-v1"},
+		{name: "category-level auto-fetch-demo", example: "auto-fetch-demo", wantName: "auto-fetch-demo"},
+		{name: "category-level taskfile-discovery", example: "taskfile-discovery", wantName: "taskfile-discovery"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			res, err := FromExample(FromExampleOptions{Example: tc.example})
+			require.NoError(t, err)
+			require.NotNil(t, res)
+			assert.Equal(t, tc.wantName, res.Name)
+			assert.NotEmpty(t, res.YAML)
+		})
+	}
+}
+
 func TestFromExample_Errors(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name    string
-		example string
-		wantErr error
+		name        string
+		example     string
+		wantErr     error
+		wantContain string
 	}{
 		{name: "empty query", example: "   ", wantErr: examples.ErrExampleNotFound},
 		{name: "not found", example: "nonexistent-recipe-xyz", wantErr: examples.ErrExampleNotFound},
@@ -128,6 +157,12 @@ func TestFromExample_Errors(t *testing.T) {
 		{name: "non-solution config", example: "catalog/native-auth.yaml", wantErr: ErrNotSolutionExample},
 		{name: "multi-file compose example", example: "compose-demo", wantErr: ErrMultiFileExample},
 		{name: "multi-file template example", example: "template-mixed-tree", wantErr: ErrMultiFileExample},
+		{
+			name:        "multi-file category-level template-render example",
+			example:     "template-render",
+			wantErr:     ErrMultiFileExample,
+			wantContain: "template-render/",
+		},
 	}
 
 	for _, tc := range tests {
@@ -136,6 +171,9 @@ func TestFromExample_Errors(t *testing.T) {
 			_, err := FromExample(FromExampleOptions{Example: tc.example})
 			require.Error(t, err)
 			assert.ErrorIs(t, err, tc.wantErr)
+			if tc.wantContain != "" {
+				assert.Contains(t, err.Error(), tc.wantContain)
+			}
 		})
 	}
 }
