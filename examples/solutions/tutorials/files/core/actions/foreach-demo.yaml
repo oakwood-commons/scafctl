@@ -3,10 +3,12 @@ kind: Solution
 metadata:
   name: foreach-demo
   version: 1.0.0
+  description: Bounded concurrent action expansion with forEach
 
 spec:
   resolvers:
     targets:
+      description: Target hosts to deploy to
       type: array
       resolve:
         with:
@@ -17,6 +19,7 @@ spec:
                 - server2.example.com
                 - server3.example.com
     version:
+      description: Artifact version tag
       type: string
       resolve:
         with:
@@ -27,12 +30,15 @@ spec:
   workflow:
     actions:
       build:
+        description: Build release artifact
         provider: exec
         inputs:
-          command:
-            expr: "'echo Building version ' + _.version + '...'"
+          command: echo
+          args:
+            - expr: "'Building version ' + _.version + '...'"
 
       deploy:
+        description: Deploy concurrently across targets (max 2 at a time)
         provider: exec
         dependsOn: [build]
         forEach:
@@ -41,12 +47,15 @@ spec:
           concurrency: 2
           continueOnError: true
         inputs:
-          command:
-            expr: "'echo Deploying ' + _.version + ' to ' + __item"
+          command: echo
+          args:
+            - expr: "'Deploying ' + _.version + ' to ' + __item"
 
       verify:
+        description: Summarize completed target count
         provider: exec
         dependsOn: [deploy]
         inputs:
-          command:
-            expr: "'echo Verifying ' + string(size(_.targets)) + ' deployments...'"
+          command: echo
+          args:
+            - expr: "'Verifying ' + string(size(_.targets)) + ' deployments...'"

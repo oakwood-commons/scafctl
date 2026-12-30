@@ -1189,7 +1189,7 @@ Metrics are displayed on stderr after execution completes.
 
 - [Resolver Tutorial](../../getting-started/resolver-tutorial.md) -- Learn resolver fundamentals
 - [Actions Tutorial](../../getting-started/actions-tutorial.md) -- Execute actions after resolvers
-- [CEL Tutorial](../../getting-started/cel-tutorial.md) -- Filter and transform resolver output
+- [CEL Tutorial](cel-tutorial.md) -- Filter and transform resolver output
 - [Snapshots Tutorial](../state-and-snapshots/snapshots-tutorial.md) -- Deeper dive into snapshot analysis
 
 ---

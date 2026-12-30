@@ -3,23 +3,47 @@ kind: Solution
 metadata:
   name: template-basics
   version: 1.0.0
+  description: Basic interpolation, conditionals, and whitespace trimming in Go templates
 
 spec:
   resolvers:
-    name:
+    env:
+      description: Target environment name
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+              default: staging
+
+    app_name:
+      description: Application name
       type: string
       resolve:
         with:
           - provider: static
             inputs:
-              value: "World"
+              value: "my-service"
 
-    greeting:
+    deployment_config:
+      description: Render environment-specific config with trimmed whitespace
       type: string
-      dependsOn: [name]
       resolve:
         with:
           - provider: go-template
             inputs:
-              name: "greeting"
-              template: "Hello, {{ .name }}!"
+              name: "deployment-config"
+              template: |
+                # Deployment config for {{ .app_name }}
+                environment: {{ .env }}
+                {{- if eq .env "production" }}
+                replicas: 5
+                debug: false
+                {{- else if eq .env "staging" }}
+                replicas: 2
+                debug: true
+                {{- else }}
+                replicas: 1
+                debug: true
+                {{- end }}

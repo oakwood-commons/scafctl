@@ -12,16 +12,20 @@ This lab folder contains a sample solution (`hello-world.yaml`), an OTLP configu
 ## Validate Config and Sample Solution
 
 ~~~{{ .shell }}
+# Goal: Validate the OTLP telemetry configuration and sample solution before starting Docker Compose.
 {{ .bin }} config validate telemetry-config.yaml
 {{ .bin }} validate -f hello-world.yaml
 {{ .bin }} test -f hello-world.yaml
 ~~~
+
+Takeaway: Checking config and tests offline catches bad collector URLs or schema typos before collecting live traces.
 
 ## Run Locally with Jaeger
 
 Start the local stack, run a traced command, inspect traces at `http://localhost:16686`, and tear down when finished:
 
 ~~~{{ .shell }}
+# Goal: Boot a local Jaeger + OpenTelemetry Collector stack, trace one solution run, then clean up.
 docker compose up -d
 
 {{ if .isWindows }}$env:OTEL_EXPORTER_OTLP_ENDPOINT = 'localhost:4317'
@@ -34,3 +38,5 @@ docker compose up -d
 
 docker compose down
 ~~~
+
+Takeaway: Setting `OTEL_EXPORTER_OTLP_ENDPOINT` emits resolver, provider, and action spans without modifying solution YAML.

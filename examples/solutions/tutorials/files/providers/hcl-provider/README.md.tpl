@@ -14,9 +14,12 @@ This lab folder contains runnable examples for parsing, auditing, formatting, va
 ## Run the Solutions and Direct Provider
 
 ~~~{{ .shell }}
+# Goal: Parse, audit, format, and generate HCL or `.tf.json` both via solutions and direct `run provider hcl`.
 {{ .bin }} run resolver -f parse-hcl.yaml -o json
 {{ .bin }} run resolver -f audit-hcl.yaml -o json
 {{ .bin }} run resolver -f fmt-hcl.yaml -o json
 {{ .bin }} run resolver -f generate-hcl.yaml -o json
 {{ if .isWindows }}{{ .bin }} run provider hcl --input '@format-input.yaml' -o json{{ else }}{{ .bin }} run provider hcl --input @format-input.yaml -o json{{ end }}
 ~~~
+
+Takeaway: The `hcl` provider inspects and emits Terraform/OpenTofu HCL safely without shelling out to external binaries.

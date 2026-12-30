@@ -7,6 +7,7 @@ metadata:
 spec:
   resolvers:
     environment:
+      description: Active environment name
       type: string
       resolve:
         with:
@@ -15,8 +16,9 @@ spec:
               key: env
               default: development
 
-    # Only runs in production
-    prod_secrets:
+    # Resolver-level condition: skips the entire resolver outside production
+    prod_config:
+      description: Production-only tuning values
       when:
         expr: "_.environment == 'production'"
       type: string
@@ -24,4 +26,22 @@ spec:
         with:
           - provider: static
             inputs:
-              value: "prod-secret-value"
+              value: "strict-tls-enabled"
+
+    # Step-level condition: transform runs only when enabled
+    feature_flags:
+      description: Feature flag map with conditional transform enrichment
+      type: any
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                enable_transform: true
+      transform:
+        with:
+          - provider: cel
+            when:
+              expr: "__self.enable_transform == true"
+            inputs:
+              expression: "map.merge(__self, {'transformed': true})"

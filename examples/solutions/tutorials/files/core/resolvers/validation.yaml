@@ -1,0 +1,75 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: resolver-validation
+  version: 1.0.0
+
+spec:
+  resolvers:
+    environment:
+      description: Target deployment environment
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+              default: development
+
+    port:
+      description: Service port validated against non-privileged range
+      type: int
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: port
+              default: 8080
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "__self >= 1024 && __self <= 65535"
+              message: "Port must be between 1024 and 65535"
+
+    email:
+      description: Contact email validated with multiple aggregated rules
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: email
+              default: "user@example.com"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              match: "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$"
+              message: "Invalid email format"
+          - provider: validation
+            inputs:
+              expression: "!__self.endsWith('.test')"
+              message: "Test emails not allowed"
+
+    appName:
+      description: Application name with environment-gated production prefix check
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: appName
+              default: my-app
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              match: "^[a-z0-9-]+$"
+              message: "Name must be lowercase alphanumeric with hyphens"
+          - provider: validation
+            when:
+              expr: "_.environment == 'production'"
+            inputs:
+              match: "^prod-"
+              message: "Production app names must start with 'prod-'"

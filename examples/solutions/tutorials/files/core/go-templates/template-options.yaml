@@ -1,0 +1,54 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: template-options
+  version: 1.0.0
+  description: Template missingKey handling, extra data injection, and custom delimiters
+
+spec:
+  resolvers:
+    app_name:
+      description: Application name
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: "billing-api"
+
+    with_extra_data:
+      description: Inject ad-hoc data alongside resolver context
+      type: string
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: "extra-data"
+              data:
+                region: "us-east-1"
+              template: "app={{ .app_name }} region={{ .region }}"
+
+    helm_values:
+      description: Render outer values using custom delimiters so Helm braces stay literal
+      type: string
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: "custom-delims"
+              leftDelim: "<%"
+              rightDelim: "%>"
+              template: |
+                app: <% .app_name %>
+                helmExpr: "{{ .Values.image.tag }}"
+
+    strict_missing:
+      description: Catch undefined template keys immediately with missingKey error
+      type: string
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: "strict-missing"
+              missingKey: "error"
+              template: "app={{ .app_name }}"

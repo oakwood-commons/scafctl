@@ -401,7 +401,7 @@ scafctl validate -f . -o quiet
 
 ## Next Steps
 
-- [CEL Expressions Tutorial](../../getting-started/cel-tutorial.md) -- Deep dive into CEL expression syntax and custom functions
-- [Go Templates Tutorial](../../getting-started/go-templates-tutorial.md) -- Go template syntax and scafctl template functions
+- [CEL Expressions Tutorial](cel-tutorial.md) -- Deep dive into CEL expression syntax and custom functions
+- [Go Templates Tutorial](../templates-and-files/go-templates-tutorial.md) -- Go template syntax and scafctl template functions
 - [Resolver Tutorial](../../getting-started/resolver-tutorial.md) -- Use expressions in resolvers
 - [Functional Testing Tutorial](functional-testing.md) -- Automated solution testing

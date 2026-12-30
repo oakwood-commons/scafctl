@@ -1,0 +1,45 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: http-lookup
+  version: 1.0.0
+
+spec:
+  resolvers:
+    api_token:
+      description: Fixed demo API token, redacted in table output
+      sensitive: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                value: demo-token
+
+    api_data:
+      description: Read-only HTTP GET request returning parsed response metadata
+      type: any
+      resolve:
+        with:
+          - provider: http
+            inputs:
+              url: https://httpbin.org/get
+              method: GET
+              autoParseJson: true
+              headers:
+                Accept: application/json
+                Authorization:
+                  tmpl: "Bearer {{ .api_token.value }}"
+              timeout: 10
+
+    optional_resource:
+      description: Read-only lookup treating 404 Not Found as a normal result
+      type: any
+      resolve:
+        with:
+          - provider: http
+            inputs:
+              url: https://httpbin.org/status/404
+              method: GET
+              acceptableStatusCodes: [200, 404]
+              timeout: 10

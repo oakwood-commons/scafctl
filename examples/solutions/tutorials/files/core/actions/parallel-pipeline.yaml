@@ -1,0 +1,41 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: parallel-pipeline
+  version: 1.0.0
+  description: Diamond execution DAG with parallel build and test steps
+
+spec:
+  resolvers: {}
+  workflow:
+    actions:
+      init:
+        description: Prepare workspace before building
+        provider: exec
+        inputs:
+          command: echo
+          args: ["Initializing..."]
+
+      build:
+        description: Build artifacts in parallel with tests
+        provider: exec
+        dependsOn: [init]
+        inputs:
+          command: echo
+          args: ["Building..."]
+
+      test:
+        description: Run tests in parallel with build
+        provider: exec
+        dependsOn: [init]
+        inputs:
+          command: echo
+          args: ["Testing..."]
+
+      deploy:
+        description: Deploy only after both build and test succeed
+        provider: exec
+        dependsOn: [build, test]
+        inputs:
+          command: echo
+          args: ["Deploying..."]

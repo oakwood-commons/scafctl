@@ -2177,6 +2177,8 @@ func TestDiataxisDocsStructureAndAliases(t *testing.T) {
 		"/docs/tutorials/actions-tutorial/",
 		"/docs/tutorials/cel-tutorial/",
 		"/docs/tutorials/go-templates-tutorial/",
+		"/docs/getting-started/cel-tutorial/",
+		"/docs/getting-started/go-templates-tutorial/",
 		"/docs/tutorials/catalog-tutorial/",
 		"/docs/tutorials/api-server-tutorial/",
 		"/docs/tutorials/serve-tutorial/",
@@ -2190,6 +2192,23 @@ func TestDiataxisDocsStructureAndAliases(t *testing.T) {
 	for _, alias := range requiredAliases {
 		assert.Contains(t, aliasSet, alias, "missing legacy redirect alias %s", alias)
 	}
+
+	gettingStartedEntries, readErr := os.ReadDir(filepath.Join(docsDir, "getting-started"))
+	require.NoError(t, readErr)
+	var gettingStartedPages []string
+	for _, entry := range gettingStartedEntries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".md") && entry.Name() != "_index.md" {
+			gettingStartedPages = append(gettingStartedPages, entry.Name())
+		}
+	}
+	assert.ElementsMatch(t, []string{
+		"getting-started.md",
+		"resolver-tutorial.md",
+		"actions-tutorial.md",
+		"scaffold-lint-test.md",
+		"catalog-tutorial.md",
+		"connect-ai-agent.md",
+	}, gettingStartedPages, "docs/getting-started must contain only the 6 core onboarding lessons")
 }
 
 func TestTutorialsDrift(t *testing.T) {
@@ -2209,6 +2228,11 @@ func TestTutorialsDrift(t *testing.T) {
 	require.NoError(t, err, "tutorial documentation blocks must match canonical files under examples/solutions/tutorials/files")
 	assert.Empty(t, summary.DriftedFiles)
 	assert.GreaterOrEqual(t, summary.SyncedMarkers, minSyncedTutorialMarker)
+
+	refSummary, refErr := docsync.CheckReferenceDir(filepath.Join(docsDir, "reference"))
+	require.NoError(t, refErr, "generated reference pages under docs/reference must match live codebase")
+	assert.Empty(t, refSummary.DriftedFiles)
+	assert.Equal(t, len(docsync.ReferenceFilenames()), refSummary.CheckedFiles)
 
 	rawSol, err := os.ReadFile(solPath)
 	require.NoError(t, err)

@@ -17,6 +17,7 @@ This lab folder contains runnable examples for styled terminal messaging, labels
 ## Run the Labs
 
 ~~~{{ .shell }}
+# Goal: Exercise `message` severity styles, templates, CEL formatting, stderr routing, and chained workflow actions.
 {{ .bin }} run resolver -f message-basics.yaml
 {{ .bin }} run resolver -f message-basics.yaml --quiet
 {{ .bin }} run provider message --input message="Hello from the message provider!" --input type=info --dry-run -o json
@@ -30,3 +31,5 @@ This lab folder contains runnable examples for styled terminal messaging, labels
 {{ .bin }} run solution -f workflow-messages.yaml --dry-run -o json
 {{ .bin }} run solution -f workflow-messages.yaml -r environment=production
 ~~~
+
+Takeaway: Use `message` for intentional user-facing status lines that respect `--quiet` while cleanly separating stdout and stderr.

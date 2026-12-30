@@ -6,7 +6,9 @@ metadata:
 
 spec:
   resolvers:
+    # scafctl-lint-ignore: hyphenated-name
     api-endpoint:
+      description: Hyphenated resolver name requiring bracket access in CEL
       type: string
       resolve:
         with:
@@ -15,8 +17,8 @@ spec:
               value: "https://api.example.com"
 
     url:
+      description: Endpoint URL constructed using bracket notation
       type: string
-      dependsOn: [api-endpoint]
       resolve:
         with:
           - provider: cel

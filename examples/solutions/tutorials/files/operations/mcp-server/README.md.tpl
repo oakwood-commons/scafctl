@@ -13,14 +13,20 @@ This lab folder contains client configuration snippets for VS Code, Claude Deskt
 ## Verify MCP Server and Sample Solution
 
 ~~~{{ .shell }}
+# Goal: Inspect MCP server capabilities and verify the sample `greeting-service` solution locally.
 {{ .bin }} mcp serve --info
 {{ .bin }} validate -f solution.yaml
 {{ .bin }} render solution -f solution.yaml
 {{ .bin }} run solution -f solution.yaml -r username=Alice -r style=formal
 ~~~
 
+Takeaway: The exact inspection and rendering operations exposed to AI clients work identically via the CLI.
+
 ## Send a Raw JSON-RPC Initialize Request
 
 ~~~{{ .shell }}
+# Goal: Verify stdio MCP framing by sending an `initialize` JSON-RPC handshake directly to `mcp serve`.
 {{ if .isWindows }}Write-Output '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}' | {{ .bin }} mcp serve{{ else }}echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}' | {{ .bin }} mcp serve{{ end }}
 ~~~
+
+Takeaway: Piped JSON-RPC input lets you smoke-test MCP protocol initialization without an external IDE client.

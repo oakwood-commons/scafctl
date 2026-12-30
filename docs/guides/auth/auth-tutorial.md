@@ -3176,7 +3176,7 @@ names (e.g., `entra`, `github`, `gcp`, and any custom OAuth2 handlers).
 
 ## Next Steps
 
-- [CEL Expressions Tutorial](../../getting-started/cel-tutorial.md) -- Master CEL expressions and extension functions
-- [Go Templates Tutorial](../../getting-started/go-templates-tutorial.md) -- Generate files with Go template rendering
+- [CEL Expressions Tutorial](../authoring/cel-tutorial.md) -- Master CEL expressions and extension functions
+- [Go Templates Tutorial](../templates-and-files/go-templates-tutorial.md) -- Generate files with Go template rendering
 - [Resolver Tutorial](../../getting-started/resolver-tutorial.md) -- More HTTP examples in resolver pipelines
 - [Provider Reference](../../reference/provider-reference.md) -- Complete provider documentation

@@ -132,5 +132,5 @@ This function is idempotent -- only the first call takes effect.
 ## Related
 
 - [CEL Cache](cel.md) -- Similar LRU cache for compiled CEL programs
-- [Go Templates Tutorial](../../getting-started/go-templates-tutorial.md) -- End-user guide
+- [Go Templates Tutorial](../../guides/templates-and-files/go-templates-tutorial.md) -- End-user guide
 - [pkg/gotmpl/README.md](https://github.com/oakwood-commons/scafctl/blob/main/pkg/gotmpl/README.md) -- Package documentation

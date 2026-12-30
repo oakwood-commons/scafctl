@@ -11,12 +11,14 @@ This lab folder contains runnable solutions and a JSON dataset demonstrating tax
 ## Run and Inspect
 
 ~~~{{ .shell }}
-# Run the inline table example
-{{ .bin }} run resolver -f inline-lookup.yaml -o json
-{{ .bin }} run resolver -f inline-lookup.yaml -r region=eu-west -o json
+# Goal: resolve region metadata from an inline lookup map
+{{ .bin }} run resolver -f inline-lookup.yaml
+{{ .bin }} run resolver -f inline-lookup.yaml -r region=eu-west
 
-# Run the combined inline + local file example
-{{ .bin }} run resolver -f lookup.yaml -o json
-{{ .bin }} run resolver -f lookup.yaml -r region=eu-west -o json
-{{ .bin }} run resolver -f lookup.yaml -r region=antarctica -o json
+# Goal: resolve region metadata from regions.json with fallback handling for unknown keys
+{{ .bin }} run resolver -f lookup.yaml
+{{ .bin }} run resolver -f lookup.yaml -r region=eu-west
+{{ .bin }} run resolver -f lookup.yaml -r region=antarctica
 ~~~
+
+Takeaway: Guarded `in` checks plus `file` `parse: json` let solutions query external taxonomy datasets deterministically.

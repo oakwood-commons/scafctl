@@ -1892,7 +1892,7 @@ spec:
             - ./examples/auth/callback-preview
 
       sync-tutorials:
-        description: Sync tutorial markdown code blocks from examples/solutions/tutorials/files
+        description: Sync tutorial markdown code blocks and auto-generated reference pages
         explicit: true
         provider: exec
         inputs:
@@ -1904,3 +1904,5 @@ spec:
             - examples/solutions/tutorials/files
             - --docs-dir
             - docs
+            - --reference-dir
+            - docs/reference

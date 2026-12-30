@@ -10,13 +10,15 @@ This lab folder demonstrates implicit official plugin auto-fetching versus expli
 ## Validate, Install, and Run
 
 ~~~{{ .shell }}
-# Implicit official auto-fetch (works in normal mode, rejected by --strict)
+# Goal: Observe implicit plugin auto-fetching in normal mode and why `--strict` rejects unpinned plugins.
 {{ .bin }} run resolver -f implicit-official.yaml -o json
 {{ .bin }} validate --strict -f implicit-official.yaml
 
-# Explicit plugin declaration for deterministic CI runs
+# Goal: Pin the plugin in `bundle.plugins`, pre-install it, and run cleanly with `--strict`.
 {{ .bin }} validate --strict -f pinned-official.yaml
 {{ .bin }} plugins install -f pinned-official.yaml
 {{ .bin }} run resolver -f pinned-official.yaml --strict -o json
 {{ .bin }} plugins list
 ~~~
+
+Takeaway: Explicit `bundle.plugins` constraints plus `plugins install` make CI builds reproducible and offline-safe under `--strict`.

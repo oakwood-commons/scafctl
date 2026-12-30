@@ -1,23 +1,23 @@
 ---
 title: "Provider Reference"
-weight: 20
+weight: 25
 aliases:
   - "/docs/tutorials/provider-reference/"
 ---
 
 # Provider Reference
 
-This document provides a reference for all providers available in scafctl.
+This guide covers detailed usage patterns and examples for the **13 official plugin providers** plus narrative patterns (`http` pagination/polling, `go-template` directory fan-out and ignored blocks, `parameter` read modes, and `forEach`) for the **11 built-in providers**.
 
 > [!TIP]
-> **Note:** All YAML examples in this reference show only the relevant resolver or action snippet. To use them, place each snippet inside a complete solution file with `apiVersion`, `kind`, `metadata`, and `spec` sections. See the [Getting Started](../getting-started/getting-started.md) tutorial for the full solution structure.
+> **Auto-Generated Schemas:** Full input/output schemas, defaults, constraints, and CLI flags for all 11 compiled-in providers -- plus the official plugin provider and auth handler catalog manifests -- live in [Built-In Provider & Official Catalog Reference](builtin-providers-reference.md).
 
 ## Overview
 
-Providers are execution primitives used by resolvers and actions. Each provider has **capabilities** that determine where it can be used:
+Providers are execution primitives used by resolvers and actions. Each provider declares **capabilities** that determine where it can be used:
 
 | Capability | Used In | Description |
-| ------------ | --------- | ------------- |
+|------------|---------|-------------|
 | `from` | Resolver `resolve.with` | Fetch or generate data |
 | `transform` | Resolver `transform.with` | Transform data |
 | `validation` | Resolver `validate.with` | Validate data |
@@ -26,97 +26,53 @@ Providers are execution primitives used by resolvers and actions. Each provider 
 
 ## Built-in vs Official Plugin Providers
 
-scafctl providers are split into two categories:
+`scafctl` providers are split into two categories:
 
 | Category | Description |
 |----------|-------------|
-| **Built-in** | Compiled into the scafctl binary. Always available without network access or plugins. |
-| **Official (plugin)** | Distributed as external plugin binaries via `ghcr.io/oakwood-commons/providers/<name>`. Resolved implicitly from the `official` catalog; declare in `bundle.plugins` only to pin a version or set defaults. |
+| **Built-in (11)** | Compiled into the `scafctl` binary (`cel`, `debug`, `file`, `go-template`, `http`, `message`, `parameter`, `solution`, `state`, `static`, `validation`). Always available offline with zero plugins. |
+| **Official plugin (13)** | Distributed as external plugin binaries via `ghcr.io/oakwood-commons/providers/<name>` (`cosign`, `directory`, `env`, `exec`, `git`, `github`, `hcl`, `identity`, `kubeconfig`, `metadata`, `oci`, `secret`, `sleep`). Resolved implicitly from the `official` catalog; declare in `bundle.plugins` to pin versions or satisfy `--strict`. |
 
-**Built-in providers** (11): `cel`, `debug`, `file`, `go-template`, `http`, `message`, `parameter`, `solution`, `state`, `static`, `validation`
-
-**Official plugin providers** (13): `cosign`, `directory`, `env`, `exec`, `git`, `github`, `hcl`, `identity`, `kubeconfig`, `metadata`, `oci`, `secret`, `sleep`
-
-Built-in providers are always available. Official plugin providers are external
-binaries fetched on first use: a solution that references one without a
-`bundle.plugins` entry resolves it from the `official` catalog at its default
-version (`scafctl run solution`, `scafctl run resolver`, and `scafctl render
-solution`). Declare it in `bundle.plugins` to constrain the version or set
-defaults; `--strict` requires the declaration. Any other external provider must
-be declared in `bundle.plugins` (`source` is optional -- without one it
-resolves through the catalog chain). The `scafctl run provider
-<name>` command also fetches an official provider by name on
-demand (for example, `scafctl run provider exec command='ls'`). See
-[Plugin Auto-Fetching](../guides/packaging/plugin-auto-fetch-tutorial.md) for details and
-[Plugin Lock Modes](../guides/packaging/lock-modes-tutorial.md) for version pinning.
+Built-in providers are always available. Official plugin providers are external binaries fetched on first use: a solution that references one without a `bundle.plugins` entry resolves it from the `official` catalog at its default version. The `scafctl run provider <name>` command also fetches an official provider on demand. See [Plugin Auto-Fetching](../guides/packaging/plugin-auto-fetch-tutorial.md) for details and [Plugin Lock Modes](../guides/packaging/lock-modes-tutorial.md) for version pinning.
 
 ## Capabilities Matrix
 
 | Provider | Type | from | transform | validation | action |
-| ---------- | :----: | :----: | :---------: | :----------: | :------: |
-| [cel](#cel) | built-in | ❌ | ✅ | ❌ | ✅ |
-| [cosign](#cosign) | official | ❌ | ❌ | ❌ | ✅ |
-| [debug](#debug) | built-in | ✅ | ✅ | ✅ | ✅ |
-| [directory](#directory) | official | ✅ | ❌ | ❌ | ✅ |
-| [env](#env) | official | ✅ | ❌ | ❌ | ❌ |
-| [exec](#exec) | official | ✅ | ✅ | ❌ | ✅ |
-| [file](#file) | built-in | ✅ | ✅ | ❌ | ✅ |
-| [git](#git) | official | ✅ | ❌ | ❌ | ✅ |
-| [github](#github) | official | ✅ | ✅ | ✅ | ❌ |
-| [go-template](#go-template) | built-in | ❌ | ✅ | ❌ | ✅ |
-| [hcl](#hcl) | official | ✅ | ✅ | ❌ | ❌ |
-| [http](#http) | built-in | ✅ | ✅ | ❌ | ✅ |
-| [identity](#identity) | official | ✅ | ❌ | ❌ | ❌ |
-| [kubeconfig](#kubeconfig) | official | ❌ | ❌ | ❌ | ❌\* |
-| [message](#message) | built-in | ❌ | ❌ | ❌ | ✅ |
-| [metadata](#metadata) | official | ✅ | ❌ | ❌ | ❌ |
-| [oci](#oci) | official | ✅ | ❌ | ❌ | ✅ |
-| [parameter](#parameter) | built-in | ✅ | ❌ | ❌ | ❌ |
-| [secret](#secret) | official | ✅ | ❌ | ❌ | ❌ |
-| [sleep](#sleep) | official | ✅ | ✅ | ✅ | ✅ |
-| [solution](#solution) | built-in | ✅ | ❌ | ❌ | ✅ |
-| [state](#state) | built-in | ✅ | ❌ | ❌ | ❌ |
-| [static](#static) | built-in | ✅ | ✅ | ❌ | ✅ |
-| [validation](#validation) | built-in | ❌ | ✅ | ✅ | ❌ |
+|----------|------|:----:|:---------:|:----------:|:------:|
+| [cel](#cel) | built-in | -- | Yes | -- | Yes |
+| [cosign](#cosign) | official | -- | -- | -- | Yes |
+| [debug](#debug) | built-in | Yes | Yes | Yes | Yes |
+| [directory](#directory) | official | Yes | -- | -- | Yes |
+| [env](#env) | official | Yes | -- | -- | -- |
+| [exec](#exec) | official | Yes | Yes | -- | Yes |
+| [file](#file) | built-in | Yes | Yes | -- | Yes |
+| [git](#git) | official | Yes | -- | -- | Yes |
+| [github](#github) | official | Yes | Yes | Yes | Yes\* |
+| [go-template](#go-template) | built-in | -- | Yes | -- | Yes |
+| [hcl](#hcl) | official | Yes | Yes | -- | -- |
+| [http](#http) | built-in | Yes | Yes | -- | Yes |
+| [identity](#identity) | official | Yes | -- | -- | -- |
+| [kubeconfig](#kubeconfig) | official | -- | -- | -- | --\* |
+| [message](#message) | built-in | -- | -- | -- | Yes |
+| [metadata](#metadata) | official | Yes | -- | -- | -- |
+| [oci](#oci) | official | Yes | -- | -- | Yes |
+| [parameter](#parameter) | built-in | Yes | -- | -- | -- |
+| [secret](#secret) | official | Yes | -- | -- | -- |
+| [sleep](#sleep) | official | Yes | Yes | Yes | Yes |
+| [solution](#solution) | built-in | Yes | -- | -- | Yes |
+| [state](#state) | built-in | Yes | -- | -- | -- |
+| [static](#static) | built-in | Yes | Yes | -- | Yes |
+| [validation](#validation) | built-in | -- | Yes | Yes | -- |
 
-\* `kubeconfig` declares its own dedicated `kubeconfig` capability, not one of the four generic capabilities in this matrix. It cannot be called from `resolve.with` or `workflow.actions`; see the [kubeconfig](#kubeconfig) section for how it's actually invoked.
+\* `github` also declares the `state` capability; `kubeconfig` declares its own dedicated `kubeconfig` capability (invoked via `scafctl kube`, not from `resolve.with` or `workflow.actions`).
 
 ---
 
 ## cel
 
-Transform and evaluate data using CEL (Common Expression Language) expressions.
+Transform and evaluate data using CEL (Common Expression Language) expressions (`transform`, `action`).
 
-### Capabilities
-
-`transform`, `action`
-
-### Inputs
-
-| Field | Type | Required | Description |
-|-------|------|:--------:|-------------|
-| `expression` | string | ✅ | CEL expression to evaluate. Resolver data available under `_` |
-| `variables` | any | ❌ | Additional variables for the CEL context |
-
-### Output
-
-Returns the evaluation result (any type).
-
-### Examples
-
-```yaml
-# Transform: uppercase a string
-transform:
-  with:
-    - provider: cel
-      inputs:
-        expression: "__self.toUpperCase()"
-
-# Action: compute a value
-provider: cel
-inputs:
-  expression: "_.items.map(i, i.price).sum()"
-```
+See [Built-In Provider Reference -- `cel`](builtin-providers-reference.md#cel) for the full input/output schema, CLI usage, and examples, and [CEL Functions & Context Variables Reference](cel-reference.md) for all functions.
 
 ---
 
@@ -251,41 +207,9 @@ workflow:
 
 ## debug
 
-Debugging provider for inspecting resolver data during workflow execution.
+Debugging provider for inspecting resolver data during workflow execution (`from`, `transform`, `validation`, `action`).
 
-### Capabilities
-
-`from`, `transform`, `validation`, `action`
-
-### Inputs
-
-| Field | Type | Required | Description |
-| ------- | ------ | :--------: | ------------- |
-| `expression` | string | ❌ | CEL expression to filter/transform data before output |
-| `label` | string | ❌ | Label or message for debug output context |
-| `format` | string | ❌ | Output format: `yaml`, `json`, `pretty` (default: `yaml`) |
-| `destination` | string | ❌ | Where to output: `stdout`, `stderr`, `file` (default: `stdout`) |
-| `path` | string | ❌ | File path when destination is `file` |
-| `colorize` | bool | ❌ | Whether to colorize terminal output |
-
-### Examples
-
-```yaml
-# Debug all resolver data
-resolve:
-  with:
-    - provider: debug
-      inputs:
-        label: "Resolver Context"
-
-# Debug specific value
-transform:
-  with:
-    - provider: debug
-      inputs:
-        expression: "_.config"
-        format: json
-```
+See [Built-In Provider Reference -- `debug`](builtin-providers-reference.md#debug) for full inputs, output schemas, and examples.
 
 ---
 
@@ -301,19 +225,19 @@ Directory operations: listing contents with filtering, creating, removing, and c
 
 | Field | Type | Required | Description |
 | ------- | ------ | :--------: | ------------- |
-| `operation` | string | ✅ | Operation: `list`, `mkdir`, `rmdir`, `copy` |
-| `path` | string | ✅ | Target directory path (absolute or relative) |
-| `recursive` | bool | ❌ | Enable recursive directory traversal (default: `false`) |
-| `maxDepth` | int | ❌ | Maximum recursion depth, 1–50 (default: `10`) |
-| `includeContent` | bool | ❌ | Read and include file contents in output (default: `false`) |
-| `maxFileSize` | int | ❌ | Maximum file size in bytes for content reading (default: `1048576`) |
-| `filterGlob` | string | ❌ | Glob pattern to filter entries (e.g., `*.go`). Mutually exclusive with `filterRegex` |
-| `filterRegex` | string | ❌ | Regex to filter entry names. Mutually exclusive with `filterGlob` |
-| `excludeHidden` | bool | ❌ | Exclude hidden files/directories (names starting with `.`) |
-| `checksum` | string | ❌ | Compute checksum for files: `md5`, `sha256`, `sha512` (requires `includeContent`) |
-| `createDirs` | bool | ❌ | Create parent directories for `mkdir` (like `mkdir -p`) |
-| `destination` | string | ❌ | Destination path for `copy` operation |
-| `force` | bool | ❌ | Force removal of non-empty directories for `rmdir` |
+| `operation` | string | Yes | Operation: `list`, `mkdir`, `rmdir`, `copy` |
+| `path` | string | Yes | Target directory path (absolute or relative) |
+| `recursive` | bool | No | Enable recursive directory traversal (default: `false`) |
+| `maxDepth` | int | No | Maximum recursion depth, 1--50 (default: `10`) |
+| `includeContent` | bool | No | Read and include file contents in output (default: `false`) |
+| `maxFileSize` | int | No | Maximum file size in bytes for content reading (default: `1048576`) |
+| `filterGlob` | string | No | Glob pattern to filter entries (e.g., `*.go`). Mutually exclusive with `filterRegex` |
+| `filterRegex` | string | No | Regex to filter entry names. Mutually exclusive with `filterGlob` |
+| `excludeHidden` | bool | No | Exclude hidden files/directories (names starting with `.`) |
+| `checksum` | string | No | Compute checksum for files: `md5`, `sha256`, `sha512` (requires `includeContent`) |
+| `createDirs` | bool | No | Create parent directories for `mkdir` (like `mkdir -p`) |
+| `destination` | string | No | Destination path for `copy` operation |
+| `force` | bool | No | Force removal of non-empty directories for `rmdir` |
 
 ### Output (list)
 
@@ -409,7 +333,7 @@ inputs:
 
 The directory provider enforces several security measures:
 
-- **Recursion depth limit**: The `maxDepth` input is clamped to 1–50 (default: 10). This prevents unbounded filesystem traversal that could cause resource exhaustion.
+- **Recursion depth limit**: The `maxDepth` input is clamped to 1--50 (default: 10). This prevents unbounded filesystem traversal that could cause resource exhaustion.
 - **Symlink skipping**: Symbolic links are silently skipped during listing to prevent symlink escape attacks where a symlink points outside the intended directory tree.
 - **File size limit**: When `includeContent` is enabled, `maxFileSize` (default: 1 MB) caps the content read per file to prevent memory exhaustion from large files.
 
@@ -427,10 +351,10 @@ Read environment variables.
 
 | Field | Type | Required | Description |
 | ------- | ------ | :--------: | ------------- |
-| `operation` | string | ✅ | Operation: `get`, `list` |
-| `name` | string | ❌ | Variable name (required for `get`) |
-| `default` | string | ❌ | Default value if variable not set |
-| `prefix` | string | ❌ | Filter variables by prefix (for `list`) |
+| `operation` | string | Yes | Operation: `get`, `list` |
+| `name` | string | No | Variable name (required for `get`) |
+| `default` | string | No | Default value if variable not set |
+| `prefix` | string | No | Filter variables by prefix (for `list`) |
 
 ### Output
 
@@ -485,17 +409,17 @@ Execute shell commands using an embedded cross-platform POSIX shell interpreter.
 
 | Field | Type | Required | Default | Description |
 | ------- | ------ | :--------: | :-------: | ------------- |
-| `command` | string | ✅ | — | Command to execute. Supports POSIX shell syntax including pipes, redirections, variable expansion, and command substitution by default |
-| `args` | array | ❌ | — | Additional arguments appended to the command. Arguments are automatically shell-quoted for safety |
-| `stdin` | string | ❌ | — | Standard input to provide to the command |
-| `workingDir` | string | ❌ | — | Working directory for command execution |
-| `env` | object | ❌ | — | Environment variables to set (key-value pairs). Merged with the parent process environment. `NO_COLOR=1` and `TERM=dumb` are injected automatically to prevent child processes from emitting ANSI escape codes in captured output (override by setting them explicitly) |
-| `timeout` | int | ❌ | — | Timeout in seconds (0 or omit for no timeout, max 3600) |
-| `shell` | string | ❌ | `auto` | Shell interpreter to use: `auto` (embedded POSIX shell — works on all platforms), `sh` (alias for auto), `bash` (external bash), `pwsh` (external PowerShell Core), `cmd` (external cmd.exe — Windows only) |
-| `raw` | bool | ❌ | `false` | Return trimmed `stdout` string instead of the full result map (`from`/`transform` capabilities only; `action` always returns the full map). `exitCode` and `stderr` are preserved in output metadata for `failOnError` diagnostics |
-| `passthrough` | bool | ❌ | `false` | Stream `stdout`/`stderr` directly to the user's terminal in real time (`stderr` is also captured internally for `failOnError` error messages) |
-| `echo` | bool | ❌ | `false` | Print the resolved command to `stderr` before executing (useful for debugging dynamic commands built with `expr:`) |
-| `failOnError` | bool | ❌ | `true` (`action`), `false` (`from`/`transform`) | Return an error to the engine when the command exits with a non-zero exit code. Set `failOnError: true` on non-final `exec` sources in `resolve.with` fallback chains (checked by the `exec-source-without-fail-on-error` lint rule) |
+| `command` | string | Yes | -- | Command to execute. Supports POSIX shell syntax including pipes, redirections, variable expansion, and command substitution by default |
+| `args` | array | No | -- | Additional arguments appended to the command. Arguments are automatically shell-quoted for safety |
+| `stdin` | string | No | -- | Standard input to provide to the command |
+| `workingDir` | string | No | -- | Working directory for command execution |
+| `env` | object | No | -- | Environment variables to set (key-value pairs). Merged with the parent process environment. `NO_COLOR=1` and `TERM=dumb` are injected automatically to prevent child processes from emitting ANSI escape codes in captured output (override by setting them explicitly) |
+| `timeout` | int | No | -- | Timeout in seconds (0 or omit for no timeout, max 3600) |
+| `shell` | string | No | `auto` | Shell interpreter to use: `auto` (embedded POSIX shell -- works on all platforms), `sh` (alias for auto), `bash` (external bash), `pwsh` (external PowerShell Core), `cmd` (external cmd.exe -- Windows only) |
+| `raw` | bool | No | `false` | Return trimmed `stdout` string instead of the full result map (`from`/`transform` capabilities only; `action` always returns the full map). `exitCode` and `stderr` are preserved in output metadata for `failOnError` diagnostics |
+| `passthrough` | bool | No | `false` | Stream `stdout`/`stderr` directly to the user's terminal in real time (`stderr` is also captured internally for `failOnError` error messages) |
+| `echo` | bool | No | `false` | Print the resolved command to `stderr` before executing (useful for debugging dynamic commands built with `expr:`) |
+| `failOnError` | bool | No | `true` (`action`), `false` (`from`/`transform`) | Return an error to the engine when the command exits with a non-zero exit code. Set `failOnError: true` on non-final `exec` sources in `resolve.with` fallback chains (checked by the `exec-source-without-fail-on-error` lint rule) |
 
 ### Output
 
@@ -504,7 +428,7 @@ Execute shell commands using an embedded cross-platform POSIX shell interpreter.
 | `stdout` | string | Standard output |
 | `stderr` | string | Standard error |
 | `exitCode` | int | Exit code |
-| `success` | bool | Whether command succeeded (exit code 0) — action capability only |
+| `success` | bool | Whether command succeeded (exit code 0) -- action capability only |
 | `command` | string | The full command that was executed |
 | `shell` | string | The shell interpreter that was used |
 
@@ -512,7 +436,7 @@ Execute shell commands using an embedded cross-platform POSIX shell interpreter.
 
 | Value | Description | Platform |
 | ------- | ------------- | ---------- |
-| `auto` | Embedded POSIX shell (default). Pure Go — no external shell binary required. Supports pipes, redirections, variable expansion, command substitution, and Go-native coreutils on Windows. | All |
+| `auto` | Embedded POSIX shell (default). Pure Go -- no external shell binary required. Supports pipes, redirections, variable expansion, command substitution, and Go-native coreutils on Windows. | All |
 | `sh` | Alias for `auto` | All |
 | `bash` | External bash binary from `$PATH`. Use for bash-specific features (globstar, arrays, etc.) | Linux, macOS |
 | `pwsh` | External PowerShell Core from `$PATH`. Use for PowerShell cmdlets and Windows administration | All (where pwsh is installed) |
@@ -521,7 +445,7 @@ Execute shell commands using an embedded cross-platform POSIX shell interpreter.
 ### Examples
 
 ```yaml
-# Simple command — pipes and shell features work by default
+# Simple command -- pipes and shell features work by default
 provider: exec
 inputs:
   command: "echo 'Hello, World!'"
@@ -532,7 +456,7 @@ inputs:
   command: "echo"
   args: ["Hello", "World"]
 
-# Shell pipeline — works on all platforms
+# Shell pipeline -- works on all platforms
 provider: exec
 inputs:
   command: "echo 'hello world' | tr a-z A-Z"
@@ -568,13 +492,13 @@ The exec provider enforces several security measures:
 - **Shell-quoted arguments**: The `args` input automatically shell-quotes each argument before appending it to the command. Always pass dynamic/user-controlled data via `args` instead of interpolating it into the `command` string.
 
 ```yaml
-# BAD — dynamic value in command string risks injection
+# BAD -- dynamic value in command string risks injection
 provider: exec
 inputs:
   command:
     expr: "'echo ' + _.userInput"
 
-# GOOD — static command, dynamic value via args (shell-quoted)
+# GOOD -- static command, dynamic value via args (shell-quoted)
 provider: exec
 inputs:
   command: echo
@@ -586,111 +510,9 @@ inputs:
 
 ## file
 
-Filesystem operations: read, write, format-aware merge, check existence, delete,
-and batch write a tree of files.
+Filesystem operations (`read`, `write`, `merge`, `exists`, `delete`, `write-tree`) supporting `from`, `transform`, and `action`.
 
-### Capabilities
-
-`from`, `transform`, `action`
-
-### Inputs
-
-| Field | Type | Required | Description |
-| ------- | ------ | :--------: | ------------- |
-| `operation` | string | ✅ | Operation: `read`, `write`, `merge`, `exists`, `delete`, `write-tree` |
-| `path` | string | ❌ | File path -- required for `read`, `write`, `merge`, `exists`, `delete` |
-| `content` | string or object | ❌ | Content to write or merge (required for `write` and `merge`). Accepts a string for `write` and all `merge` formats, or a structured object/map for `json` and `yaml` `merge` operations. |
-| `format` | string | ❌ | Merge format strategy (for `merge`): `auto` (default -- `.json` -> `json`, `.yaml`/`.yml` -> `yaml`, otherwise `lines`), `json` (recursive map deep-merge, indented JSON + trailing newline), `yaml` (recursive map deep-merge via `map[string]any`, `yaml.Marshal`; comments are not preserved), or `lines` (preserve existing line order and append incoming lines not already present). |
-| `createDirs` | bool | ❌ | Create parent directories if missing (for `write` and `merge`, default: `true`) |
-| `permissions` | string | ❌ | Octal Unix file mode (for `write`, `merge`, and `write-tree`, e.g. `"0600"`). Defaults to `0600` on newly created files; `merge` preserves existing permissions when omitted. |
-| `backup` | bool | ❌ | Create a `.bak` backup before mutating an existing file (`write`, `merge`, and `write-tree`) |
-| `encoding` | string | ❌ | File encoding: `utf-8`, `binary` (default: `utf-8`) |
-| `parse` | string | ❌ | Parse file content into a structured `object` (for `read`): `json`, `yaml`, or `auto` (decoder chosen by file extension `.json`/`.yaml`/`.yml`, else content-sniffed). Malformed content errors. Omitted returns raw `content` only. Ignored when `encoding` is `binary`. |
-| `basePath` | string | ❌ | Destination root directory (required for `write-tree`) |
-| `entries` | array | ❌ | Array of `{path, content}` objects (required for `write-tree`) |
-| `outputPath` | string | ❌ | Go template to transform each entry's path before writing (`write-tree` only). Available variables: `__filePath`, `__fileName`, `__fileStem`, `__fileExtension`, `__fileDir`. Sprig functions supported. |
-
-### Output
-
-| Field | Type | Description |
-| ------- | ------ | ------------- |
-| `content` | string | File content (for `read`) |
-| `object` | any | Parsed content (for `read`, only when `parse` is set) |
-| `exists` | bool | Whether file exists |
-| `size` | int | File size in bytes |
-| `success` | bool | Operation success (action only) |
-| `path` | string | Resolved absolute file path |
-| `status` | string | Outcome for `write` (`created`, `overwritten`, `skipped`, `unchanged`, `appended`) or `merge` (`created`, `updated`, `unchanged`) |
-| `modified` | bool | Whether the target file was modified on disk (`merge` only: `true` when `created` or `updated`, `false` when `unchanged`) |
-| `format` | string | Effective merge format applied: `json`, `yaml`, or `lines` (`merge` only) |
-| `backupPath` | string | Path to the `.bak` backup file when created |
-| `operation` | string | Operation performed (`write-tree` only) |
-| `basePath` | string | Resolved base path (`write-tree` only) |
-| `filesWritten` | int | Number of files written (`write-tree` only) |
-| `paths` | array | Relative paths of files written (`write-tree` only) |
-
-### Examples
-
-```yaml
-# Read file
-resolve:
-  with:
-    - provider: file
-      inputs:
-        operation: read
-        path: "./config.json"
-
-# Write file
-provider: file
-inputs:
-  operation: write
-  path: "./output/result.txt"
-  content:
-    expr: "_.processedData"
-  createDirs: true
-
-# Deep-merge structured keys into an existing JSON file (or create if missing)
-provider: file
-inputs:
-  operation: merge
-  path: .vscode/mcp.json
-  format: json
-  content:
-    servers:
-      local:
-        type: stdio
-        command: scafctl
-        args: [mcp, serve]
-
-# Merge deduplicated entries into .gitignore while preserving existing order
-provider: file
-inputs:
-  operation: merge
-  path: .gitignore
-  format: lines
-  content: |
-    # scafctl
-    .scafctl/
-    out/
-
-# Check if file exists
-resolve:
-  with:
-    - provider: file
-      inputs:
-        operation: exists
-        path: "./optional-config.yaml"
-
-# Write a tree of rendered files, stripping .tpl extensions
-provider: file
-inputs:
-  operation: write-tree
-  basePath: ./output
-  entries:
-    rslvr: rendered
-  outputPath: >-
-    {{ if .__fileDir }}{{ .__fileDir }}/{{ end }}{{ .__fileStem }}
-```
+See [Built-In Provider Reference -- `file`](builtin-providers-reference.md#file) for full input/output schemas and examples, and the [File Provider Tutorial](../guides/templates-and-files/file-provider-tutorial.md) for a hands-on walkthrough.
 
 ### Security
 
@@ -715,18 +537,18 @@ Git version control operations.
 
 | Field | Type | Required | Description |
 | ------- | ------ | :--------: | ------------- |
-| `operation` | string | ✅ | Operation: `clone`, `pull`, `status`, `add`, `commit`, `push`, `checkout`, `branch`, `log`, `tag` |
-| `url` | string | ❌ | Repository URL (for `clone`) |
-| `path` | string | ❌ | Local repository path |
-| `branch` | string | ❌ | Branch name |
-| `message` | string | ❌ | Commit message |
-| `files` | array | ❌ | Files to add |
-| `tag` | string | ❌ | Tag name |
-| `remote` | string | ❌ | Remote name (default: `origin`) |
-| `depth` | int | ❌ | Clone depth for shallow clone |
-| `username` | string | ❌ | Username for authentication |
-| `password` | string | ❌ | Password/token (secret) |
-| `force` | bool | ❌ | Force the operation |
+| `operation` | string | Yes | Operation: `clone`, `pull`, `status`, `add`, `commit`, `push`, `checkout`, `branch`, `log`, `tag` |
+| `url` | string | No | Repository URL (for `clone`) |
+| `path` | string | No | Local repository path |
+| `branch` | string | No | Branch name |
+| `message` | string | No | Commit message |
+| `files` | array | No | Files to add |
+| `tag` | string | No | Tag name |
+| `remote` | string | No | Remote name (default: `origin`) |
+| `depth` | int | No | Clone depth for shallow clone |
+| `username` | string | No | Username for authentication |
+| `password` | string | No | Password/token (secret) |
+| `force` | bool | No | Force the operation |
 
 ### Examples
 
@@ -782,100 +604,100 @@ Interact with GitHub via GraphQL (reads, issues, PRs, review threads, signed com
 | `operation` | string | Yes | API operation (see operations table below) |
 | `owner` | string | Conditional | Repository owner (user or organization). Required for all operations except `create_repo` (defaults to authenticated user). |
 | `repo` | string | Yes | Repository name. Required for all operations. |
-| `api_base` | string | ❌ | GitHub API base URL (default: `https://api.github.com`). Set for GitHub Enterprise. |
-| `path` | string | ❌ | File path within the repository (for `get_file`) |
-| `ref` | string | ❌ | Git reference (branch, tag, or commit SHA). Defaults to repo's default branch |
-| `number` | int | ❌ | Issue or pull request number |
-| `state` | string | ❌ | Filter by state: `open`, `closed`, `all`, `merged` (default: `open`) |
-| `per_page` | int | ❌ | Results per page, 1–100 (default: 30) |
-| `title` | string | ❌ | Title for issue or pull request create/update |
-| `body` | string | ❌ | Body text for issue, pull request, release, or comment |
-| `labels` | array | ❌ | Labels to apply (names for issues) |
-| `assignees` | array | ❌ | Assignee login usernames |
-| `head` | string | ❌ | Head branch for creating a pull request |
-| `base` | string | ❌ | Base branch for creating a pull request |
-| `draft` | bool | ❌ | Create PR as draft |
-| `merge_method` | string | ❌ | Merge method: `MERGE`, `SQUASH`, `REBASE` (default: `MERGE`) |
-| `branch` | string | ❌ | Branch name for commit/branch/tag operations |
-| `message` | string | ❌ | Commit message headline |
-| `expected_head_oid` | string | ❌ | Expected HEAD OID (40-char SHA) for optimistic locking in `create_commit` |
-| `additions` | array | ❌ | Files to add/update: `[{path, content}]` |
-| `deletions` | array | ❌ | Files to delete: `[{path}]` |
-| `oid` | string | ❌ | Git object ID (SHA) for branch/tag creation |
-| `tag` | string | ❌ | Tag name for tag operations |
-| `tag_name` | string | ❌ | Tag name for release |
-| `name` | string | ❌ | Release name/title |
-| `release_id` | int | ❌ | Release ID for update/delete |
-| `prerelease` | bool | ❌ | Whether release is a prerelease |
-| `target_commitish` | string | ❌ | Branch/SHA target for release tag |
-| `visibility` | string | ❌ | Repository visibility for `create_repo`: `public` or `private` (default: `public`) |
-| `auto_init` | bool | ❌ | Initialize repo with a README (uses REST Contents API) |
-| `ruleset_name` | string | ❌ | Name for the repository ruleset |
-| `target` | string | ❌ | Ruleset target type: `branch` or `tag` (default: `branch`) |
-| `enforcement` | string | ❌ | Ruleset enforcement level: `active`, `disabled`, `evaluate` (default: `active`) |
-| `include_refs` | array | ❌ | Ref patterns to include (e.g. `refs/heads/main`, `refs/tags/v*`) |
-| `exclude_refs` | array | ❌ | Ref patterns to exclude |
-| `required_status_checks_contexts` | array | ❌ | Required status check context names |
-| `required_approving_review_count` | int | ❌ | Minimum approving reviews required (0--10) |
-| `required_linear_history` | bool | ❌ | Require linear commit history |
-| `allow_force_pushes` | bool | ❌ | Allow force pushes to matching refs |
-| `allow_deletions` | bool | ❌ | Allow deletion of matching refs |
-| `requires_commit_signatures` | bool | ❌ | Require signed commits |
-| `commit_sha` | string | ❌ | Commit SHA for `list_commit_pulls` (alias: `sha`) |
-| `endpoint` | string | ❌ | Relative API path for `api_call` (e.g. `/repos/{owner}/{repo}/labels`). Must start with `/` |
-| `method` | string | ❌ | HTTP method for `api_call`: `GET`, `POST`, `PUT`, `PATCH`, `DELETE` (default: `GET`) |
-| `request_body` | object | ❌ | Request body for `api_call` (used with POST/PUT/PATCH) |
-| `query_params` | object | ❌ | Query string parameters for `api_call` (e.g. `{per_page: 100}`) |
-| `state_reason` | string | ❌ | Reason for closing an issue: `completed`, `not_planned`, `reopened` |
-| `thread_id` | string | ❌ | Review thread node ID for `reply_to_review_thread` and `resolve_review_thread` |
-| `run_id` | int | ❌ | Workflow run ID for `get_workflow_run`, `cancel_workflow_run`, `rerun_workflow` |
-| `commit_title` | string | ❌ | Commit title for `merge_pull_request` |
-| `commit_message` | string | ❌ | Commit message body for `merge_pull_request` |
-| `message_body` | string | ❌ | Extended commit message body for `create_commit` |
-| `description` | string | ❌ | Description for repo, label, milestone, or environment |
-| `label_name` | string | ❌ | Label name for label CRUD operations |
-| `new_label_name` | string | ❌ | New label name when renaming (`update_label`) |
-| `color` | string | ❌ | Hex color code for labels, without `#` (e.g. `00ff00`) |
-| `label_description` | string | ❌ | Description for a label |
-| `milestone_number` | int | ❌ | Milestone number for update/delete operations |
-| `due_on` | string | ❌ | Due date for milestone (ISO 8601: `YYYY-MM-DDTHH:MM:SSZ`) |
-| `reaction_content` | string | ❌ | Reaction emoji: `+1`, `-1`, `laugh`, `confused`, `heart`, `hooray`, `rocket`, `eyes` |
-| `reaction_subject` | string | ❌ | Subject type for reaction: `issue`, `pull_request`, `issue_comment` (default: `issue`) |
-| `reaction_id` | int | ❌ | Reaction ID for `delete_reaction` |
-| `comment_id` | int | ❌ | Comment ID for reaction/comment operations |
-| `username` | string | ❌ | GitHub username for collaborator operations |
-| `permission` | string | ❌ | Permission level: `pull`, `triage`, `push`, `maintain`, `admin` |
-| `webhook_url` | string | ❌ | Payload URL for the webhook |
-| `webhook_events` | array | ❌ | Events that trigger the webhook (e.g. `["push", "pull_request"]`) |
-| `webhook_content_type` | string | ❌ | Content type for webhook payloads: `json` or `form` (default: `json`) |
-| `webhook_secret` | string | ❌ | Secret for webhook signature verification (sensitive) |
-| `webhook_active` | bool | ❌ | Whether the webhook is active |
-| `hook_id` | int | ❌ | Webhook ID for update/delete operations |
-| `workflow_id` | string | ❌ | Workflow file name or numeric ID (e.g. `ci.yml`) |
-| `workflow_inputs` | object | ❌ | Input parameters for `dispatch_workflow` |
-| `workflow_status` | string | ❌ | Filter workflow runs by status (e.g. `completed`, `in_progress`, `queued`) |
-| `variable_name` | string | ❌ | Repository variable name |
-| `variable_value` | string | ❌ | Repository variable value |
-| `environment_name` | string | ❌ | Deployment environment name |
-| `wait_timer` | int | ❌ | Wait timer in minutes before deployments proceed (0--43200) |
-| `reviewers` | array | ❌ | Required reviewers for environment (objects with `type` and `id`) |
-| `homepage` | string | ❌ | Repository homepage URL (`update_repo`) |
-| `default_branch` | string | ❌ | Default branch name (`update_repo`) |
-| `has_issues` | bool | ❌ | Enable issues feature (`update_repo`) |
-| `has_projects` | bool | ❌ | Enable projects feature (`update_repo`) |
-| `has_wiki` | bool | ❌ | Enable wiki feature (`update_repo`) |
-| `allow_squash_merge` | bool | ❌ | Allow squash merging (`update_repo`) |
-| `allow_merge_commit` | bool | ❌ | Allow merge commits (`update_repo`) |
-| `allow_rebase_merge` | bool | ❌ | Allow rebase merging (`update_repo`) |
-| `delete_branch_on_merge` | bool | ❌ | Auto-delete head branches after merge (`update_repo`) |
-| `archived` | bool | ❌ | Archive the repository (`update_repo`) |
-| `topics` | array | ❌ | Repository topics/tags for `replace_topics` |
-| `organization` | string | ❌ | Organization to fork into (`fork_repo`) |
-| `default_branch_only` | bool | ❌ | Fork only the default branch (`fork_repo`) |
-| `new_repo_name` | string | ❌ | Name for new repository (`create_from_template`) |
-| `new_owner` | string | ❌ | Owner for new repository (`create_from_template`) |
-| `include_all_branches` | bool | ❌ | Include all branches when creating from template |
-| `properties` | object | ❌ | Custom properties to set (key-value map for `set_custom_properties`) |
+| `api_base` | string | No | GitHub API base URL (default: `https://api.github.com`). Set for GitHub Enterprise. |
+| `path` | string | No | File path within the repository (for `get_file`) |
+| `ref` | string | No | Git reference (branch, tag, or commit SHA). Defaults to repo's default branch |
+| `number` | int | No | Issue or pull request number |
+| `state` | string | No | Filter by state: `open`, `closed`, `all`, `merged` (default: `open`) |
+| `per_page` | int | No | Results per page, 1--100 (default: 30) |
+| `title` | string | No | Title for issue or pull request create/update |
+| `body` | string | No | Body text for issue, pull request, release, or comment |
+| `labels` | array | No | Labels to apply (names for issues) |
+| `assignees` | array | No | Assignee login usernames |
+| `head` | string | No | Head branch for creating a pull request |
+| `base` | string | No | Base branch for creating a pull request |
+| `draft` | bool | No | Create PR as draft |
+| `merge_method` | string | No | Merge method: `MERGE`, `SQUASH`, `REBASE` (default: `MERGE`) |
+| `branch` | string | No | Branch name for commit/branch/tag operations |
+| `message` | string | No | Commit message headline |
+| `expected_head_oid` | string | No | Expected HEAD OID (40-char SHA) for optimistic locking in `create_commit` |
+| `additions` | array | No | Files to add/update: `[{path, content}]` |
+| `deletions` | array | No | Files to delete: `[{path}]` |
+| `oid` | string | No | Git object ID (SHA) for branch/tag creation |
+| `tag` | string | No | Tag name for tag operations |
+| `tag_name` | string | No | Tag name for release |
+| `name` | string | No | Release name/title |
+| `release_id` | int | No | Release ID for update/delete |
+| `prerelease` | bool | No | Whether release is a prerelease |
+| `target_commitish` | string | No | Branch/SHA target for release tag |
+| `visibility` | string | No | Repository visibility for `create_repo`: `public` or `private` (default: `public`) |
+| `auto_init` | bool | No | Initialize repo with a README (uses REST Contents API) |
+| `ruleset_name` | string | No | Name for the repository ruleset |
+| `target` | string | No | Ruleset target type: `branch` or `tag` (default: `branch`) |
+| `enforcement` | string | No | Ruleset enforcement level: `active`, `disabled`, `evaluate` (default: `active`) |
+| `include_refs` | array | No | Ref patterns to include (e.g. `refs/heads/main`, `refs/tags/v*`) |
+| `exclude_refs` | array | No | Ref patterns to exclude |
+| `required_status_checks_contexts` | array | No | Required status check context names |
+| `required_approving_review_count` | int | No | Minimum approving reviews required (0--10) |
+| `required_linear_history` | bool | No | Require linear commit history |
+| `allow_force_pushes` | bool | No | Allow force pushes to matching refs |
+| `allow_deletions` | bool | No | Allow deletion of matching refs |
+| `requires_commit_signatures` | bool | No | Require signed commits |
+| `commit_sha` | string | No | Commit SHA for `list_commit_pulls` (alias: `sha`) |
+| `endpoint` | string | No | Relative API path for `api_call` (e.g. `/repos/{owner}/{repo}/labels`). Must start with `/` |
+| `method` | string | No | HTTP method for `api_call`: `GET`, `POST`, `PUT`, `PATCH`, `DELETE` (default: `GET`) |
+| `request_body` | object | No | Request body for `api_call` (used with POST/PUT/PATCH) |
+| `query_params` | object | No | Query string parameters for `api_call` (e.g. `{per_page: 100}`) |
+| `state_reason` | string | No | Reason for closing an issue: `completed`, `not_planned`, `reopened` |
+| `thread_id` | string | No | Review thread node ID for `reply_to_review_thread` and `resolve_review_thread` |
+| `run_id` | int | No | Workflow run ID for `get_workflow_run`, `cancel_workflow_run`, `rerun_workflow` |
+| `commit_title` | string | No | Commit title for `merge_pull_request` |
+| `commit_message` | string | No | Commit message body for `merge_pull_request` |
+| `message_body` | string | No | Extended commit message body for `create_commit` |
+| `description` | string | No | Description for repo, label, milestone, or environment |
+| `label_name` | string | No | Label name for label CRUD operations |
+| `new_label_name` | string | No | New label name when renaming (`update_label`) |
+| `color` | string | No | Hex color code for labels, without `#` (e.g. `00ff00`) |
+| `label_description` | string | No | Description for a label |
+| `milestone_number` | int | No | Milestone number for update/delete operations |
+| `due_on` | string | No | Due date for milestone (ISO 8601: `YYYY-MM-DDTHH:MM:SSZ`) |
+| `reaction_content` | string | No | Reaction emoji: `+1`, `-1`, `laugh`, `confused`, `heart`, `hooray`, `rocket`, `eyes` |
+| `reaction_subject` | string | No | Subject type for reaction: `issue`, `pull_request`, `issue_comment` (default: `issue`) |
+| `reaction_id` | int | No | Reaction ID for `delete_reaction` |
+| `comment_id` | int | No | Comment ID for reaction/comment operations |
+| `username` | string | No | GitHub username for collaborator operations |
+| `permission` | string | No | Permission level: `pull`, `triage`, `push`, `maintain`, `admin` |
+| `webhook_url` | string | No | Payload URL for the webhook |
+| `webhook_events` | array | No | Events that trigger the webhook (e.g. `["push", "pull_request"]`) |
+| `webhook_content_type` | string | No | Content type for webhook payloads: `json` or `form` (default: `json`) |
+| `webhook_secret` | string | No | Secret for webhook signature verification (sensitive) |
+| `webhook_active` | bool | No | Whether the webhook is active |
+| `hook_id` | int | No | Webhook ID for update/delete operations |
+| `workflow_id` | string | No | Workflow file name or numeric ID (e.g. `ci.yml`) |
+| `workflow_inputs` | object | No | Input parameters for `dispatch_workflow` |
+| `workflow_status` | string | No | Filter workflow runs by status (e.g. `completed`, `in_progress`, `queued`) |
+| `variable_name` | string | No | Repository variable name |
+| `variable_value` | string | No | Repository variable value |
+| `environment_name` | string | No | Deployment environment name |
+| `wait_timer` | int | No | Wait timer in minutes before deployments proceed (0--43200) |
+| `reviewers` | array | No | Required reviewers for environment (objects with `type` and `id`) |
+| `homepage` | string | No | Repository homepage URL (`update_repo`) |
+| `default_branch` | string | No | Default branch name (`update_repo`) |
+| `has_issues` | bool | No | Enable issues feature (`update_repo`) |
+| `has_projects` | bool | No | Enable projects feature (`update_repo`) |
+| `has_wiki` | bool | No | Enable wiki feature (`update_repo`) |
+| `allow_squash_merge` | bool | No | Allow squash merging (`update_repo`) |
+| `allow_merge_commit` | bool | No | Allow merge commits (`update_repo`) |
+| `allow_rebase_merge` | bool | No | Allow rebase merging (`update_repo`) |
+| `delete_branch_on_merge` | bool | No | Auto-delete head branches after merge (`update_repo`) |
+| `archived` | bool | No | Archive the repository (`update_repo`) |
+| `topics` | array | No | Repository topics/tags for `replace_topics` |
+| `organization` | string | No | Organization to fork into (`fork_repo`) |
+| `default_branch_only` | bool | No | Fork only the default branch (`fork_repo`) |
+| `new_repo_name` | string | No | Name for new repository (`create_from_template`) |
+| `new_owner` | string | No | Owner for new repository (`create_from_template`) |
+| `include_all_branches` | bool | No | Include all branches when creating from template |
+| `properties` | object | No | Custom properties to set (key-value map for `set_custom_properties`) |
 
 ### Operations
 
@@ -913,7 +735,7 @@ Interact with GitHub via GraphQL (reads, issues, PRs, review threads, signed com
 | `list_custom_properties` | List custom properties (REST) |
 | `api_call` | Generic REST API call to any GitHub endpoint (see below) |
 
-**Write operations** (capability: `action` — returns `success` boolean):
+**Write operations** (capability: `action` -- returns `success` boolean):
 
 | Operation | API | Description |
 | ----------- | ----- | ------------- |
@@ -984,7 +806,7 @@ needing the `http` provider.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `result` | any | API response — structure varies by operation |
+| `result` | any | API response -- structure varies by operation |
 
 **Write operations (action):**
 
@@ -994,7 +816,7 @@ needing the `http` provider.
 | `operation` | string | The operation that was performed |
 | `result` | any | API response data |
 
-> Write operations return a Go error on failure, which stops dependent workflow actions and respects `onError` handling.
+> Write operations return a Go error on failure, which stops dependent workflow actions and respects `continueOnError` handling.
 
 > [!NOTE]
 > The `create_commit` result includes `additions` and `deletions` as integer counts (e.g., `"additions": 3`), not nested objects.
@@ -1342,37 +1164,11 @@ action:
 
 ## go-template
 
-Transform data using Go text/template syntax. Supports single-template rendering
-(`render`, the default) and batch directory rendering (`render-tree`).
+Transform data using Go `text/template` syntax (`transform`, `action`), supporting single-template rendering (`render`) and batch directory rendering (`render-tree`).
 
-### Capabilities
+See [Built-In Provider Reference -- `go-template`](builtin-providers-reference.md#go-template) for full input/output schemas and [Go Template Functions Reference](go-template-reference.md) for all custom and Sprig v3 helpers.
 
-`transform`, `action`
-
-### Inputs
-
-| Field | Type | Required | Description |
-| ------- | ------ | :--------: | ------------- |
-| `operation` | string | ❌ | Operation: `render` (default) or `render-tree` |
-| `template` | string | ❌ | Go template content (required for `render`) |
-| `name` | string | ❌ | Template name for error messages (defaults to `"render-tree"` for render-tree) |
-| `entries` | array | ❌ | Array of `{path, content, data?, raw?}` objects to render (required for `render-tree`). Each entry may include an optional `data` map, shallow-merged over the shared `data` for that entry only, and an optional `raw` bool that copies the entry verbatim. |
-| `missingKey` | string | ❌ | Behavior for missing keys: `default`, `zero`, `error` |
-| `leftDelim` | string | ❌ | Left delimiter (default: `{{`) |
-| `rightDelim` | string | ❌ | Right delimiter (default: `}}`) |
-| `data` | any | ❌ | Additional data to merge with resolver context |
-| `forEach` | object | ❌ | (render-tree only) Fan the whole entry set out once per item in a collection. `{ item?, index?, in }` -- `in` is the collection (array), `item`/`index` name the injected aliases (default `__item`/`__index`). Requires `pathTemplate`. |
-| `pathTemplate` | string | ❌ | (render-tree only, required with `forEach`) Go template that computes each fanned-out entry's output path. Has access to the item alias, `__index`, shared `data`, and the reserved `__file*` path parts (`__fileDir`, `__fileStem`, `__fileName`, `__fileExtension`, `__filePath`). Rendered paths must be unique across the fan-out. |
-| `rawGlobs` | array | ❌ | (render-tree only) List of doublestar glob patterns matched against each entry's full relative `path`. Matching entries are copied verbatim (no parse, no `data`). Patterns match the whole path, so `*.tf` matches only top-level files while `**/*.tf` also matches nested ones. A per-entry `raw` field overrides this. Max 20 patterns. |
-| `ignoredBlocks` | array | ❌ | Extra literal pass-through markers (on top of the always-on built-ins). Each entry uses EXACTLY ONE mode: `{ start, end }` (multi-line, markers preserved), `{ line }` (single-line), or `{ token }` (every occurrence of a literal). Built-in zero-config markers `{{/* scafctl:ignore:start */}}`...`{{/* scafctl:ignore:end */}}` (markers stripped) and `# scafctl:ignore` (per-line) need no declaration. |
-
-### Output
-
-**`render` operation:** Returns the rendered template as a string.
-
-**`render-tree` operation:** Returns an array of `{path, content}` objects where
-each `content` is the rendered result. Metadata includes `templateName` and
-`entryCount`.
+### Advanced `render-tree` Patterns
 
 #### Per-entry data (fan-out)
 
@@ -1592,17 +1388,17 @@ Process HCL (HashiCorp Configuration Language) content. Supports four operations
 
 | Field | Type | Required | Description |
 | ------- | ------ | :--------: | ------------- |
-| `operation` | string | ❌ | `parse` (default), `format`, `validate`, or `generate` |
-| `content` | string | ❌ | Raw HCL content to process |
-| `path` | string | ❌ | Path to a single HCL file |
-| `paths` | array | ❌ | Array of HCL file paths (merged for parse; per-file for format/validate) |
-| `dir` | string | ❌ | Directory path — all `.tf`/`.tf.json` files are processed |
-| `blocks` | object | ❌ | Structured block data for `generate` (same schema as parse output) |
-| `output_format` | string | ❌ | Generation output format: `hcl` (default) or `json` (Terraform JSON syntax `.tf.json`) |
+| `operation` | string | No | `parse` (default), `format`, `validate`, or `generate` |
+| `content` | string | No | Raw HCL content to process |
+| `path` | string | No | Path to a single HCL file |
+| `paths` | array | No | Array of HCL file paths (merged for parse; per-file for format/validate) |
+| `dir` | string | No | Directory path -- all `.tf`/`.tf.json` files are processed |
+| `blocks` | object | No | Structured block data for `generate` (same schema as parse output) |
+| `output_format` | string | No | Generation output format: `hcl` (default) or `json` (Terraform JSON syntax `.tf.json`) |
 
 **Source selection:** For `parse`/`format`/`validate`, provide exactly one of `content`, `path`, `paths`, or `dir` (mutually exclusive). For `generate`, use `blocks` and optionally `output_format`.
 
-### Output — `parse` (default)
+### Output -- `parse` (default)
 
 | Field | Type | Description |
 | ------- | ------ | ------------- |
@@ -1620,7 +1416,7 @@ Process HCL (HashiCorp Configuration Language) content. Supports four operations
 
 When multiple files are parsed (`paths` or `dir`), results are merged: arrays are concatenated, `locals` and `terraform` maps are merged (last-file-wins for conflicting keys).
 
-### Output — `format`
+### Output -- `format`
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -1629,7 +1425,7 @@ When multiple files are parsed (`paths` or `dir`), results are merged: arrays ar
 
 Multi-file format returns `{ files: [{filename, formatted, changed}, ...], changed: bool }`.
 
-### Output — `validate`
+### Output -- `validate`
 
 | Field | Type | Description |
 | ------- | ------ | ------------- |
@@ -1639,7 +1435,7 @@ Multi-file format returns `{ files: [{filename, formatted, changed}, ...], chang
 
 Multi-file validate returns `{ valid: bool, error_count: int, files: [{filename, valid, error_count, diagnostics}, ...] }`.
 
-### Output — `generate`
+### Output -- `generate`
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -1757,28 +1553,9 @@ resolve:
 
 ## http
 
-HTTP client for API calls with built-in pagination support for fetching data across multiple pages.
+HTTP client for API calls (`from`, `transform`, `action`) with built-in pagination, polling, and SSRF protection.
 
-### Capabilities
-
-`from`, `transform`, `action`
-
-### Inputs
-
-| Field | Type | Required | Description |
-| ------- | ------ | :--------: | ------------- |
-| `url` | string | ✅ | URL to request |
-| `method` | string | ❌ | HTTP method (default: `GET`) |
-| `headers` | object | ❌ | HTTP headers |
-| `body` | any | ❌ | Request body. A string is sent verbatim; an object or array is serialized to compact JSON and `Content-Type` defaults to `application/json` when not otherwise set |
-| `timeout` | int | ❌ | Timeout in seconds (max 300) |
-| `retry` | object | ❌ | Retry configuration |
-| `authProvider` | string | ❌ | Auth provider (e.g., `entra`, `github`, `openshift`) |
-| `scope` | string | ❌ | OAuth scope for authentication |
-| `hostname` | string | ❌ | Target endpoint URL or configured hostname alias for per-endpoint token routing when `authProvider` advertises `token_hostname` (defaults to the scheme and host of `url`) |
-| `pagination` | object | ❌ | Pagination configuration (see below) |
-| `autoParseJson` | bool | ❌ | Parse response body as JSON when Content-Type is `application/json`. Enables direct field access (e.g., `_.result.body.items`) |
-| `poll` | object | ❌ | Polling configuration — re-execute request until a condition is met (see below) |
+See [Built-In Provider Reference -- `http`](builtin-providers-reference.md#http) for the full input/output schema and CLI usage.
 
 ### Request body
 
@@ -1807,10 +1584,10 @@ The `pagination` input enables automatic multi-page fetching. Five strategies ar
 
 | Field | Type | Required | Description |
 | ------- | ------ | :--------: | ------------- |
-| `strategy` | string | ✅ | One of: `offset`, `pageNumber`, `cursor`, `linkHeader`, `custom` |
-| `maxPages` | int | ✅ | Safety limit for max pages to fetch (default: 100, max: 10000) |
-| `collectPath` | string | ❌ | CEL expression to extract items from each response (e.g., `body.items`) |
-| `stopWhen` | string | ❌ | CEL expression; if true, stop paginating (e.g., `size(body.items) == 0`) |
+| `strategy` | string | Yes | One of: `offset`, `pageNumber`, `cursor`, `linkHeader`, `custom` |
+| `maxPages` | int | Yes | Safety limit for max pages to fetch (default: 100, max: 10000) |
+| `collectPath` | string | No | CEL expression to extract items from each response (e.g., `body.items`) |
+| `stopWhen` | string | No | CEL expression; if true, stop paginating (e.g., `size(body.items) == 0`) |
 
 **CEL variables available** in `collectPath`, `stopWhen`, and strategy-specific expressions:
 
@@ -1927,14 +1704,14 @@ inputs:
 
 ### Polling
 
-The `poll` input enables re-executing the request until a response condition is met. This is different from `retry` (which handles transient failures) — polling re-executes on successful responses until the content matches expectations.
+The `poll` input enables re-executing the request until a response condition is met. This is different from `retry` (which handles transient failures) -- polling re-executes on successful responses until the content matches expectations.
 
 | Field | Type | Required | Description |
 | ------- | ------ | :--------: | ------------- |
-| `until` | string | ✅ | CEL expression evaluated against the response. Polling stops when this returns `true`. Available variables: `body` (parsed if JSON), `statusCode`, `headers` |
-| `failWhen` | string | ❌ | CEL expression that triggers immediate failure (e.g., terminal error states) |
-| `interval` | string | ❌ | Duration between polls (default: `5s`). Format: `1s`, `30s`, `2m` |
-| `maxAttempts` | int | ❌ | Maximum number of poll attempts (default: 60) |
+| `until` | string | Yes | CEL expression evaluated against the response. Polling stops when this returns `true`. Available variables: `body` (parsed if JSON), `statusCode`, `headers` |
+| `failWhen` | string | No | CEL expression that triggers immediate failure (e.g., terminal error states) |
+| `interval` | string | No | Duration between polls (default: `5s`). Format: `1s`, `30s`, `2m` |
+| `maxAttempts` | int | No | Maximum number of poll attempts (default: 60) |
 
 ```yaml
 # Wait for deployment to complete
@@ -2150,9 +1927,9 @@ inspect its claims on demand.
 
 | Field | Type | Required | Description |
 | ------- | ------ | :--------: | ------------- |
-| `operation` | string | ✅ | Operation: `status`, `claims`, `groups`, `list` |
-| `handler` | string | ❌ | Auth handler name (e.g., `entra`, `github`) |
-| `scope` | string | ❌ | OAuth scope for on-demand token minting. When set, `claims` and `status` mint a fresh access token for the scope and return its details instead of stored session metadata. Not supported for `groups` or `list`. |
+| `operation` | string | Yes | Operation: `status`, `claims`, `groups`, `list` |
+| `handler` | string | No | Auth handler name (e.g., `entra`, `github`) |
+| `scope` | string | No | OAuth scope for on-demand token minting. When set, `claims` and `status` mint a fresh access token for the scope and return its details instead of stored session metadata. Not supported for `groups` or `list`. |
 
 ### Operations
 
@@ -2290,23 +2067,23 @@ identity (`whoami`).
 
 | Field | Type | Required | Description |
 | ------- | ------ | :--------: | ------------- |
-| `operation` | string | ✅ | Operation: `kubeconfig_write`, `kubeconfig_remove`, `current_server`, `detect_auth_type`, `reachable`, `whoami` |
-| `kubeconfig_path` | string | ❌ | Path to kubeconfig (empty resolves `KUBECONFIG` or `~/.kube/config`) |
-| `cluster_name` | string | ❌ | Kubeconfig cluster name |
-| `context_name` | string | ❌ | Kubeconfig context name |
-| `namespace` | string | ❌ | Default namespace set on the written context (`kubeconfig_write` only); empty omits the namespace so the context has no default |
-| `user_name` | string | ❌ | Kubeconfig user name |
-| `server` | string | ❌ | Cluster API server URL |
-| `ca_data` | string | ❌ | PEM-encoded cluster CA bundle; preferred over `insecure_skip_tls` |
-| `insecure_skip_tls` | bool | ❌ | Skip TLS verification (development only) |
-| `exec_command` | string | ❌ | Exec-credential command baked into the user entry |
-| `exec_args` | array | ❌ | Exec-credential command arguments |
-| `interactive_mode` | string | ❌ | Exec plugin interactive mode: `Never`, `IfAvailable`, `Always` |
-| `provide_cluster_info` | bool | ❌ | Pass cluster details to the exec plugin via `KUBERNETES_EXEC_INFO` |
-| `install_hint` | string | ❌ | Message kubectl shows when the exec command is missing from `PATH` |
-| `set_current_context` | bool | ❌ | Set the written context as `current-context` |
-| `token` | string | ❌ | Bearer token (`whoami` only; never cached) |
-| `audience` | string | ❌ | Token audience (accepted for contract parity; not used by this provider) |
+| `operation` | string | Yes | Operation: `kubeconfig_write`, `kubeconfig_remove`, `current_server`, `detect_auth_type`, `reachable`, `whoami` |
+| `kubeconfig_path` | string | No | Path to kubeconfig (empty resolves `KUBECONFIG` or `~/.kube/config`) |
+| `cluster_name` | string | No | Kubeconfig cluster name |
+| `context_name` | string | No | Kubeconfig context name |
+| `namespace` | string | No | Default namespace set on the written context (`kubeconfig_write` only); empty omits the namespace so the context has no default |
+| `user_name` | string | No | Kubeconfig user name |
+| `server` | string | No | Cluster API server URL |
+| `ca_data` | string | No | PEM-encoded cluster CA bundle; preferred over `insecure_skip_tls` |
+| `insecure_skip_tls` | bool | No | Skip TLS verification (development only) |
+| `exec_command` | string | No | Exec-credential command baked into the user entry |
+| `exec_args` | array | No | Exec-credential command arguments |
+| `interactive_mode` | string | No | Exec plugin interactive mode: `Never`, `IfAvailable`, `Always` |
+| `provide_cluster_info` | bool | No | Pass cluster details to the exec plugin via `KUBERNETES_EXEC_INFO` |
+| `install_hint` | string | No | Message kubectl shows when the exec command is missing from `PATH` |
+| `set_current_context` | bool | No | Set the written context as `current-context` |
+| `token` | string | No | Bearer token (`whoami` only; never cached) |
+| `audience` | string | No | Token audience (accepted for contract parity; not used by this provider) |
 
 ### Operations
 
@@ -2445,120 +2222,9 @@ resolvers:
 
 ## message
 
-Outputs styled terminal messages (text mode) or renders structured data via `kvx` (data mode), with destination control and full support for `--quiet` and `--no-color` flags. Exactly one of `message` or `data` must be provided. For dynamic text interpolation, use the framework's `tmpl:` or `expr:` ValueRef on `message` -- the provider does not evaluate templates internally. Use `type: raw` for machine-readable output that bypasses the 8192-character limit and writes content directly without formatting.
+Outputs styled terminal messages (text mode) or renders structured data via `kvx` (data mode) for `action` steps.
 
-### Capabilities
-
-`action`
-
-### Inputs
-
-| Field | Type | Required | Description |
-| ------- | ------ | :--------: | ------------- |
-| `message` | string | ❌\* | Message text to output (text mode; mutually exclusive with `data`). Use `tmpl:` or `expr:` ValueRef for dynamic interpolation. Limited to 8192 characters unless `type: raw`. |
-| `data` | any | ❌\* | Structured data to render via `kvx` (data mode; mutually exclusive with `message`). Arrays render as tables or card lists; objects render as key-value or sectioned detail views. |
-| `format` | string | ❌ | Data-mode output format: `auto` (default), `table`, `list`, `tree`, `mermaid`, `json`, `yaml`, `quiet`. Requires `data`. |
-| `display` | object | ❌ | `kvx` `DisplaySchema` for rich card-list and detail views (`list`, `detail`, `collectionTitle`, `icon`). Requires `data`. |
-| `columnHints` | object | ❌ | JSON Schema with `x-kvx-*` extensions (`x-kvx-header`, `x-kvx-maxWidth`, `x-kvx-visible`). Requires `data`. |
-| `columnOrder` | array | ❌ | Preferred column display order for table rendering (max 50 items). Requires `data`. |
-| `expand` | bool | ❌ | When `true`, returns raw `data` directly as the action output instead of `{success: true, data: ...}` (default: `false`). Requires `data`. |
-| `type` | string | ❌ | Message type (text mode): `success`, `warning`, `error`, `info` (default), `debug`, `plain`, `raw` |
-| `label` | string | ❌ | Contextual prefix rendered as dimmed `[label]` between icon and message (e.g., `step 2/5`). Not supported with `type: raw`. |
-| `style` | object | ❌ | Custom formatting that merges on top of type defaults: `color` (hex or named), `bold`, `italic`, `icon`. Not supported with `type: raw`. |
-| `destination` | string | ❌ | Output target: `stdout` (default) or `stderr` |
-| `newline` | bool | ❌ | Append trailing newline (default: `true`) |
-
-\* Exactly one of `message` (text mode) or `data` (data mode) must be provided; neither field is unconditionally required on its own.
-
-### Output
-
-| Mode | Field | Type | Description |
-|-------|-------|------|-------------|
-| Text mode | `success` | bool | Always `true` on success |
-| | `message` | string | Rendered plain-text message (no ANSI codes) |
-| Data mode (`expand: false`) | `success` | bool | Always `true` on success |
-| | `data` | any | Input data rendered by `kvx` |
-| Data mode (`expand: true`) | `<data>` | any | Raw `data` returned directly |
-
-### Examples
-
-**Built-in type styling:**
-
-```yaml
-workflow:
-  actions:
-    step1:
-      provider: message
-      inputs:
-        message: "Build succeeded"
-        type: success
-```
-
-**Custom style with icon:**
-
-```yaml
-workflow:
-  actions:
-    deploy:
-      provider: message
-      inputs:
-        message: "Starting pipeline"
-        style:
-          color: "#FF5733"
-          bold: true
-          icon: "\U0001F680"
-```
-
-**Go template interpolation via `tmpl:` ValueRef:**
-
-```yaml
-resolvers:
-  config:
-    resolve:
-      with:
-        - provider: static
-          inputs:
-            value:
-              appName: my-service
-              version: 2.0.0
-
-workflow:
-  actions:
-    deploy-msg:
-      provider: message
-      inputs:
-        message:
-          tmpl: "Deploying {{ .config.appName }} v{{ .config.version }}"
-        type: info
-```
-
-**Structured data mode (`data`):**
-
-```yaml
-workflow:
-  actions:
-    show-summary:
-      provider: message
-      inputs:
-        data:
-          expr: "_.services"
-        format: table
-        columnOrder: ["name", "status", "port"]
-```
-
-**Raw output (machine-readable, no length limit):**
-
-```yaml
-workflow:
-  actions:
-    emit-index:
-      provider: message
-      inputs:
-        message:
-          rslvr: registry_index_json
-        type: raw
-        newline: false
-```
+See [Built-In Provider Reference -- `message`](builtin-providers-reference.md#message) for full input/output schemas and the [Message Provider Tutorial](../guides/templates-and-files/message-provider-tutorial.md) for styled output examples.
 
 ---
 
@@ -2726,24 +2392,9 @@ workflow:
 
 ## parameter
 
-Access CLI parameters passed via `-r` flags.
+Access CLI parameters passed via `-r` flags or positional `key=value` arguments (`from`).
 
-### Capabilities
-
-`from`
-
-### Inputs
-
-| Field | Type | Required | Description |
-| ------- | ------ | :--------: | ------------- |
-| `key` | string | ❌ | Single-key (scalar) mode. Parameter name (exact match). Provide either `key` or `keys`; `key` takes precedence over `keys` when both are set. Mutually exclusive with `all` and with `as: map`. |
-| `keys` | array of string | ❌ | Ordered list of parameter names. Default meaning: aliases for a single logical parameter (first provided via CLI wins), evaluated after `key`. With `as: map` it is instead a distinct set of parameter names read into a map. |
-| `as` | string | ❌ | Read-mode discriminator for `keys`. Only `map` is supported: it reinterprets `keys` as a distinct set of parameter names read into a map (instead of first-match-wins aliases). |
-| `all` | bool | ❌ | Map mode. When `true`, read every supplied CLI parameter as a map. Mutually exclusive with `key`, `keys`, and `as`. |
-| `default` | any | ❌ | Value returned when the parameter is not provided. Only valid in single-key/alias mode; in map mode absent keys are omitted instead, so combining `default` with `all` or `as: map` is an error. Under `auto` the default keeps its authored YAML type (a quoted `"false"` stays the string `"false"`, a bare `false` stays a bool) -- inference and `file://` resolution apply only to CLI values. Use an explicit `type` to coerce the default. |
-| `type` | string | ❌ | How the value is coerced. One of `auto` (default), `string`, `raw`, `int`, `float`, `bool`, `json`, `csv`, `fetch`. See the table below. Only valid in single-key/alias mode; in map mode each value uses `auto` inference. |
-
-Specify one read mode: a single `key` / alias `keys`, `keys` + `as: map`, or `all: true`.
+See [Built-In Provider Reference -- `parameter`](builtin-providers-reference.md#parameter) for full schema inputs.
 
 ### Read modes
 
@@ -2879,11 +2530,11 @@ Retrieve encrypted secrets from the scafctl secrets store.
 
 | Field | Type | Required | Description |
 | ------- | ------ | :--------: | ------------- |
-| `operation` | string | ✅ | Operation: `get` or `list` |
-| `name` | string | ❌ | Secret name (for `get`) |
-| `pattern` | string | ❌ | Regex pattern to match names |
-| `required` | bool | ❌ | Error if not found |
-| `default` | string | ❌ | Value when not found |
+| `operation` | string | Yes | Operation: `get` or `list` |
+| `name` | string | No | Secret name (for `get`) |
+| `pattern` | string | No | Regex pattern to match names |
+| `required` | bool | No | Error if not found |
+| `default` | string | No | Value when not found |
 
 ### Examples
 
@@ -2928,7 +2579,7 @@ Pause execution for a specified duration.
 
 | Field | Type | Required | Description |
 |-------|------|:--------:|-------------|
-| `duration` | string | ✅ | Duration (Go format: `1s`, `500ms`, `2m`) |
+| `duration` | string | Yes | Duration (Go format: `1s`, `500ms`, `2m`) |
 
 ### Examples
 
@@ -2943,303 +2594,33 @@ inputs:
 
 ## solution
 
-Execute a sub-solution and return its results as a structured envelope. Supports recursive composition with circular reference detection and configurable depth limits. In `from` mode, only the resolver phase runs. In `action` mode, resolvers run first, then the workflow (if present).
+Execute a child sub-solution and return its results as a structured envelope (`from`, `action`).
 
-### Capabilities
-
-`from`, `action`
-
-### Inputs
-
-| Field | Type | Required | Description |
-| ------- | ------ | :--------: | ------------- |
-| `source` | string | Yes | Sub-solution location: file path, catalog reference (e.g. `deploy-to-k8s@2.0.0`), or URL |
-| `inputs` | object | No | Parameters passed to the sub-solution's `parameter` provider |
-| `resolvers` | array | No | Resolver names to execute from the child solution; when empty all resolvers run |
-| `actions` | array | No | Action names or aliases to execute from the child workflow with their transitive `dependsOn` dependencies and `finally` actions (`action` capability only, max `100`); when empty all non-explicit actions run |
-| `propagateErrors` | bool | No | Whether sub-solution failures cause a Go error (default: `true`) |
-| `maxDepth` | int | No | Maximum nesting depth for recursive composition, 1--100 (default: `10`) |
-| `timeout` | string | No | Maximum duration for sub-solution execution (Go duration, e.g. `30s`, `5m`) |
-
-> **Action target selection (`actions`):** `actions` is supported only in `action` capability; passing `actions` in `from` capability always returns an error regardless of `propagateErrors`. Target entries match child `workflow.actions` names or aliases (including `explicit: true` actions) and automatically include their transitive `dependsOn` dependencies plus all `workflow.finally` actions. When `actions` is non-empty and `resolvers` is omitted, child resolver execution is scoped automatically to resolvers referenced by the selected actions and `finally` section; specifying `resolvers` explicitly (including `resolvers: []` to run all child resolvers) overrides automatic scoping.
-
-### Output
-
-**From capability (resolver-only):**
-
-| Field | Type | Description |
-| ------- | ------ | ------------- |
-| `resolvers` | object | Resolver values from the sub-solution (keyed by resolver name) |
-| `status` | string | Overall status: `success` or `failed` |
-| `errors` | array | Resolver errors encountered during execution |
-
-**Action capability (resolvers + workflow):**
-
-| Field | Type | Description |
-| ------- | ------ | ------------- |
-| `resolvers` | object | Resolver values from the sub-solution |
-| `workflow` | object | Aggregate workflow status (`finalStatus`, `failedActions`, `skippedActions`) |
-| `status` | string | Overall status: `success` or `failed` |
-| `errors` | array | Resolver errors encountered during execution |
-| `success` | bool | Whether the solution succeeded |
-
-### Examples
-
-```yaml
-# Load child solution (from capability)
-resolve:
-  with:
-    - provider: solution
-      inputs:
-        source: "./child-solution.yaml"
-        inputs:
-          environment: "production"
-
-# Execute child solution with workflow (action capability)
-workflow:
-  actions:
-    deploy-infra:
-      provider: solution
-      inputs:
-        source: "deploy-to-k8s@2.0.0"
-        inputs:
-          cluster: prod-east
-          replicas: 3
-        timeout: "5m"
-
-# Execute a specific child workflow target action (plus dependsOn closure + finally)
-workflow:
-  actions:
-    deploy-prod:
-      provider: solution
-      inputs:
-        source: "deploy-to-k8s@2.0.0"
-        actions:
-          - deploy
-        inputs:
-          environment: "production"
-
-# Select specific resolvers from child solution
-resolve:
-  with:
-    - provider: solution
-      inputs:
-        source: "./shared/config.yaml"
-        resolvers:
-          - database_config
-          - cache_config
-
-# Soft failures (don't propagate errors)
-resolve:
-  with:
-    - provider: solution
-      inputs:
-        source: "./optional-enrichment.yaml"
-        propagateErrors: false
-
-# Load-tolerant composition: if the child YAML is missing or malformed,
-# the parent continues with a degraded envelope (status: "failed",
-# errors: [{resolver: "_loader", message: "..."}]) instead of aborting.
-resolve:
-  with:
-    - provider: solution
-      inputs:
-        source: "./optional-child.yaml"
-        propagateErrors: false
-```
+See [Built-In Provider Reference -- `solution`](builtin-providers-reference.md#solution) for full input/output schemas and examples.
 
 ---
 
 ## state
 
-Read a resolver value that was persisted on a previous run. The value comes from
-the state snapshot loaded at the start of the run -- i.e. the value from the
-**prior** run, before the current run overwrites it at save time. Pair with a
-resolver marked `persist: true` (or `immutable: true`) to reproduce the legacy
-"read another resolver's previously saved value" pattern.
+Read a resolver value that was persisted on a previous run (`from`).
 
-The `key` input is treated as an opaque string: it never creates a dependency
-edge in the resolver graph, so a resolver may safely read its own prior value
-without forming a self-cycle.
-
-### Capabilities
-
-`from`
-
-### Inputs
-
-Specify **exactly one** of `key`, `keys`, or `all` to choose the read mode.
-
-| Field | Type | Required | Description |
-| ------- | ------ | :--------: | ------------- |
-| `operation` | string | ❌ | State operation. Only `get` is supported (the default). |
-| `key` | string | ❌ | Single-key mode. Name of the persisted resolver whose prior-run value to read. Returns the value directly. |
-| `keys` | array | ❌ | Map mode. Explicit set of persisted keys to read as a map. Absent keys are **omitted** from the map. |
-| `all` | bool | ❌ | Map mode. When `true`, read the entire persisted snapshot as a map. |
-| `default` | any | ❌ | Only valid with `key`: value returned when the key has no persisted entry (e.g. on the first run). Returns null when omitted. In map mode absent keys are omitted instead, so `default` is rejected. |
-
-### Read modes
-
-- **Single key** (`key`): returns the persisted value directly, or `default`/null
-  when absent. `_.prior_password` is the scalar value.
-- **Explicit set** (`keys`): returns a map of the requested keys to their
-  persisted values. Requested keys with no persisted entry are **omitted** from
-  the map (not defaulted), so `has(_.myState.keyB)` and
-  `_.myState.?keyB.orValue(d)` remain faithful.
-- **Whole snapshot** (`all: true`): returns a map of every persisted resolver's
-  prior-run value.
-
-In map mode the resolver value is the bare map. The set of present keys (and, in
-`keys` mode, the requested-but-absent keys) is reported in provider metadata,
-visible via `scafctl run provider state ...` but not in the resolver value. You
-can reconstruct the missing set in CEL with
-`myKeys.filter(k, !has(_.myState[k]))`.
-
-### Examples
-
-```yaml
-resolvers:
-  # Recomputes fresh every run and records its value for next time.
-  db_password:
-    persist: true
-    resolve:
-      with:
-        - provider: exec
-          inputs:
-            command: "openssl rand -hex 16"
-
-  # Reads the value db_password persisted on the PRIOR run.
-  prior_password:
-    resolve:
-      with:
-        - provider: state
-          inputs:
-            operation: get
-            key: db_password
-            default: ""
-
-  # Reads several persisted keys at once as a map (absent keys omitted).
-  prior_config:
-    resolve:
-      with:
-        - provider: state
-          inputs:
-            operation: get
-            keys: [region, tier, cluster_id]
-
-  # Reads the entire persisted snapshot as a map.
-  prior_state:
-    resolve:
-      with:
-        - provider: state
-          inputs:
-            operation: get
-            all: true
-```
-
-Within a single run, `state.get("db_password")` returns the prior run's value
-while `_.db_password` returns the value produced by the current run.
+See [Built-In Provider Reference -- `state`](builtin-providers-reference.md#state) for full input/output schemas and the [State Tutorial](../guides/state-and-snapshots/state-tutorial.md) for persistence lifecycle examples.
 
 ---
 
 ## static
 
-Return a constant value. Useful for defaults, fallbacks, and testing.
+Return a constant value (`from`, `transform`, `action`).
 
-### Capabilities
-
-`from`, `transform`, `action`
-
-### Inputs
-
-| Field | Type | Required | Description |
-|-------|------|:--------:|-------------|
-| `value` | any | ✅ | Static value to return |
-
-### Examples
-
-```yaml
-# Default fallback
-resolve:
-  with:
-    - provider: env
-      inputs:
-        operation: get
-        name: CONFIG_PATH
-    - provider: static
-      inputs:
-        value: "/etc/app/config.yaml"
-
-# Complex default
-resolve:
-  with:
-    - provider: static
-      inputs:
-        value:
-          timeout: 30
-          retries: 3
-          endpoints:
-            - https://primary.example.com
-            - https://backup.example.com
-```
+See [Built-In Provider Reference -- `static`](builtin-providers-reference.md#static) for input/output schemas and examples.
 
 ---
 
 ## validation
 
-Validate data using regex patterns and CEL expressions.
+Validate data using regex patterns and CEL expressions (`transform`, `validation`).
 
-### Capabilities
-
-`transform`, `validation`
-
-### Inputs
-
-| Field | Type | Required | Description |
-| ------- | ------ | :--------: | ------------- |
-| `value` | string | ❌ | Value to validate (uses `__self` in transform context) |
-| `match` | string | ❌ | Regex pattern that must match |
-| `notMatch` | string | ❌ | Regex pattern that must NOT match |
-| `expression` | string | ❌ | CEL expression that must be true |
-| `message` | string | ❌ | Custom error message on failure |
-
-### Output
-
-| Field | Type | Description |
-| ------- | ------ | ------------- |
-| `valid` | bool | Whether validation passed |
-| `errors` | array | Validation error messages |
-| `details` | string | Failure details |
-
-### Examples
-
-```yaml
-# Validate with regex
-validate:
-  with:
-    - provider: validation
-      inputs:
-        match: "^[a-z][a-z0-9-]+$"
-        message: "Name must be lowercase alphanumeric with dashes"
-
-# Validate with CEL
-validate:
-  with:
-    - provider: validation
-      inputs:
-        expression: "__self in ['dev', 'staging', 'prod']"
-        message: "Environment must be dev, staging, or prod"
-
-# Combined validation
-validate:
-  with:
-    - provider: validation
-      inputs:
-        match: "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
-        expression: "!__self.startsWith('v0.')"
-        message: "Version must be semver format and >= v1.0.0"
-
-```
+See [Built-In Provider Reference -- `validation`](builtin-providers-reference.md#validation) for full input/output schemas and examples.
 
 ## forEach with Providers
 
@@ -3262,7 +2643,7 @@ The `forEach` clause iterates over an array, executing a provider once per eleme
 | `in` | ValueRef | Resolve: Yes, Transform: No | Array to iterate over. Defaults to `__self` (transform only). |
 | `concurrency` | int | No | Maximum parallel iterations. `0` (default) means unlimited. |
 | `keepSkipped` | bool | No | Retain `nil` entries for items skipped by `when` condition (default: `false`). |
-| `onError` | string | No | Error handling: `fail` (default) or `continue`. Actions only; resolvers ignore this. |
+| `onError` | string | No | Deprecated error handling (`fail` or `continue`; actions only, resolvers ignore this). Prefer `continueOnError`. |
 
 ### How It Works
 
@@ -3326,14 +2707,15 @@ transform:
 > [!NOTE]
 > On resolve steps, `forEach.in` is **required** because there is no `__self` in the resolve phase. On transform steps, `forEach.in` defaults to `__self` (the current value being transformed).
 
-For a full walkthrough with runnable examples, see the [Resolver Tutorial -- Array Iteration with forEach](../getting-started/resolver-tutorial.md#array-iteration-with-foreach).
+For a full walkthrough with runnable examples, see the [Resolver Tutorial -- Pipelines and `forEach`](../getting-started/resolver-tutorial.md#pipelines-and-foreach).
 
 ---
 
 ## Next Steps
 
-- [Provider Development](../guides/extending/provider-development.md) — Build custom providers (builtin and plugin)
-- [Auth Handler Development](../guides/extending/auth-handler-development.md) — Build custom auth handlers (builtin and plugin)
-- [Extension Concepts](../concepts/extension-concepts.md) — Provider vs Auth Handler vs Plugin terminology
-- [Resolver Tutorial](../getting-started/resolver-tutorial.md) — Using providers within resolvers
-- [Getting Started](../getting-started/getting-started.md) — Run your first solution
+- [Built-In Provider & Official Catalog Reference](builtin-providers-reference.md) -- Auto-generated built-in schemas and official plugin manifests
+- [Provider Development](../guides/extending/provider-development.md) -- Build custom providers (builtin and plugin)
+- [Auth Handler Development](../guides/extending/auth-handler-development.md) -- Build custom auth handlers (builtin and plugin)
+- [Extension Concepts](../concepts/extension-concepts.md) -- Provider vs Auth Handler vs Plugin terminology
+- [Resolver Tutorial](../getting-started/resolver-tutorial.md) -- Using providers within resolvers
+- [Getting Started](../getting-started/getting-started.md) -- Run your first solution

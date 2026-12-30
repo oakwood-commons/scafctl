@@ -1,0 +1,39 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: retry-error-demo
+  version: 1.0.0
+  description: Recoverable failures with continueOnError, retries, and timeouts
+
+spec:
+  resolvers: {}
+
+  workflow:
+    actions:
+      optional-cleanup:
+        description: Optional cleanup allowed to fail without aborting downstream steps
+        provider: exec
+        continueOnError: true
+        inputs:
+          command: "echo 'Attempting optional cleanup...' && exit 1"
+
+      fetch-with-retry:
+        description: Exponential backoff retry combined with a per-action timeout
+        provider: exec
+        timeout: 30s
+        retry:
+          maxAttempts: 3
+          backoff: exponential
+          initialDelay: 250ms
+          maxDelay: 2s
+        inputs:
+          command: echo
+          args: ["Retry-protected step succeeded"]
+
+      main-work:
+        description: Final step executed after cleanup recovery and retried fetch
+        provider: exec
+        dependsOn: [fetch-with-retry]
+        inputs:
+          command: echo
+          args: ["Main workflow finished"]

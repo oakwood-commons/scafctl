@@ -10,6 +10,8 @@ Guides for scaffolding solutions, iterating quickly on expressions, validating r
 
 - [Solution Scaffolding Tutorial](scaffolding-tutorial.md) -- Create new solutions with `scafctl new solution`
 - [Auto-Discovery Tutorial](auto-discovery-tutorial.md) -- How `scafctl` locates solution and action files without `-f`
+- [CEL Expressions Tutorial](cel-tutorial.md) -- Filter, transform, and validate data with CEL
+- [CLI Output Formats & Filtering](output-formats-and-filtering.md) -- Shape-aware `-o auto`, output formats, `-e`/`-w` filtering, and `-i` TUI views
 - [Run Resolver Tutorial](run-resolver-tutorial.md) -- Debug and inspect resolver execution
 - [Run Provider Tutorial](run-provider-tutorial.md) -- Test providers in isolation
 - [Parameterized Calls Tutorial](calls-tutorial.md) -- Define reusable, argument-driven provider requests with `spec.calls`

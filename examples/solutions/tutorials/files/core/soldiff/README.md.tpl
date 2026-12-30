@@ -10,8 +10,11 @@ This lab folder contains two versions of a solution file (`solution-v1.yaml` and
 ## Compare Solutions
 
 ~~~{{ .shell }}
+# Goal: compare solution-v1.yaml and solution-v2.yaml in static, interactive, JSON, and YAML views
 {{ .bin }} diff solution -f solution-v1.yaml -f solution-v2.yaml
 {{ .bin }} diff solution -f solution-v1.yaml -f solution-v2.yaml -i
 {{ .bin }} diff solution -f solution-v1.yaml -f solution-v2.yaml -o json
 {{ .bin }} diff solution -f solution-v1.yaml -f solution-v2.yaml -o yaml
 ~~~
+
+Takeaway: `diff solution` highlights added, removed, and modified resolvers and actions structurally rather than as raw text lines.
