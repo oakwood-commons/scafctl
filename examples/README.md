@@ -171,23 +171,26 @@ Complete solutions demonstrating real-world use cases.
 
 | Example | Description |
 |---------|-------------|
+| [render-config/](solutions/render-config/) | Starter recipe: typed parameters + env fallbacks + validation + Go template file write |
+| [deep-merge-config/](solutions/deep-merge-config/) | Starter recipe: format-aware JSON/YAML/lines deep-merge with `.bak` backups |
+| [poll-until-healthy/](solutions/poll-until-healthy/) | Starter recipe: declarative HTTP polling + exponential retry + `acceptableStatusCodes` |
+| [paginated-api-export/](solutions/paginated-api-export/) | Starter recipe: paginated HTTP GET + CEL filter/sort exported to YAML and JSON |
+| [layered-app-config/](solutions/layered-app-config/) | Starter recipe: base + env overlay (`map.merge`) + prod-only validation + snapshots |
+| [parallel-repo-checks/](solutions/parallel-repo-checks/) | Starter recipe (`actions.yaml`): parallel embedded-shell checks with `finally` cleanup |
 | [comprehensive/](solutions/comprehensive/) | Full-featured solution with all capabilities |
 | [composition/](solutions/composition/) | Parent solution composes a child via the `solution` provider, including the child-opt-in value override contract |
-| [compose-fidelity/](solutions/compose-fidelity/) | Golden-file fidelity checking of a `compose:`-split solution via `render solution --effective` |
 | [terraform/](solutions/terraform/) | Terraform project scaffolding |
 | [taskfile/](solutions/taskfile/) | Taskfile.yaml generation |
 | [email-notifier/](solutions/email-notifier/) | Email notification workflow |
 | [k8s-clusters/](solutions/k8s-clusters/) | Read a Go template file, iterate 10 K8s clusters, render and write unique manifests |
 | [template-mixed-tree/](solutions/template-mixed-tree/) | Render a directory tree while copying selected files verbatim via `rawGlobs` (e.g. GitHub Actions `${{ }}` workflows) |
 | [template-tree-fanout/](solutions/template-tree-fanout/) | Render a whole template tree once per environment via render-tree `forEach` + `pathTemplate` (Terraform `for_each` style) |
-| [bad-solution-yaml/](solutions/bad-solution-yaml/) | Invalid solution demonstrating error handling for conflicting ValueRef keys |
 | [tested-solution/](solutions/tested-solution/) | Functional testing features: assertions, inheritance, tags, watch mode |
 | [scaffold-demo/](solutions/scaffold-demo/) | Test scaffolding with `scafctl test init` -- generates starter test suites |
 | [github-auth/](solutions/github-auth/) | GitHub authentication -- identity, API calls, and status checks |
 | [message-demo/](solutions/message-demo/) | Message provider -- styled terminal output with templates |
 | [state-immutable/](solutions/state-immutable/) | Immutable resolver values -- locked and verified across runs |
 | [state-persist/](solutions/state-persist/) | Persisted resolvers + `state` provider -- read a prior run's saved value |
-| [tutorials/](solutions/tutorials/) | Catalog solution that dynamically discovers and materializes OS-native tutorial lab workspaces |
 | [taskfile-discovery.yaml](solutions/taskfile-discovery.yaml) | Auto-discovery of `taskfile.yaml` named solutions without `-f` |
 
 ---

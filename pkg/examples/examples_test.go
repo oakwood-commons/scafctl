@@ -864,40 +864,320 @@ func TestExamplesFSFromAcceptsPopulatedFS(t *testing.T) {
 	assert.NotNil(t, fsys)
 }
 
-func TestScan_IncludesTutorialsSolutionAndSkipsPayloadFiles(t *testing.T) {
+func TestScan_ExcludesTutorialsAndCookbooksSubtreesWhileKeepingExactPathRead(t *testing.T) {
 	t.Parallel()
 
 	allItems, err := Scan("")
 	require.NoError(t, err)
 
-	var foundTutorials bool
+	movedFixtures := []string{
+		"bad-solution-yaml",
+		"catalog-cwd",
+		"compose-fidelity",
+		"lint-stress-test",
+		"load-tolerant-compose",
+	}
+
 	for _, it := range allItems {
-		assert.False(t, strings.HasPrefix(it.Path, tutorialsPayloadDir+"/"),
-			"tutorial payload fixture must not be listed by Scan: %s", it.Path)
-		if it.Path == "solutions/tutorials/solution.yaml" {
-			foundTutorials = true
-			assert.Equal(t, "tutorials", it.Name)
-			assert.Equal(t, "tutorials", it.Category)
+		assert.False(t, it.Path == tutorialsDir || strings.HasPrefix(it.Path, tutorialsDir+"/"),
+			"tutorial subtree must not be listed by Scan: %s", it.Path)
+		assert.False(t, it.Path == cookbooksDir || strings.HasPrefix(it.Path, cookbooksDir+"/"),
+			"cookbook subtree must not be listed by Scan: %s", it.Path)
+		for _, moved := range movedFixtures {
+			assert.NotContains(t, it.Path, moved,
+				"moved test fixture must not appear in examples listing: %s", it.Path)
 		}
 	}
-	assert.True(t, foundTutorials, "solutions/tutorials/solution.yaml must be listed by Scan")
 
 	catItems, err := Scan("tutorials")
 	require.NoError(t, err)
-	require.Len(t, catItems, 1)
-	assert.Equal(t, "solutions/tutorials/solution.yaml", catItems[0].Path)
+	assert.Empty(t, catItems, "tutorials category must not be returned by Scan")
 
-	resolved, err := ResolveExample("tutorials")
+	cats, err := Categories()
 	require.NoError(t, err)
-	assert.Equal(t, "solutions/tutorials/solution.yaml", resolved)
+	assert.NotContains(t, cats, "tutorials", "tutorials must not appear in Categories")
 
-	const payloadPath = "solutions/tutorials/files/getting-started/01-getting-started/hello.yaml"
-	content, err := Read(payloadPath)
+	// Synthetic FS verification covering both excluded subtrees and directory-backed actions.yaml.
+	synItems, err := scanFromFS(fstest.MapFS{
+		"solutions/tutorials/solution.yaml":         {Data: []byte("kind: Solution\nmetadata:\n  name: tutorials\n")},
+		"solutions/tutorials/files/hello.yaml":      {Data: []byte("kind: Solution\nmetadata:\n  name: hello-tut\n")},
+		"solutions/cookbooks/starter/solution.yaml": {Data: []byte("kind: Solution\nmetadata:\n  name: starter-cb\n")},
+		"solutions/render-config/solution.yaml":     {Data: []byte("kind: Solution\nmetadata:\n  name: render-config\n  description: Render config\n")},
+		"solutions/parallel-checks/actions.yaml":    {Data: []byte("kind: Solution\nmetadata:\n  name: parallel-checks\n  description: Parallel checks\n")},
+	}, ".", "")
 	require.NoError(t, err)
-	assert.Contains(t, content, "kind: Solution")
+	require.Len(t, synItems, 2)
+	assert.Equal(t, "parallel-checks", synItems[0].Name)
+	assert.Equal(t, "render-config", synItems[1].Name)
 
-	matched, err := MatchExamples(payloadPath)
+	// Canonical slug for directory-backed actions.yaml resolves by folder name.
+	assert.Equal(t, "solutions/parallel-checks", canonicalExamplePath("solutions/parallel-checks/actions.yaml"))
+	matchedActions, err := matchExamples(synItems, "parallel-checks", "parallel-checks", nil)
 	require.NoError(t, err)
-	require.Len(t, matched, 1)
-	assert.Equal(t, payloadPath, matched[0].Path)
+	require.Len(t, matchedActions, 1)
+	assert.Equal(t, "solutions/parallel-checks/actions.yaml", matchedActions[0].Path)
+
+	// Exact-path Read and MatchExamples remain backward-compatible for tutorials files.
+	for _, exactPath := range []string{
+		"solutions/tutorials/solution.yaml",
+		"solutions/tutorials/files/getting-started/01-getting-started/hello.yaml",
+	} {
+		content, readErr := Read(exactPath)
+		require.NoError(t, readErr, "Read(%q) must remain accessible", exactPath)
+		assert.Contains(t, content, "kind: Solution")
+
+		resolved, resolveErr := ResolveExample(exactPath)
+		require.NoError(t, resolveErr, "ResolveExample(%q) must remain accessible", exactPath)
+		assert.Equal(t, exactPath, resolved)
+	}
+}
+
+func TestCompanionFiles(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		exPath  string
+		want    []string
+		wantErr error
+	}{
+		{
+			name:   "category-level multi-file template-render",
+			exPath: "actions/template-render.yaml",
+			want:   []string{"template-render/"},
+		},
+		{
+			name:   "category-level standalone hello-world",
+			exPath: "actions/hello-world.yaml",
+		},
+		{
+			name:   "category-level standalone cel-basics",
+			exPath: "resolvers/cel-basics.yaml",
+		},
+		{
+			name:   "category-level ignores sibling filename in metadata description",
+			exPath: "soldiff/solution-v1.yaml",
+		},
+		{
+			name:   "category-level ignores sibling dir name in bundle.plugins and provider",
+			exPath: "plugins/auto-fetch-solution.yaml",
+		},
+		{
+			name:   "category-level ignores bare command word matching sibling dir",
+			exPath: "plugins/strict-mode-solution.yaml",
+		},
+		{
+			name:   "category-level ignores metadata and static literals matching sibling dir",
+			exPath: "solutions/taskfile-discovery.yaml",
+		},
+		{
+			name:   "root-level standalone resolver-demo",
+			exPath: "resolver-demo.yaml",
+		},
+		{
+			name:   "nested standalone render-config",
+			exPath: "solutions/render-config/solution.yaml",
+		},
+		{
+			name:   "nested ignores README.md",
+			exPath: "solutions/scaffold-demo/solution.yaml",
+		},
+		{
+			name:   "nested ignores unreferenced sibling solution",
+			exPath: "solutions/state/solution.yaml",
+		},
+		{
+			name:   "nested compose-demo includes referenced sibling files",
+			exPath: "solutions/compose-demo/solution.yaml",
+			want:   []string{"resolvers.yaml", "workflow.yaml"},
+		},
+		{
+			name:   "nested template-mixed-tree includes referenced templates dir",
+			exPath: "solutions/template-mixed-tree/solution.yaml",
+			want:   []string{"templates/"},
+		},
+		{
+			name:   "nested catalog bundling-example includes configs and templates dirs",
+			exPath: "catalog/bundling-example/solution.yaml",
+			want:   []string{"configs/", "templates/"},
+		},
+		{
+			name:    "rejects path traversal",
+			exPath:  "../etc/passwd",
+			wantErr: ErrPathTraversal,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := CompanionFiles(tc.exPath)
+			if tc.wantErr != nil {
+				require.Error(t, err)
+				assert.ErrorIs(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			if len(tc.want) == 0 {
+				assert.Empty(t, got)
+			} else {
+				assert.Equal(t, tc.want, got)
+			}
+		})
+	}
+}
+
+func TestCompanionFilesFromFS(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		fs      fstest.MapFS
+		exPath  string
+		want    []string
+		wantErr error
+	}{
+		{
+			name: "category-level references examples/ path in subdirectory",
+			fs: fstest.MapFS{
+				"actions/render.yaml": {Data: []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: render
+spec:
+  resolvers:
+    tpl:
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: examples/actions/render/config.tmpl
+`)},
+				"actions/render/config.tmpl": {Data: []byte("hello")},
+			},
+			exPath: "actions/render.yaml",
+			want:   []string{"render/"},
+		},
+		{
+			name: "category-level references relative subdirectory file",
+			fs: fstest.MapFS{
+				"actions/render.yaml": {Data: []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: render
+spec:
+  resolvers:
+    tpl:
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: render/config.tmpl
+`)},
+				"actions/render/config.tmpl": {Data: []byte("hello")},
+			},
+			exPath: "actions/render.yaml",
+			want:   []string{"render/"},
+		},
+		{
+			name: "category-level references compose sibling file",
+			fs: fstest.MapFS{
+				"actions/composed.yaml": {Data: []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: composed
+compose:
+  - ./partials.yaml
+`)},
+				"actions/partials.yaml": {Data: []byte("spec: {}\n")},
+			},
+			exPath: "actions/composed.yaml",
+			want:   []string{"partials.yaml"},
+		},
+		{
+			name: "category-level references cross-category examples file",
+			fs: fstest.MapFS{
+				"actions/cross.yaml": {Data: []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: cross
+spec:
+  resolvers:
+    data:
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: examples/shared/data.json
+`)},
+				"shared/data.json": {Data: []byte("{}\n")},
+			},
+			exPath: "actions/cross.yaml",
+			want:   []string{"shared/data.json"},
+		},
+		{
+			name: "root-level ignores embed.go and command tokens matching category dirs",
+			fs: fstest.MapFS{
+				"embed.go": {Data: []byte("package examplefiles\n")},
+				"demo.yaml": {Data: []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: demo
+  description: Mentions actions/ and embed.go in prose
+spec:
+  testing:
+    cases:
+      lint-clean:
+        command: [lint]
+      self-ref:
+        command: [run, solution, -f, examples/demo.yaml]
+`)},
+				"lint/rule.yaml": {Data: []byte("kind: Solution\n")},
+			},
+			exPath: "demo.yaml",
+		},
+		{
+			name: "self-reference in spec.testing does not treat entry file as companion",
+			fs: fstest.MapFS{
+				"actions/app.yaml": {Data: []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: app
+spec:
+  testing:
+    cases:
+      run-it:
+        command: [run, solution, -f, examples/actions/app.yaml]
+`)},
+			},
+			exPath: "actions/app.yaml",
+		},
+		{
+			name:    "rejects dot path",
+			fs:      fstest.MapFS{"actions/app.yaml": {Data: []byte("kind: Solution\n")}},
+			exPath:  ".",
+			wantErr: fs.ErrNotExist,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := companionFilesFromFS(tc.fs, ".", tc.exPath)
+			if tc.wantErr != nil {
+				require.Error(t, err)
+				assert.ErrorIs(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			if len(tc.want) == 0 {
+				assert.Empty(t, got)
+			} else {
+				assert.Equal(t, tc.want, got)
+			}
+		})
+	}
 }

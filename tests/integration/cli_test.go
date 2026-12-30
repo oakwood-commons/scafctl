@@ -3792,7 +3792,7 @@ func TestIntegration_RunSolution_BadSolutionYAML(t *testing.T) {
 	t.Parallel()
 	_, stderr, exitCode := runScafctl(t,
 		"run", "resolver",
-		"-f", "examples/solutions/bad-solution-yaml/solution.yaml",
+		"-f", "tests/testdata/bad-solution-yaml/solution.yaml",
 	)
 
 	assert.NotEqual(t, 0, exitCode)
@@ -5313,7 +5313,7 @@ func TestIntegration_RenderSolution_GraphFlagRemoved(t *testing.T) {
 func TestIntegration_RenderSolution_Effective(t *testing.T) {
 	t.Parallel()
 
-	const solPath = "examples/solutions/compose-fidelity/solution.yaml"
+	const solPath = "tests/testdata/compose-fidelity/solution.yaml"
 
 	t.Run("full document is deterministic", func(t *testing.T) {
 		t.Parallel()
@@ -5335,7 +5335,7 @@ func TestIntegration_RenderSolution_Effective(t *testing.T) {
 		t.Parallel()
 		stdout, _, exitCode := runScafctl(t, "render", "solution", "-f", solPath, "--effective", "-o", "yaml")
 		require.Equal(t, 0, exitCode)
-		golden, err := os.ReadFile(filepath.Join(findProjectRoot(), "examples/solutions/compose-fidelity/golden.effective.yaml"))
+		golden, err := os.ReadFile(filepath.Join(findProjectRoot(), "tests/testdata/compose-fidelity/golden.effective.yaml"))
 		require.NoError(t, err)
 		// Verbatim: stdout must equal the committed golden exactly (no extra
 		// trailing newline), which is the core golden-file fidelity guarantee.
@@ -7157,7 +7157,7 @@ func TestIntegration_Lint_TemplateUnknownAccessor(t *testing.T) {
 	// data key, or forEach alias. Lint must surface it via the
 	// template-unknown-accessor rule.
 	stdout, _, _ := runScafctl(t, "lint",
-		"-f", "examples/solutions/lint-stress-test/solution.yaml",
+		"-f", "tests/testdata/lint-stress-test/solution.yaml",
 		"-o", "json",
 	)
 
@@ -13600,6 +13600,11 @@ func TestIntegration_GetExamples_List_OnlySolutions(t *testing.T) {
 		p, _ := it["path"].(string)
 		assert.NotContains(t, p, "bad-solution")
 		assert.NotContains(t, p, "lint-stress-test")
+		assert.NotContains(t, p, "catalog-cwd")
+		assert.NotContains(t, p, "compose-fidelity")
+		assert.NotContains(t, p, "load-tolerant-compose")
+		assert.False(t, strings.HasPrefix(p, "solutions/tutorials"), "tutorials subtree must be excluded: %s", p)
+		assert.False(t, strings.HasPrefix(p, "solutions/cookbooks"), "cookbooks subtree must be excluded: %s", p)
 		n, _ := it["name"].(string)
 		assert.NotContains(t, n, ".yaml", "name must come from metadata, not filename")
 	}
@@ -13719,6 +13724,201 @@ func TestIntegration_GetExamples_Get_ExtensionQueryRejected(t *testing.T) {
 	_, stderr, exitCode := runScafctl(t, "get", "examples", ".yaml")
 	assert.Equal(t, 4, exitCode)
 	assert.Contains(t, stderr, "Example not found")
+}
+
+func TestIntegration_NewSolution_FromExample(t *testing.T) {
+	t.Parallel()
+
+	outFile := filepath.Join(t.TempDir(), "my-cfg.yaml")
+	stdout, stderr, exitCode := runScafctl(t,
+		"new", "solution", "my-cfg",
+		"--from-example", "render-config",
+		"--output-file", outFile,
+	)
+	require.Equal(t, 0, exitCode, "new solution --from-example failed: stdout=%s stderr=%s", stdout, stderr)
+	assert.Contains(t, stdout, "Solution written to")
+
+	raw, err := os.ReadFile(outFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "name: my-cfg")
+	assert.Contains(t, string(raw), "# Starter Recipe: Render Typed Config")
+
+	valOut, valErr, valCode := runScafctl(t, "validate", "--strict", "-f", outFile)
+	require.Equal(t, 0, valCode, "bootstrapped solution failed validate: stdout=%s stderr=%s", valOut, valErr)
+
+	testOut, testErr, testCode := runScafctl(t, "test", "-f", outFile)
+	require.Equal(t, 0, testCode, "bootstrapped solution failed test: stdout=%s stderr=%s", testOut, testErr)
+
+	_, conflictErr, conflictCode := runScafctl(t,
+		"new", "solution", "--from-example", "render-config", "--features", "resolvers",
+	)
+	assert.NotEqual(t, 0, conflictCode)
+	assert.Contains(t, conflictErr, "cannot be combined with --features")
+}
+
+func TestIntegration_StarterRecipes(t *testing.T) {
+	t.Parallel()
+
+	recipes := []string{
+		"examples/solutions/render-config/solution.yaml",
+		"examples/solutions/deep-merge-config/solution.yaml",
+		"examples/solutions/poll-until-healthy/solution.yaml",
+		"examples/solutions/paginated-api-export/solution.yaml",
+		"examples/solutions/layered-app-config/solution.yaml",
+		"examples/solutions/parallel-repo-checks/actions.yaml",
+	}
+
+	for _, relPath := range recipes {
+		t.Run(relPath, func(t *testing.T) {
+			t.Parallel()
+			valOut, valErr, valCode := runScafctl(t, "validate", "--strict", "-f", relPath)
+			require.Equal(t, 0, valCode, "validate --strict failed for %s: stdout=%s stderr=%s", relPath, valOut, valErr)
+
+			testOut, testErr, testCode := runScafctl(t, "test", "-f", relPath)
+			require.Equal(t, 0, testCode, "functional tests failed for %s: stdout=%s stderr=%s", relPath, testOut, testErr)
+		})
+	}
+
+	t.Run("paginated-api-export sends initial per_page=50 across multiple pages", func(t *testing.T) {
+		t.Parallel()
+
+		// Simulate an API that defaults to 20 records when per_page is omitted.
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("env") != "prod" {
+				http.Error(w, "missing env query parameter", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Query().Get("per_page") != "50" {
+				_, _ = fmt.Fprint(w, `{"items":[{"name":"default-only","tier":"tier-1","owner":"core","active":true}]}`)
+				return
+			}
+			switch r.URL.Query().Get("page") {
+			case "1":
+				var items []string
+				for i := 1; i <= 50; i++ {
+					items = append(items, fmt.Sprintf(`{"name":"svc-%02d","tier":"tier-1","owner":"core","active":true}`, i))
+				}
+				_, _ = fmt.Fprintf(w, `{"items":[%s]}`, strings.Join(items, ","))
+			case "2":
+				_, _ = fmt.Fprint(w, `{"items":[{"name":"svc-51","tier":"tier-1","owner":"core","active":true},{"name":"svc-52","tier":"tier-2","owner":"ops","active":true}]}`)
+			default:
+				_, _ = fmt.Fprint(w, `{"items":[]}`)
+			}
+		}))
+		defer srv.Close()
+
+		tmpDir := t.TempDir()
+		cfgPath := filepath.Join(tmpDir, "config.yaml")
+		require.NoError(t, os.WriteFile(cfgPath, []byte("httpClient:\n  allowPrivateIPs: true\n"), 0o600))
+
+		solPath := filepath.Join(findProjectRoot(), "examples/solutions/paginated-api-export/solution.yaml")
+		stdout, stderr, exitCode := runScafctlInDir(t, tmpDir,
+			"--config", cfgPath,
+			"run", "solution", "-f", solPath,
+			"-r", "baseUrl="+srv.URL,
+			"-r", "endpointPath=/v1/services?env=prod",
+			"-o", "json",
+		)
+		require.Equal(t, 0, exitCode, "paginated-api-export multi-page run failed: stdout=%s stderr=%s", stdout, stderr)
+
+		exported, err := os.ReadFile(filepath.Join(tmpDir, "exports/services.json"))
+		require.NoError(t, err)
+		assert.Contains(t, string(exported), `"exportedCount": 52`)
+		assert.Contains(t, string(exported), `"svc-01"`)
+		assert.Contains(t, string(exported), `"svc-52"`)
+	})
+
+	t.Run("paginated-api-export overrides conflicting per_page=20 across multiple pages", func(t *testing.T) {
+		t.Parallel()
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("env") != "prod" {
+				http.Error(w, "missing env query parameter", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			// Simulate an API honoring the first per_page query value.
+			firstPerPage := ""
+			if vals := r.URL.Query()["per_page"]; len(vals) > 0 {
+				firstPerPage = vals[0]
+			}
+			if firstPerPage != "50" {
+				var items []string
+				for i := 1; i <= 20; i++ {
+					items = append(items, fmt.Sprintf(`{"name":"trunc-%02d","tier":"tier-1","owner":"core","active":true}`, i))
+				}
+				_, _ = fmt.Fprintf(w, `{"items":[%s]}`, strings.Join(items, ","))
+				return
+			}
+			switch r.URL.Query().Get("page") {
+			case "1":
+				var items []string
+				for i := 1; i <= 50; i++ {
+					items = append(items, fmt.Sprintf(`{"name":"svc-%02d","tier":"tier-1","owner":"core","active":true}`, i))
+				}
+				_, _ = fmt.Fprintf(w, `{"items":[%s]}`, strings.Join(items, ","))
+			case "2":
+				_, _ = fmt.Fprint(w, `{"items":[{"name":"svc-51","tier":"tier-1","owner":"core","active":true},{"name":"svc-52","tier":"tier-2","owner":"ops","active":true}]}`)
+			default:
+				_, _ = fmt.Fprint(w, `{"items":[]}`)
+			}
+		}))
+		defer srv.Close()
+
+		tmpDir := t.TempDir()
+		cfgPath := filepath.Join(tmpDir, "config.yaml")
+		require.NoError(t, os.WriteFile(cfgPath, []byte("httpClient:\n  allowPrivateIPs: true\n"), 0o600))
+
+		solPath := filepath.Join(findProjectRoot(), "examples/solutions/paginated-api-export/solution.yaml")
+		stdout, stderr, exitCode := runScafctlInDir(t, tmpDir,
+			"--config", cfgPath,
+			"run", "solution", "-f", solPath,
+			"-r", "baseUrl="+srv.URL,
+			"-r", "endpointPath=/v1/services?env=prod&per_page=20&page=3",
+			"-o", "json",
+		)
+		require.Equal(t, 0, exitCode, "paginated-api-export per_page override run failed: stdout=%s stderr=%s", stdout, stderr)
+
+		exported, err := os.ReadFile(filepath.Join(tmpDir, "exports/services.json"))
+		require.NoError(t, err)
+		assert.Contains(t, string(exported), `"exportedCount": 52`)
+		assert.Contains(t, string(exported), `"svc-01"`)
+		assert.Contains(t, string(exported), `"svc-52"`)
+	})
+
+	t.Run("paginated-api-export fails when pagination exhausts maxPages without stopWhen", func(t *testing.T) {
+		t.Parallel()
+
+		// Return 50 items on every page so 20 pages complete without triggering stopWhen.
+		var items []string
+		for i := 1; i <= 50; i++ {
+			items = append(items, fmt.Sprintf(`{"name":"svc-%02d","tier":"tier-1","owner":"core","active":true}`, i))
+		}
+		fullPage := fmt.Sprintf(`{"items":[%s]}`, strings.Join(items, ","))
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, fullPage)
+		}))
+		defer srv.Close()
+
+		tmpDir := t.TempDir()
+		cfgPath := filepath.Join(tmpDir, "config.yaml")
+		require.NoError(t, os.WriteFile(cfgPath, []byte("httpClient:\n  allowPrivateIPs: true\n"), 0o600))
+
+		solPath := filepath.Join(findProjectRoot(), "examples/solutions/paginated-api-export/solution.yaml")
+		_, stderr, exitCode := runScafctlInDir(t, tmpDir,
+			"--config", cfgPath,
+			"run", "solution", "-f", solPath,
+			"-r", "baseUrl="+srv.URL,
+			"-o", "json",
+		)
+		assert.NotEqual(t, 0, exitCode, "exhausted 20-page pagination must fail instead of writing truncated exports")
+		assert.Contains(t, stderr, "maxPages (20)")
+		assert.NoFileExists(t, filepath.Join(tmpDir, "exports/services.json"))
+		assert.NoFileExists(t, filepath.Join(tmpDir, "exports/services.yaml"))
+	})
 }
 
 func TestIntegration_GetExamples_Get_UniqueNameShowsContent(t *testing.T) {

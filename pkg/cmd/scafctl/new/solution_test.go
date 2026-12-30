@@ -70,6 +70,11 @@ func TestCommandSolution_EmbedderBinaryName(t *testing.T) {
 
 	assert.Contains(t, cmd.Long, "mycli new solution")
 	assert.NotContains(t, cmd.Long, "scafctl new solution")
+
+	fromExampleFlag := cmd.Flags().Lookup("from-example")
+	require.NotNil(t, fromExampleFlag)
+	assert.Contains(t, fromExampleFlag.Usage, "mycli get examples")
+	assert.NotContains(t, fromExampleFlag.Usage, "scafctl get examples")
 }
 
 func TestCommandSolution_Flags(t *testing.T) {
@@ -88,6 +93,7 @@ func TestCommandSolution_Flags(t *testing.T) {
 		{"version flag", "version", ""},
 		{"features flag", "features", ""},
 		{"providers flag", "providers", ""},
+		{"from-example flag", "from-example", ""},
 		{"output-file flag", "output-file", ""},
 		{"output format flag", "output", "auto"},
 		{"interactive flag", "interactive", "false"},
@@ -283,6 +289,190 @@ func TestCommandSolution_Execution(t *testing.T) {
 		cmdQuiet.SetArgs([]string{"quiet-app", "-d", "Quiet", "-o", "quiet"})
 		require.NoError(t, cmdQuiet.Execute())
 		assert.Empty(t, out.String())
+	})
+}
+
+func TestCommandSolution_FromExample(t *testing.T) {
+	t.Parallel()
+
+	t.Run("bootstraps starter example without name or description", func(t *testing.T) {
+		t.Parallel()
+		cliParams := settings.NewCliParams()
+		ioStreams, out, _ := terminal.NewTestIOStreams()
+
+		cmd := CommandSolution(cliParams, ioStreams, "scafctl/new")
+		cmd.SetArgs([]string{"--from-example", "render-config"})
+
+		require.NoError(t, cmd.Execute())
+		assert.Contains(t, out.String(), "name: render-config")
+		assert.Contains(t, out.String(), "# Starter Recipe: Render Typed Config")
+	})
+
+	t.Run("applies name, description, version overrides and writes output file", func(t *testing.T) {
+		t.Parallel()
+		cliParams := settings.NewCliParams()
+		ioStreams, out, _ := terminal.NewTestIOStreams()
+		outFile := filepath.Join(t.TempDir(), "custom-render.yaml")
+
+		cmd := CommandSolution(cliParams, ioStreams, "scafctl/new")
+		cmd.SetArgs([]string{
+			"custom-render",
+			"--from-example", "render-config",
+			"-d", "Custom config generator",
+			"--version", "2.0.0",
+			"--output-file", outFile,
+			"-o", "json",
+		})
+
+		require.NoError(t, cmd.Execute())
+		var got SolutionScaffoldOutput
+		require.NoError(t, json.Unmarshal(out.Bytes(), &got))
+		assert.Equal(t, "custom-render", got.Name)
+		assert.Equal(t, "./custom-render.yaml", got.Filename)
+		assert.Equal(t, outFile, got.OutputFile)
+		assert.Contains(t, got.Features, "parameters")
+		assert.Contains(t, got.Features, "actions")
+		assert.Contains(t, strings.Join(got.NextSteps, "\n"), outFile)
+
+		data, err := os.ReadFile(outFile)
+		require.NoError(t, err)
+		assert.Contains(t, string(data), "name: custom-render")
+		assert.Contains(t, string(data), "description: Custom config generator")
+		assert.Contains(t, string(data), `version: "2.0.0"`)
+	})
+
+	t.Run("embedder binary name flows into nextSteps and not-found hint", func(t *testing.T) {
+		t.Parallel()
+		cliParams := settings.NewCliParams()
+		cliParams.BinaryName = "mycli"
+
+		ioStreams, out, _ := terminal.NewTestIOStreams()
+		cmd := CommandSolution(cliParams, ioStreams, "mycli/new")
+		cmd.SetArgs([]string{"--from-example", "parallel-repo-checks", "-o", "json"})
+		require.NoError(t, cmd.Execute())
+
+		var got SolutionScaffoldOutput
+		require.NoError(t, json.Unmarshal(out.Bytes(), &got))
+		assert.Equal(t, "./actions.yaml", got.Filename)
+		require.NotEmpty(t, got.NextSteps)
+		assert.Contains(t, strings.Join(got.NextSteps, "\n"), "mycli run action")
+		assert.NotContains(t, strings.Join(got.NextSteps, "\n"), "scafctl")
+
+		ioStreamsErr, _, errOut := terminal.NewTestIOStreams()
+		cmdErr := CommandSolution(cliParams, ioStreamsErr, "mycli/new")
+		cmdErr.SetArgs([]string{"--from-example", "does-not-exist-xyz"})
+		err := cmdErr.Execute()
+		require.Error(t, err)
+		assert.Equal(t, exitcode.FileNotFound, exitcode.GetCode(err))
+		assert.Contains(t, errOut.String(), "Run 'mycli get examples' to list available examples.")
+		assert.NotContains(t, errOut.String(), "scafctl")
+
+		// Mounted subtree CommandPrefix flows into --from-example flag usage, hints, and nextSteps.
+		mountedParams := settings.NewCliParams()
+		mountedParams.BinaryName = "acme"
+		mountedParams.CommandPrefix = []string{"platform"}
+		ioMounted, outMounted, _ := terminal.NewTestIOStreams()
+		cmdMounted := CommandSolution(mountedParams, ioMounted, "acme/platform/new")
+		assert.Contains(t, cmdMounted.Flags().Lookup("from-example").Usage, "acme platform get examples")
+		cmdMounted.SetArgs([]string{"--from-example", "render-config", "-o", "json"})
+		require.NoError(t, cmdMounted.Execute())
+		var mountedGot SolutionScaffoldOutput
+		require.NoError(t, json.Unmarshal(outMounted.Bytes(), &mountedGot))
+		assert.Contains(t, strings.Join(mountedGot.NextSteps, "\n"), "acme platform validate -f ./render-config.yaml")
+
+		ioMountedErr, _, errMountedBuf := terminal.NewTestIOStreams()
+		cmdMountedNotFound := CommandSolution(mountedParams, ioMountedErr, "acme/platform/new")
+		cmdMountedNotFound.SetArgs([]string{"--from-example", "   "})
+		err = cmdMountedNotFound.Execute()
+		require.Error(t, err)
+		assert.Equal(t, exitcode.FileNotFound, exitcode.GetCode(err))
+		assert.Contains(t, errMountedBuf.String(), "Run 'acme platform get examples' to list available examples.")
+	})
+
+	t.Run("rejects conflicting flags and invalid examples", func(t *testing.T) {
+		t.Parallel()
+
+		cases := []struct {
+			name            string
+			args            []string
+			withTempOutFile bool
+			wantCode        int
+			wantErr         string
+		}{
+			{
+				name:     "conflicts with --features",
+				args:     []string{"--from-example", "render-config", "--features", "resolvers"},
+				wantCode: exitcode.InvalidInput,
+				wantErr:  "cannot be combined with --features",
+			},
+			{
+				name:     "conflicts with --providers",
+				args:     []string{"--from-example", "render-config", "--providers", "exec"},
+				wantCode: exitcode.InvalidInput,
+				wantErr:  "cannot be combined with --providers",
+			},
+			{
+				name:     "conflicts with -i",
+				args:     []string{"--from-example", "render-config", "-i"},
+				wantCode: exitcode.InvalidInput,
+				wantErr:  "cannot be combined with -i/--interactive",
+			},
+			{
+				name:     "ambiguous example query",
+				args:     []string{"--from-example", "hello-world"},
+				wantCode: exitcode.InvalidInput,
+				wantErr:  "ambiguous example query",
+			},
+			{
+				name:     "path traversal rejected",
+				args:     []string{"--from-example", "../../etc/passwd"},
+				wantCode: exitcode.InvalidInput,
+				wantErr:  "must not contain '..'",
+			},
+			{
+				name:     "non-solution example rejected",
+				args:     []string{"--from-example", "catalog/native-auth.yaml"},
+				wantCode: exitcode.InvalidInput,
+				wantErr:  "not a Solution document",
+			},
+			{
+				name:     "multi-file example rejected",
+				args:     []string{"--from-example", "compose-demo"},
+				wantCode: exitcode.InvalidInput,
+				wantErr:  "requires companion files",
+			},
+			{
+				name:            "multi-file category-level template-render rejected without writing output file",
+				args:            []string{"--from-example", "template-render"},
+				withTempOutFile: true,
+				wantCode:        exitcode.InvalidInput,
+				wantErr:         "requires companion files",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				cliParams := settings.NewCliParams()
+				ioStreams, _, errOut := terminal.NewTestIOStreams()
+				cmd := CommandSolution(cliParams, ioStreams, "scafctl/new")
+				args := append([]string(nil), tc.args...)
+				var outFile string
+				if tc.withTempOutFile {
+					outFile = filepath.Join(t.TempDir(), "local.yaml")
+					args = append(args, "--output-file", outFile)
+				}
+				cmd.SetArgs(args)
+
+				err := cmd.Execute()
+				require.Error(t, err)
+				assert.Equal(t, tc.wantCode, exitcode.GetCode(err))
+				assert.Contains(t, errOut.String(), tc.wantErr)
+				if outFile != "" {
+					assert.NoFileExists(t, outFile)
+				}
+			})
+		}
 	})
 }
 

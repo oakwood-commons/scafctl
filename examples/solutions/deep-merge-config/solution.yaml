@@ -1,0 +1,177 @@
+# Starter Recipe: Deep-Merge Config Files
+#
+# Replaces recursive jq/yq merge scripts and manual .bak copy logic with
+# format-aware file merges (JSON, YAML, and deduplicated lines) plus automatic
+# .bak backups on mutation.
+#
+# Bootstrap a local copy:
+#   scafctl new solution my-merge --from-example deep-merge-config --output-file my-merge.yaml
+#
+# Run locally:
+#   scafctl run solution -f my-merge.yaml
+#   scafctl run solution -f my-merge.yaml -r serviceName=orders-api -r otelEndpoint=http://otel:4317
+
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: deep-merge-config
+  version: 1.0.0
+  displayName: Deep-Merge Config Files
+  category: solutions
+  tags:
+    - starter
+    - file
+    - merge
+    - backup
+  description: >-
+    Deep-merge JSON, YAML, and line-based config files with automatic .bak
+    backups and skip-if-present override files, replacing jq and yq scripts.
+
+spec:
+  resolvers:
+    serviceName:
+      description: Service name merged into application settings
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: serviceName
+              default: platform-api
+
+    otelEndpoint:
+      description: OpenTelemetry collector endpoint merged into settings
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: otelEndpoint
+              default: https://otel.example.com:4317
+
+    # Customize the JSON keys merged into config/settings.json.
+    jsonPatch:
+      description: Structured JSON fragment deep-merged into config/settings.json
+      type: object
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: |
+                {
+                  "service": _.serviceName,
+                  "telemetry": {
+                    "enabled": true,
+                    "endpoint": _.otelEndpoint
+                  }
+                }
+
+    # Customize the YAML keys merged into config/app.yaml.
+    yamlPatch:
+      description: Structured YAML fragment deep-merged into config/app.yaml
+      type: object
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: |
+                {
+                  "app": {
+                    "name": _.serviceName,
+                    "metrics": true
+                  },
+                  "logging": {
+                    "format": "json"
+                  }
+                }
+
+  workflow:
+    actions:
+      mergeJsonSettings:
+        description: Deep-merge telemetry settings into config/settings.json with .bak backup
+        provider: file
+        inputs:
+          operation: merge
+          path: config/settings.json
+          format: json
+          createDirs: true
+          backup: true
+          content:
+            rslvr: jsonPatch
+
+      mergeYamlConfig:
+        description: Deep-merge runtime settings into config/app.yaml with .bak backup
+        provider: file
+        inputs:
+          operation: merge
+          path: config/app.yaml
+          format: yaml
+          createDirs: true
+          backup: true
+          content:
+            rslvr: yamlPatch
+
+      mergeIgnoreLines:
+        description: Append deduplicated ignore patterns to .gitignore
+        provider: file
+        inputs:
+          operation: merge
+          path: .gitignore
+          format: lines
+          createDirs: true
+          backup: true
+          content: |
+            *.bak
+            .cache/
+            dist/
+
+      seedLocalOverride:
+        description: Write a starter local override file only if one does not already exist
+        provider: file
+        inputs:
+          operation: write
+          path: config/local.override.yaml
+          createDirs: true
+          onConflict: skip
+          content: |
+            # Local developer overrides (left untouched once created)
+            debug: true
+
+  testing:
+    cases:
+      creates-on-clean-dir:
+        description: Verify merge actions create missing config files cleanly
+        command: [run, solution]
+        args: ["-o", "json"]
+        tags: [smoke]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __files["config/settings.json"].exists
+          - expression: __files["config/settings.json"].content.contains("platform-api")
+          - expression: __files["config/app.yaml"].exists
+          - expression: '__files["config/app.yaml"].content.contains("metrics: true")'
+          - expression: __files[".gitignore"].content.contains("*.bak")
+          - expression: __files["config/local.override.yaml"].exists
+
+      preserves-existing-keys-and-creates-backups:
+        description: Verify existing keys survive deep merge, .bak backups are created, and skip leaves overrides intact
+        command: [run, solution]
+        args: ["-r", "serviceName=orders-api", "-o", "json"]
+        init:
+          - command: |
+              mkdir -p config
+              printf '{"existingKey":"keep-me","telemetry":{"sampleRate":0.5}}\n' > config/settings.json
+              printf 'app:\n  owner: core-team\n' > config/app.yaml
+              printf 'custom=1\n' > config/local.override.yaml
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.actions.mergeJsonSettings.results.status == "updated"
+          - expression: __files["config/settings.json.bak"].exists
+          - expression: __files["config/settings.json"].content.contains("keep-me")
+          - expression: __files["config/settings.json"].content.contains("0.5")
+          - expression: __files["config/settings.json"].content.contains("orders-api")
+          - expression: __files["config/app.yaml.bak"].exists
+          - expression: __files["config/app.yaml"].content.contains("core-team")
+          - expression: __files["config/app.yaml"].content.contains("orders-api")
+          - expression: __output.actions.seedLocalOverride.results.status == "skipped"

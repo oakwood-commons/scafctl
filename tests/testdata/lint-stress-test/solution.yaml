@@ -1,5 +1,5 @@
 # Lint stress-test solution -- intentionally triggers many lint rules.
-# Run: scafctl lint -f examples/solutions/lint-stress-test/solution.yaml
+# Run: scafctl lint -f tests/testdata/lint-stress-test/solution.yaml
 #
 # Rules NOT triggered here (require special setups):
 #   resolver-cycle          -- cycles prevent solution loading entirely

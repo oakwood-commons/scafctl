@@ -1,0 +1,207 @@
+# Starter Recipe: Parallel Repo Checks (actions.yaml)
+#
+# Replaces ad-hoc Makefile/bash CI wrappers with a portable actions.yaml DAG:
+#   - Embedded POSIX shell (shell: auto) runs identically on Linux, macOS, and Windows
+#   - Independent checks (lint, test, audit) run in parallel after setup
+#   - Conditional execution skips optional steps cleanly
+#   - workflow.finally verifies recipe ownership and removes the unique scratch directory
+#
+# Bootstrap a local copy:
+#   scafctl new solution --from-example parallel-repo-checks --output-file actions.yaml
+#
+# Run locally (auto-discovers ./actions.yaml):
+#   scafctl run action
+#   scafctl run action -r audit=false
+
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: parallel-repo-checks
+  version: 1.0.0
+  displayName: Parallel Repo Checks
+  category: solutions
+  tags:
+    - starter
+    - actions
+    - parallel
+    - finally
+  description: >-
+    Portable actions.yaml CI workflow running parallel embedded-shell checks
+    with conditional steps and guaranteed finally cleanup.
+
+bundle:
+  plugins:
+    - name: directory
+      kind: provider
+      version: latest
+    - name: exec
+      kind: provider
+      version: latest
+
+spec:
+  resolvers:
+    scratchDir:
+      description: Uniquely generated, recipe-owned temporary directory removed in finally
+      type: string
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              operation: render
+              name: scratch-dir
+              template: ".repo-checks-tmp-{{ uuidv4 }}"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "__self != '' && __self != '.' && !__self.startsWith('/') && !__self.contains('..') && __self.startsWith('.repo-checks-tmp-')"
+              message: "scratchDir must be a unique recipe-owned relative directory"
+
+    scratchOwnerMarker:
+      description: Ownership marker file written inside the freshly created scratch directory
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "_.scratchDir + '/.repo-checks-owner'"
+
+    runAudit:
+      description: Whether to run the optional security audit step
+      type: bool
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: audit
+              default: true
+
+  workflow:
+    actions:
+      prepareScratch:
+        description: Create a fresh recipe-owned scratch directory and ownership marker
+        provider: exec
+        inputs:
+          shell: auto
+          env:
+            SCRATCH_DIR:
+              rslvr: scratchDir
+          command: |
+            mkdir "$SCRATCH_DIR"
+            printf 'parallel-repo-checks\n' > "$SCRATCH_DIR/.repo-checks-owner"
+
+      lint:
+        description: Run linter check in the embedded POSIX shell
+        provider: exec
+        dependsOn:
+          - prepareScratch
+        inputs:
+          shell: auto
+          env:
+            SCRATCH_DIR:
+              rslvr: scratchDir
+          command: |
+            printf 'lint=ok\n' > "$SCRATCH_DIR/lint.report"
+            echo "Lint checks passed"
+
+      test:
+        description: Run test check in parallel with lint
+        provider: exec
+        dependsOn:
+          - prepareScratch
+        inputs:
+          shell: auto
+          env:
+            SCRATCH_DIR:
+              rslvr: scratchDir
+          command: |
+            printf 'tests=ok\n' > "$SCRATCH_DIR/test.report"
+            echo "Unit tests passed"
+
+      audit:
+        description: Run optional audit check when audit=true
+        provider: exec
+        dependsOn:
+          - prepareScratch
+        when:
+          expr: "_.runAudit"
+        inputs:
+          shell: auto
+          env:
+            SCRATCH_DIR:
+              rslvr: scratchDir
+          command: |
+            printf 'audit=ok\n' > "$SCRATCH_DIR/audit.report"
+            echo "Security audit passed"
+
+      summary:
+        description: Report overall check status after parallel steps complete
+        provider: message
+        dependsOn:
+          - lint
+          - test
+          - audit
+        inputs:
+          type: success
+          message:
+            expr: "'Checks passed: lint=' + string(__actions.lint.results.exitCode) + ', test=' + string(__actions.test.results.exitCode)"
+
+    finally:
+      verifyScratchOwner:
+        description: Confirm the scratch directory carries this recipe's ownership marker before removal
+        provider: file
+        inputs:
+          operation: exists
+          path:
+            rslvr: scratchOwnerMarker
+
+      cleanupScratch:
+        description: Remove the recipe-owned temporary scratch directory after verifying ownership
+        provider: directory
+        dependsOn:
+          - verifyScratchOwner
+        when:
+          expr: "__actions.prepareScratch.status == 'succeeded' && __actions.verifyScratchOwner.results.exists == true"
+        inputs:
+          operation: rmdir
+          path:
+            rslvr: scratchDir
+          force: true
+
+      cleanupNotice:
+        description: Log scratch cleanup completion
+        provider: message
+        dependsOn:
+          - cleanupScratch
+        inputs:
+          type: info
+          message:
+            expr: "'Cleaned temporary directory ' + _.scratchDir"
+
+  testing:
+    cases:
+      parallel-checks-and-cleanup:
+        description: Verify parallel checks pass and finally removes the scratch directory
+        command: [run, solution]
+        args: ["-o", "json"]
+        tags: [smoke]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.actions.lint.status == "succeeded"
+          - expression: __output.actions.test.status == "succeeded"
+          - expression: __output.actions.audit.status == "succeeded"
+          - expression: __output.actions.verifyScratchOwner.status == "succeeded"
+          - expression: __output.actions.cleanupScratch.status == "succeeded"
+          - expression: 'size(__files.filter(k, k.startsWith(".repo-checks-tmp-"))) == 0'
+
+      skip-optional-audit:
+        description: Verify audit action is skipped when audit=false while cleanup still runs
+        command: [run, solution]
+        args: ["-r", "audit=false", "-o", "json"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.actions.lint.status == "succeeded"
+          - expression: __output.actions.test.status == "succeeded"
+          - expression: __output.actions.audit.status == "skipped"
+          - expression: __output.actions.cleanupScratch.status == "succeeded"

@@ -48,17 +48,34 @@ var EmbeddedExamples = examplefiles.FS
 // live under examples/ are intentionally excluded from the listing.
 const solutionKind = "Solution"
 
-// genericSolutionBasename is the conventional filename (without YAML extension)
-// used by directory-backed examples (<category>/<slug>/solution.yaml). When an
-// example file uses this generic name inside a subdirectory, its lookup slug is
-// derived from the enclosing directory name rather than "solution".
-const genericSolutionBasename = "solution"
+// genericSolutionBasename and genericActionsBasename are the conventional
+// filenames (without YAML extension) used by directory-backed examples
+// (<category>/<slug>/solution.yaml or <category>/<slug>/actions.yaml). When an
+// example file uses either generic name inside a subdirectory, its lookup slug
+// is derived from the enclosing directory name rather than the filename.
+const (
+	genericSolutionBasename = "solution"
+	genericActionsBasename  = "actions"
+)
 
-// tutorialsPayloadDir holds tutorial lab YAML fixtures embedded for the
-// tutorials catalog solution. Scan skips this subtree so payload fixtures do
-// not duplicate runnable example names while exact-path Read/MatchExamples
-// lookups still resolve files inside it.
-const tutorialsPayloadDir = "solutions/tutorials/files"
+// tutorialsDir and cookbooksDir hold catalog-materialized tutorial and
+// cookbook bundles embedded in the example tree. Scan skips both subtrees so
+// catalog lab fixtures do not clutter `get examples` while exact-path
+// Read/MatchExamples lookups continue to resolve files inside them.
+const (
+	tutorialsDir = "solutions/tutorials"
+	cookbooksDir = "solutions/cookbooks"
+)
+
+func isExcludedScanSubtree(relPath string) bool {
+	return relPath == tutorialsDir || strings.HasPrefix(relPath, tutorialsDir+"/") ||
+		relPath == cookbooksDir || strings.HasPrefix(relPath, cookbooksDir+"/")
+}
+
+func isGenericSolutionBasename(base string) bool {
+	return strings.EqualFold(base, genericSolutionBasename) ||
+		strings.EqualFold(base, genericActionsBasename)
+}
 
 // Example represents a runnable example solution in the listing. Fields are
 // sourced from the solution's own metadata block (not the filename), so the
@@ -100,22 +117,25 @@ type exampleMeta struct {
 
 // Scan walks the examples filesystem and returns matching example solutions.
 // Only kind: Solution files are returned; non-solution YAML (configs, partials,
-// templates) is skipped. If category is non-empty, only examples in that
-// category are returned. Metadata is read from each solution's own metadata
-// block.
+// templates) and excluded tutorial/cookbook subtrees are skipped. If category
+// is non-empty, only examples in that category are returned. Metadata is read
+// from each solution's own metadata block.
 func Scan(category string) ([]Example, error) {
 	examplesFS, root, err := getExamplesFS()
 	if err != nil {
 		return nil, err
 	}
+	return scanFromFS(examplesFS, root, category)
+}
 
+func scanFromFS(examplesFS fs.FS, root, category string) ([]Example, error) {
 	var items []Example
-	err = fs.WalkDir(examplesFS, root, func(fpath string, d fs.DirEntry, walkErr error) error {
+	err := fs.WalkDir(examplesFS, root, func(fpath string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if d.IsDir() {
-			if relFromRoot(fpath, root) == tutorialsPayloadDir {
+			if isExcludedScanSubtree(relFromRoot(fpath, root)) {
 				return fs.SkipDir
 			}
 			return nil
@@ -128,7 +148,7 @@ func Scan(category string) ([]Example, error) {
 
 		relPath := relFromRoot(fpath, root)
 
-		if strings.HasPrefix(relPath, tutorialsPayloadDir+"/") {
+		if isExcludedScanSubtree(relPath) {
 			return nil
 		}
 
@@ -329,11 +349,12 @@ func stripYAMLExt(p string) string {
 }
 
 // canonicalExamplePath strips .yaml/.yml from relPath, and when the resulting
-// basename is "solution" inside a subdirectory (<dir>/solution.yaml), returns
-// <dir> so directory-backed solutions are keyed by their folder slug.
+// basename is "solution" or "actions" inside a subdirectory
+// (<dir>/solution.yaml or <dir>/actions.yaml), returns <dir> so
+// directory-backed solutions are keyed by their folder slug.
 func canonicalExamplePath(relPath string) string {
 	stripped := stripYAMLExt(relPath)
-	if strings.EqualFold(path.Base(stripped), genericSolutionBasename) {
+	if isGenericSolutionBasename(path.Base(stripped)) {
 		if dir := path.Dir(stripped); dir != "." && dir != "" {
 			return dir
 		}
@@ -473,6 +494,371 @@ func Read(exPath string) (string, error) {
 	}
 
 	return string(content), nil
+}
+
+// CompanionFiles returns sorted companion file or subdirectory names located
+// alongside an example (or cross-category paths under examples/) that are
+// referenced by the entry file itself (such as resolvers.yaml, templates/, or
+// examples/actions/template-render/config.yaml.tmpl), excluding README.md,
+// embed.go, and unreferenced sibling examples.
+func CompanionFiles(exPath string) ([]string, error) {
+	examplesFS, root, err := getExamplesFS()
+	if err != nil {
+		return nil, err
+	}
+	return companionFilesFromFS(examplesFS, root, exPath)
+}
+
+func companionFilesFromFS(examplesFS fs.FS, root, exPath string) ([]string, error) {
+	slashed := strings.ReplaceAll(filepath.ToSlash(exPath), "\\", "/")
+	if isUnsafeExamplePath(slashed) {
+		return nil, ErrPathTraversal
+	}
+	cleanPath := path.Clean(slashed)
+	if cleanPath == "." || cleanPath == "" {
+		return nil, fmt.Errorf("reading example %q: %w", exPath, fs.ErrNotExist)
+	}
+
+	entryBytes, err := fs.ReadFile(examplesFS, path.Join(root, cleanPath))
+	if err != nil {
+		return nil, fmt.Errorf("reading example %q: %w", cleanPath, err)
+	}
+	refs := collectExampleRefs(entryBytes)
+
+	dir := path.Dir(cleanPath)
+	entries, err := fs.ReadDir(examplesFS, path.Join(root, dir))
+	if err != nil {
+		return nil, fmt.Errorf("reading example directory %q: %w", dir, err)
+	}
+
+	entryBase := path.Base(cleanPath)
+	seen := make(map[string]bool)
+	var companions []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == entryBase || strings.EqualFold(name, "README.md") || (dir == "." && name == "embed.go") {
+			continue
+		}
+		if !referencesSibling(refs, dir, name, entry.IsDir()) {
+			continue
+		}
+		if entry.IsDir() {
+			name += "/"
+		}
+		if !seen[name] {
+			seen[name] = true
+			companions = append(companions, name)
+		}
+	}
+
+	for _, ref := range collectExplicitExamplesRefs(examplesFS, root, cleanPath, dir, entryBase, refs.allScalars) {
+		if !seen[ref] {
+			seen[ref] = true
+			companions = append(companions, ref)
+		}
+	}
+
+	sort.Strings(companions)
+	return companions, nil
+}
+
+type exampleRefs struct {
+	allScalars  []string
+	pathScalars []string
+}
+
+func collectExampleRefs(raw []byte) exampleRefs {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		s := string(raw)
+		return exampleRefs{allScalars: []string{s}, pathScalars: []string{s}}
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
+		return exampleRefs{}
+	}
+	root := doc.Content[0]
+	var refs exampleRefs
+	if root.Kind != yaml.MappingNode {
+		collectAllScalars(root, &refs.allScalars, nil)
+		return refs
+	}
+
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		key := root.Content[i].Value
+		val := root.Content[i+1]
+		switch key {
+		case "compose":
+			collectAllScalars(val, &refs.allScalars, &refs.pathScalars)
+		case "bundle":
+			if val.Kind == yaml.MappingNode {
+				for j := 0; j+1 < len(val.Content); j += 2 {
+					if val.Content[j].Value == "include" {
+						collectAllScalars(val.Content[j+1], &refs.allScalars, &refs.pathScalars)
+					}
+				}
+			}
+		case "state", "spec":
+			collectSpecRefs(val, &refs, false)
+		}
+	}
+	return refs
+}
+
+func collectAllScalars(n *yaml.Node, allScalars, pathScalars *[]string) {
+	if n == nil {
+		return
+	}
+	if n.Kind == yaml.ScalarNode && n.Value != "" {
+		if allScalars != nil {
+			*allScalars = append(*allScalars, n.Value)
+		}
+		if pathScalars != nil {
+			*pathScalars = append(*pathScalars, n.Value)
+		}
+	}
+	for _, child := range n.Content {
+		collectAllScalars(child, allScalars, pathScalars)
+	}
+}
+
+func collectSpecRefs(n *yaml.Node, refs *exampleRefs, inPathField bool) {
+	if n == nil {
+		return
+	}
+	switch n.Kind {
+	case yaml.MappingNode:
+		isStatic := mappingScalarEquals(n, "provider", "static")
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			key := n.Content[i].Value
+			val := n.Content[i+1]
+			if isIgnoredSpecKey(key) || (isStatic && key == "inputs") {
+				continue
+			}
+			collectSpecRefs(val, refs, isPathSpecKey(key))
+		}
+	case yaml.SequenceNode:
+		for _, child := range n.Content {
+			collectSpecRefs(child, refs, inPathField)
+		}
+	case yaml.ScalarNode:
+		if n.Value != "" {
+			refs.allScalars = append(refs.allScalars, n.Value)
+			if inPathField {
+				refs.pathScalars = append(refs.pathScalars, n.Value)
+			}
+		}
+	case yaml.DocumentNode, yaml.AliasNode:
+		for _, child := range n.Content {
+			collectSpecRefs(child, refs, inPathField)
+		}
+	}
+}
+
+func mappingScalarEquals(m *yaml.Node, key, want string) bool {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key && m.Content[i+1].Kind == yaml.ScalarNode {
+			return m.Content[i+1].Value == want
+		}
+	}
+	return false
+}
+
+func isIgnoredSpecKey(key string) bool {
+	switch key {
+	case "description", "displayName", "provider", "kind", "type",
+		"alias", "dependsOn", "key", "name", "operation",
+		"rslvr", "scrt", "tkn":
+		return true
+	default:
+		return false
+	}
+}
+
+func isPathSpecKey(key string) bool {
+	switch key {
+	case "path", "basePath", "source", "files", "snapshot",
+		"workingDir", "cwd", "dir":
+		return true
+	default:
+		return false
+	}
+}
+
+func collectExplicitExamplesRefs(examplesFS fs.FS, root, cleanPath, dir, entryBase string, scalars []string) []string {
+	var refs []string
+	for _, raw := range scalars {
+		s := strings.ReplaceAll(raw, "\\", "/")
+		for i := 0; i < len(s); i++ {
+			if i > 0 && !isPathTokenStartBoundary(s[i-1]) {
+				continue
+			}
+			var rest string
+			switch {
+			case strings.HasPrefix(s[i:], "./examples/"):
+				rest = s[i+len("./examples/"):]
+			case strings.HasPrefix(s[i:], "examples/"):
+				rest = s[i+len("examples/"):]
+			default:
+				continue
+			}
+
+			end := 0
+			for end < len(rest) && !isPathTokenEndBoundary(rest[end]) {
+				end++
+			}
+			rel := strings.TrimRight(rest[:end], "/")
+			for strings.ContainsAny(rel, "*?[") {
+				rel = path.Dir(rel)
+			}
+			if rel == "" || rel == "." || isUnsafeExamplePath(rel) {
+				continue
+			}
+			rel = path.Clean(rel)
+			if rel == "." || rel == cleanPath || rel == "embed.go" || strings.EqualFold(path.Base(rel), "README.md") {
+				continue
+			}
+
+			info, err := fs.Stat(examplesFS, path.Join(root, rel))
+			if err != nil {
+				continue
+			}
+
+			if dir == "." || strings.HasPrefix(rel, dir+"/") {
+				sub := rel
+				if dir != "." {
+					sub = strings.TrimPrefix(rel, dir+"/")
+				}
+				child := sub
+				if idx := strings.IndexByte(sub, '/'); idx >= 0 {
+					child = sub[:idx]
+				}
+				if child == "" || child == entryBase || strings.EqualFold(child, "README.md") || (dir == "." && child == "embed.go") {
+					continue
+				}
+				childInfo, childErr := fs.Stat(examplesFS, path.Join(root, dir, child))
+				if childErr != nil {
+					continue
+				}
+				if childInfo.IsDir() {
+					refs = append(refs, child+"/")
+				} else {
+					refs = append(refs, child)
+				}
+				continue
+			}
+
+			if info.IsDir() {
+				refs = append(refs, rel+"/")
+			} else {
+				refs = append(refs, rel)
+			}
+		}
+	}
+	return refs
+}
+
+func referencesSibling(refs exampleRefs, dir, name string, isDir bool) bool {
+	examplesPrefix := "examples/"
+	if dir != "." {
+		examplesPrefix = "examples/" + dir + "/"
+	}
+
+	if isDir {
+		for _, raw := range refs.pathScalars {
+			cand := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+			cand = strings.TrimPrefix(cand, "./")
+			cand = strings.TrimPrefix(cand, examplesPrefix)
+			cand = strings.TrimRight(cand, "/")
+			if cand == name {
+				return true
+			}
+		}
+		prefixes := []string{
+			name + "/",
+			"./" + name + "/",
+			examplesPrefix + name + "/",
+			"./" + examplesPrefix + name + "/",
+		}
+		for _, raw := range refs.allScalars {
+			s := strings.ReplaceAll(raw, "\\", "/")
+			for _, prefix := range prefixes {
+				if hasPathTokenPrefix(s, prefix) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	tokens := []string{
+		name,
+		"./" + name,
+		examplesPrefix + name,
+		"./" + examplesPrefix + name,
+	}
+	for _, raw := range refs.allScalars {
+		s := strings.ReplaceAll(raw, "\\", "/")
+		for _, tok := range tokens {
+			if hasPathToken(s, tok) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasPathTokenPrefix(s, prefix string) bool {
+	for idx := 0; idx <= len(s)-len(prefix); {
+		pos := strings.Index(s[idx:], prefix)
+		if pos < 0 {
+			return false
+		}
+		start := idx + pos
+		if start == 0 || isPathTokenStartBoundary(s[start-1]) {
+			return true
+		}
+		idx = start + 1
+	}
+	return false
+}
+
+func hasPathToken(s, tok string) bool {
+	for idx := 0; idx <= len(s)-len(tok); {
+		pos := strings.Index(s[idx:], tok)
+		if pos < 0 {
+			return false
+		}
+		start := idx + pos
+		end := start + len(tok)
+		startOK := start == 0 || isPathTokenStartBoundary(s[start-1])
+		endOK := end == len(s) || isPathTokenEndBoundary(s[end])
+		if startOK && endOK {
+			return true
+		}
+		idx = start + 1
+	}
+	return false
+}
+
+func isPathTokenStartBoundary(b byte) bool {
+	switch b {
+	case ' ', '\t', '\n', '\r', '\'', '"', '`', '(', '[', '{', '=', ':', ',':
+		return true
+	default:
+		return false
+	}
+}
+
+func isPathTokenEndBoundary(b byte) bool {
+	switch b {
+	case ' ', '\t', '\n', '\r', '\'', '"', '`', ')', ']', '}', ',', ';':
+		return true
+	default:
+		return false
+	}
 }
 
 // Categories returns the sorted, de-duplicated list of example categories.

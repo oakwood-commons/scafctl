@@ -1,4 +1,4 @@
-# Run: scafctl run resolver -f examples/solutions/load-tolerant-compose/solution.yaml -o json
+# Run: scafctl run resolver -f tests/testdata/load-tolerant-compose/solution.yaml -o json
 #
 # Demonstrates the load-tolerant compose pattern: using propagateErrors: false
 # with the solution provider so that a missing or broken child solution degrades

@@ -1,0 +1,287 @@
+# Starter Recipe: Paginated API Export
+#
+# Replaces curl + jq + python3 pagination loops with declarative HTTP
+# pagination, CEL filtering/projection, deterministic sorting, and YAML/JSON
+# file exports.
+#
+# Bootstrap a local copy:
+#   scafctl new solution my-export --from-example paginated-api-export --output-file my-export.yaml
+#
+# Run locally:
+#   scafctl run solution -f my-export.yaml -r baseUrl=https://api.example.com -r tier=tier-1
+#   API_BASE_URL=https://api.example.com scafctl run solution -f my-export.yaml
+
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: paginated-api-export
+  version: 1.0.0
+  displayName: Paginated API Export
+  category: solutions
+  tags:
+    - starter
+    - http
+    - pagination
+    - cel
+  description: >-
+    Fetch paginated API results, filter and reshape records with CEL, and
+    export sorted YAML and JSON reports without curl or jq scripts.
+
+bundle:
+  plugins:
+    - name: env
+      kind: provider
+      version: latest
+
+spec:
+  resolvers:
+    baseUrl:
+      description: Base URL of the paginated REST API
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            continueOnError: true
+            inputs:
+              key: baseUrl
+          - provider: env
+            inputs:
+              operation: get
+              name: API_BASE_URL
+              default: https://api.example.com
+              raw: true
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              match: "^https?://.+"
+              message: "baseUrl must start with http:// or https://"
+
+    endpointPath:
+      description: API collection path appended to baseUrl
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: endpointPath
+              default: /v1/services
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              match: "^/."
+              message: "endpointPath must start with /"
+
+    apiUrl:
+      description: Full paginated REST API endpoint URL with initial page and per_page query parameters
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "regex.replace(_.baseUrl, '/+$', '') + _.endpointPath"
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: |
+                regex.match('([?&])page=[^&]*', __self)
+                  ? regex.replace(__self, '([?&])page=[^&]*', '${1}page=1')
+                  : __self + (__self.contains('?') ? (__self.endsWith('?') || __self.endsWith('&') ? '' : '&') : '?') + 'page=1'
+          - provider: cel
+            inputs:
+              expression: |
+                regex.match('([?&])per_page=[^&]*', __self)
+                  ? regex.replace(__self, '([?&])per_page=[^&]*', '${1}per_page=50')
+                  : __self + (__self.contains('?') ? (__self.endsWith('?') || __self.endsWith('&') ? '' : '&') : '?') + 'per_page=50'
+
+    tierFilter:
+      description: Optional service tier filter (all, tier-1, tier-2, tier-3)
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: tier
+              default: all
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "__self in ['all', 'tier-1', 'tier-2', 'tier-3']"
+              message: "tier must be one of: all, tier-1, tier-2, tier-3"
+
+    rawItems:
+      description: Accumulated items across all pages from the API
+      type: any
+      resolve:
+        with:
+          - provider: http
+            inputs:
+              url:
+                rslvr: apiUrl
+              method: GET
+              autoParseJson: true
+              acceptableStatusCodes: [200]
+              pagination:
+                strategy: pageNumber
+                pageParam: page
+                pageSizeParam: per_page
+                pageSize: 50
+                startPage: 1
+                maxPages: 20
+                collectPath: "body.items"
+                stopWhen: "size(body.items) < 50"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "!(__self.pages == 20 && __self.totalItems == 1000)"
+              message: "pagination reached maxPages (20) without observing a short page (<50 items); export may be truncated"
+
+    filteredServices:
+      description: Active services matching the selected tier, projected and sorted by name
+      type: array
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: |
+                sort.objects(
+                  _.rawItems.body
+                    .filter(item, item.active == true && (_.tierFilter == 'all' || item.tier == _.tierFilter))
+                    .map(item, {
+                      "name": item.name,
+                      "tier": item.tier,
+                      "owner": item.owner
+                    }),
+                  "name"
+                )
+
+    exportDocument:
+      description: Summary report structure ready for YAML and JSON serialization
+      type: object
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: |
+                {
+                  "tierFilter": _.tierFilter,
+                  "totalFetched": _.rawItems.totalItems,
+                  "exportedCount": size(_.filteredServices),
+                  "services": _.filteredServices
+                }
+
+    yamlExport:
+      description: YAML-serialized export document
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "yaml.marshal(_.exportDocument)"
+
+    jsonExport:
+      description: Pretty-printed JSON export document
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: 'json.marshalPretty(_.exportDocument) + "\n"'
+
+  workflow:
+    actions:
+      writeYamlReport:
+        description: Write the filtered export as YAML
+        provider: file
+        inputs:
+          operation: write
+          path: exports/services.yaml
+          createDirs: true
+          content:
+            rslvr: yamlExport
+
+      writeJsonReport:
+        description: Write the filtered export as JSON
+        provider: file
+        inputs:
+          operation: write
+          path: exports/services.json
+          createDirs: true
+          content:
+            rslvr: jsonExport
+
+  testing:
+    config:
+      # resolve-defaults: rawItems fetches from API_BASE_URL provided by the test service.
+      skipBuiltins: [resolve-defaults]
+      services:
+        - name: mock-catalog
+          type: http
+          baseUrlEnv: API_BASE_URL
+          routes:
+            - path: /v1/services
+              method: GET
+              status: 200
+              headers:
+                Content-Type: application/json
+              body: |
+                {
+                  "items": [
+                    {"name": "payments", "tier": "tier-1", "owner": "core", "active": true},
+                    {"name": "legacy-sync", "tier": "tier-2", "owner": "ops", "active": false},
+                    {"name": "auth-gateway", "tier": "tier-1", "owner": "security", "active": true},
+                    {"name": "reporting", "tier": "tier-2", "owner": "analytics", "active": true}
+                  ]
+                }
+
+    cases:
+      _base:
+        description: Configure local loopback access for mock catalog API
+        init:
+          - command: "printf 'httpClient:\\n  allowPrivateIPs: true\\n' > config.yaml"
+
+      export-all-active-services:
+        description: Verify pagination collects records, filters inactive entries, and writes YAML and JSON exports
+        extends: [_base]
+        command: [run, solution]
+        args: ["--config", "config.yaml", "-o", "json"]
+        tags: [smoke]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __files["exports/services.yaml"].exists
+          - expression: __files["exports/services.json"].exists
+          - expression: '__files["exports/services.json"].content.contains(''"exportedCount": 3'')'
+          - expression: '!__files["exports/services.json"].content.contains("legacy-sync")'
+          - expression: __files["exports/services.yaml"].content.contains("auth-gateway")
+
+      export-filtered-by-tier:
+        description: Verify tier parameter narrows exported records
+        extends: [_base]
+        command: [run, resolver, exportDocument]
+        args: ["--config", "config.yaml", "-r", "tier=tier-1", "-o", "json"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.exportDocument.exportedCount == 2
+          - expression: __output.exportDocument.services[0].name == "auth-gateway"
+          - expression: __output.exportDocument.services[1].name == "payments"
+
+      preserves-existing-query-params:
+        description: Verify initial page and per_page query params preserve existing endpointPath params including regex metacharacters
+        command: [run, resolver, apiUrl]
+        args: ["-r", "baseUrl=https://api.example.com", "-r", "endpointPath=/v1/services?env=prod&filter=a[0]", "-o", "json"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.apiUrl == "https://api.example.com/v1/services?env=prod&filter=a[0]&page=1&per_page=50"
+
+      normalizes-existing-paging-params:
+        description: Verify existing page and per_page query params are normalized to page=1 and per_page=50
+        command: [run, resolver, apiUrl]
+        args: ["-r", "baseUrl=https://api.example.com", "-r", "endpointPath=/v1/services?env=prod&page=3&per_page=20", "-o", "json"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.apiUrl == "https://api.example.com/v1/services?env=prod&page=1&per_page=50"

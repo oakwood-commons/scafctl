@@ -1,0 +1,186 @@
+# Starter Recipe: Render Typed Config
+#
+# Replaces envsubst, jq --arg, and cross-OS sed -i vs sed -i '' scripts with
+# typed CLI/env inputs, upfront validation, Go template rendering, and an
+# idempotent file write.
+#
+# Bootstrap a local copy:
+#   scafctl new solution my-config --from-example render-config --output-file my-config.yaml
+#
+# Run locally:
+#   scafctl run solution -f my-config.yaml
+#   scafctl run solution -f my-config.yaml -r appName=billing-api -r port=9090 -r tlsEnabled=false
+#   APP_PORT=9090 APP_TLS_ENABLED=false scafctl run solution -f my-config.yaml
+
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: render-config
+  version: 1.0.0
+  displayName: Render Typed Config
+  category: solutions
+  tags:
+    - starter
+    - config
+    - template
+    - validation
+  description: >-
+    Render a validated YAML service configuration from typed CLI parameters and
+    environment fallbacks, replacing envsubst and cross-OS sed hacks.
+
+bundle:
+  plugins:
+    - name: env
+      kind: provider
+      version: latest
+
+spec:
+  resolvers:
+    appName:
+      description: Service name used in metadata and generated config
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: appName
+              default: checkout-api
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              match: "^[a-z][a-z0-9-]{1,62}$"
+              message: "appName must be lowercase alphanumeric with hyphens (2-63 chars)"
+
+    # CLI -r port=... overrides APP_PORT, which defaults to 8080.
+    port:
+      description: Listening TCP port coerced as an integer and range-checked
+      type: int
+      resolve:
+        with:
+          - provider: parameter
+            continueOnError: true
+            inputs:
+              key: port
+          - provider: env
+            inputs:
+              operation: get
+              name: APP_PORT
+              default: "8080"
+              raw: true
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "__self >= 1024 && __self <= 65535"
+              message: "port must be an unprivileged TCP port between 1024 and 65535"
+
+    # CLI -r tlsEnabled=... overrides APP_TLS_ENABLED, coerced to a boolean.
+    tlsEnabled:
+      description: Whether TLS termination is enabled on the service listener
+      type: bool
+      resolve:
+        with:
+          - provider: parameter
+            continueOnError: true
+            inputs:
+              key: tlsEnabled
+          - provider: env
+            inputs:
+              operation: get
+              name: APP_TLS_ENABLED
+              default: "true"
+              raw: true
+
+    workers:
+      description: Number of worker threads (1-64)
+      type: int
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: workers
+              default: 4
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "__self >= 1 && __self <= 64"
+              message: "workers must be between 1 and 64"
+
+    # Customize this Go template block for your own config format.
+    renderedConfig:
+      description: Rendered YAML application configuration document
+      type: string
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              operation: render
+              name: app-config
+              missingKey: error
+              template: |
+                service:
+                  name: {{ quote .appName }}
+                  listenPort: {{ .port }}
+                  tls:
+                    enabled: {{ .tlsEnabled }}
+                  workers: {{ .workers }}
+
+  workflow:
+    actions:
+      writeConfig:
+        description: Write the rendered configuration file idempotently
+        provider: file
+        inputs:
+          operation: write
+          path: config/app.yaml
+          createDirs: true
+          onConflict: skip-unchanged
+          content:
+            rslvr: renderedConfig
+
+  testing:
+    cases:
+      default-render-writes-config:
+        description: Verify typed defaults render and write config/app.yaml
+        command: [run, solution]
+        args: ["-o", "json"]
+        tags: [smoke]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __files["config/app.yaml"].exists
+          - expression: 'yaml.unmarshal(__files["config/app.yaml"].content).service.name == "checkout-api"'
+          - expression: 'yaml.unmarshal(__files["config/app.yaml"].content).service.listenPort == 8080'
+          - expression: 'yaml.unmarshal(__files["config/app.yaml"].content).service.tls.enabled == true'
+
+      env-and-cli-override:
+        description: Verify env fallback and CLI flag precedence with typed coercion
+        command: [run, solution]
+        args: ["-r", "appName=billing-api", "-r", "tlsEnabled=false", "-o", "json"]
+        env:
+          APP_PORT: "9090"
+        assertions:
+          - expression: __exitCode == 0
+          - expression: 'yaml.unmarshal(__files["config/app.yaml"].content).service.name == "billing-api"'
+          - expression: 'yaml.unmarshal(__files["config/app.yaml"].content).service.listenPort == 9090'
+          - expression: 'yaml.unmarshal(__files["config/app.yaml"].content).service.tls.enabled == false'
+
+      quotes-yaml-keyword-service-name:
+        description: Verify YAML keyword service names remain strings when parsed
+        command: [run, solution]
+        args: ["-r", "appName=true", "-o", "json"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: 'yaml.unmarshal(__files["config/app.yaml"].content).service.name == "true"'
+
+      rejects-privileged-port:
+        description: Verify validation rejects out-of-range port values
+        command: [run, resolver]
+        args: ["-r", "port=80", "--on-validation-error=error"]
+        expectFailure: true
+        assertions:
+          - expression: __exitCode != 0
+          - contains: "between 1024 and 65535"
+            target: stderr

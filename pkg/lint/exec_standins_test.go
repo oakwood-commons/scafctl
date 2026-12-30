@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/oakwood-commons/scafctl/pkg/action"
@@ -1141,9 +1140,8 @@ func TestRepoSolutions_ZeroPreferProviderOverExecWarnings(t *testing.T) {
 		rel, relErr := filepath.Rel(examplesRoot, fpath)
 		require.NoError(t, relErr)
 		relSlash := filepath.ToSlash(rel)
-		if strings.Contains(relSlash, "bad-solution") || strings.Contains(relSlash, "lint-stress-test") {
-			return nil
-		}
+		assert.NotContains(t, relSlash, "bad-solution", "test fixtures should live under tests/testdata/, not examples/")
+		assert.NotContains(t, relSlash, "lint-stress-test", "test fixtures should live under tests/testdata/, not examples/")
 		raw, readErr := os.ReadFile(fpath) //nolint:gosec // walking repository examples directory
 		require.NoError(t, readErr)
 		if lintExampleForExecStandins(t, reg, raw, fpath, relSlash) {

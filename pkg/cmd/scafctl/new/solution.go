@@ -14,6 +14,7 @@ import (
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
+	"github.com/oakwood-commons/scafctl/pkg/examples"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/scaffold"
@@ -44,8 +45,25 @@ type SolutionOptions struct {
 	Version        string
 	Features       string
 	Providers      string
+	FromExample    string
+	FromExampleSet bool
 	OutputFile     string
 	flags.KvxOutputFlags
+}
+
+func (o *SolutionOptions) invocationPrefix(ctx context.Context) string {
+	bin := settings.CliBinaryName
+	var cmdPrefix []string
+	if o.CliParams != nil {
+		if o.CliParams.BinaryName != "" {
+			bin = o.CliParams.BinaryName
+		}
+		cmdPrefix = o.CliParams.CommandPrefix
+	}
+	if len(cmdPrefix) == 0 {
+		cmdPrefix = settings.CommandPrefixFromContext(ctx)
+	}
+	return settings.InvocationPrefix(bin, cmdPrefix)
 }
 
 func (o *SolutionOptions) kvxOptions(ctx context.Context) *kvx.OutputOptions {
@@ -75,15 +93,20 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 	opts := &SolutionOptions{}
 
 	binaryName := settings.CliBinaryName
-	if cliParams != nil && cliParams.BinaryName != "" {
-		binaryName = cliParams.BinaryName
+	var cmdPrefix []string
+	if cliParams != nil {
+		if cliParams.BinaryName != "" {
+			binaryName = cliParams.BinaryName
+		}
+		cmdPrefix = cliParams.CommandPrefix
 	}
+	invPrefix := settings.InvocationPrefix(binaryName, cmdPrefix)
 
 	cCmd := &cobra.Command{
 		Use:     "solution [name]",
 		Aliases: []string{"sol", "s", "solutions"},
 		Short:   "Create a new solution scaffold",
-		Long: strings.ReplaceAll(heredoc.Doc(`
+		Long: cmdutil.ReplaceBinaryName(heredoc.Doc(`
 			Generate a new solution YAML scaffold with best practices.
 
 			Creates a well-structured solution file with the specified features
@@ -117,12 +140,16 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 			  scafctl new solution my-deploy -d "Deploy" \
 			    --providers exec,http
 
+			  # Bootstrap from a curated built-in starter example
+			  scafctl new solution --from-example render-config --output-file render-config.yaml
+			  scafctl new solution my-config --from-example render-config -d "Custom config"
+
 			  # Write to a file
 			  scafctl new solution my-deploy -d "Deploy" --output-file my-deploy.yaml
 
 			  # Pipe to file
 			  scafctl new solution my-deploy -d "Deploy" > my-deploy.yaml
-		`), settings.CliBinaryName, binaryName),
+		`), invPrefix),
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := settings.IntoContext(cmd.Context(), cliParams)
@@ -140,6 +167,7 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 			opts.IOStreams = ioStreams
 			opts.CliParams = cliParams
 			opts.FormatExplicit = cmd.Flags().Changed("output")
+			opts.FromExampleSet = cmd.Flags().Changed("from-example")
 			opts.AppName = binaryName + " new solution"
 			opts.PositionalName = ""
 			if len(args) > 0 {
@@ -152,10 +180,11 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ s
 	}
 
 	cCmd.Flags().StringVarP(&opts.Name, "name", "n", "", "Solution name (lowercase, hyphens, 3-60 chars)")
-	cCmd.Flags().StringVarP(&opts.Description, "description", "d", "", "Brief description of the solution (required unless using -i)")
+	cCmd.Flags().StringVarP(&opts.Description, "description", "d", "", "Brief description of the solution (required unless using -i or --from-example)")
 	cCmd.Flags().StringVar(&opts.Version, "version", "", "Semantic version (optional, for catalog publishing)")
 	cCmd.Flags().StringVar(&opts.Features, "features", "", "Comma-separated features: parameters,resolvers,actions,transforms,validation,tests,composition")
 	cCmd.Flags().StringVar(&opts.Providers, "providers", "", "Comma-separated provider examples to include")
+	cCmd.Flags().StringVar(&opts.FromExample, "from-example", "", fmt.Sprintf("Bootstrap from an embedded example by name, slug, or path (see '%s get examples')", invPrefix))
 	cCmd.Flags().StringVar(&opts.OutputFile, "output-file", "", "Output file path (default: stdout)")
 	flags.AddKvxOutputFlagsToStruct(cCmd, &opts.KvxOutputFlags)
 
@@ -178,6 +207,10 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 		err := fmt.Errorf("conflicting solution names: positional argument %q does not match --name %q", posName, name)
 		w.Errorf("%v", err)
 		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
+	if o.FromExampleSet || strings.TrimSpace(o.FromExample) != "" {
+		return o.runFromExample(ctx, w)
 	}
 
 	if o.Interactive {
@@ -251,6 +284,65 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 		Providers:   providers,
 	})
 
+	return o.emitResult(ctx, w, result)
+}
+
+func (o *SolutionOptions) runFromExample(ctx context.Context, w *writer.Writer) error {
+	if o.Interactive {
+		err := fmt.Errorf("--from-example cannot be combined with -i/--interactive")
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+	if strings.TrimSpace(o.Features) != "" {
+		err := fmt.Errorf("--from-example cannot be combined with --features")
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+	if strings.TrimSpace(o.Providers) != "" {
+		err := fmt.Errorf("--from-example cannot be combined with --providers")
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
+	name := strings.TrimSpace(o.Name)
+	if name == "" {
+		name = strings.TrimSpace(o.PositionalName)
+	}
+
+	invPrefix := o.invocationPrefix(ctx)
+	result, err := scaffold.FromExample(scaffold.FromExampleOptions{
+		Example:     o.FromExample,
+		Name:        name,
+		Description: o.Description,
+		Version:     o.Version,
+		OutputFile:  strings.TrimSpace(o.OutputFile),
+		BinaryName:  invPrefix,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, examples.ErrExampleNotFound):
+			w.Errorf("Example not found: %s", o.FromExample)
+			w.PlainStderrf("Run '%s get examples' to list available examples.", invPrefix)
+			return exitcode.WithCode(err, exitcode.FileNotFound)
+		case errors.Is(err, scaffold.ErrMultiFileExample):
+			w.Errorf("%v", err)
+			w.PlainStderrf("Run '%s get examples %s' to inspect the entry YAML, or copy the example directory with its companion files.", invPrefix, o.FromExample)
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		case errors.Is(err, examples.ErrAmbiguousExample),
+			errors.Is(err, examples.ErrPathTraversal),
+			errors.Is(err, scaffold.ErrNotSolutionExample):
+			w.Errorf("%v", err)
+			return exitcode.WithCode(err, exitcode.InvalidInput)
+		default:
+			w.Errorf("%v", err)
+			return exitcode.WithCode(err, exitcode.GeneralError)
+		}
+	}
+
+	return o.emitResult(ctx, w, result)
+}
+
+func (o *SolutionOptions) emitResult(ctx context.Context, w *writer.Writer, result *scaffold.Result) error {
 	kvxOpts := o.kvxOptions(ctx)
 	shouldKvx := cmdutil.ShouldUseKvx(kvxOpts)
 
@@ -275,7 +367,7 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 
 	if shouldKvx {
 		out := SolutionScaffoldOutput{
-			Name:       name,
+			Name:       result.Name,
 			Filename:   result.Filename,
 			OutputFile: o.OutputFile,
 			Features:   result.Features,
