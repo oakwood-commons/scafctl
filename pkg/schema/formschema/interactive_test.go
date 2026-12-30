@@ -5,6 +5,7 @@ package formschema_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -543,4 +544,51 @@ func TestBuildRunFormSchema_StructuredArrayJSONEncoding(t *testing.T) {
 	})
 	require.NoError(t, sanErr)
 	assert.NotContains(t, string(sanSchema), `\u001b`)
+}
+
+func TestBuildRunFormSchema_MixedPrimitiveAndStructuredArrayJSONEncoding(t *testing.T) {
+	t.Parallel()
+
+	mixedParams := []inspect.ParamUsage{
+		{
+			Name:    "targets",
+			Type:    "array",
+			Default: []any{"dev", "prod"},
+			Example: []any{map[string]any{"name": "prod"}},
+		},
+	}
+
+	raw, err := formschema.BuildRunFormSchema(mixedParams, formschema.RunFormOptions{Title: "Mixed"})
+	require.NoError(t, err)
+
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal(raw, &doc))
+	props := doc["properties"].(map[string]any)
+	targetProp := props["targets"].(map[string]any)
+	assert.Equal(t, "string", targetProp["type"])
+	assert.Equal(t, `["dev","prod"]`, targetProp["default"])
+	assert.Equal(t, []any{`[{"name":"prod"}]`}, targetProp["examples"])
+
+	initVals := formschema.PrepareInitialFormValues(nil, mixedParams)
+	assert.Equal(t, `["dev","prod"]`, initVals["targets"])
+
+	merged, mergeErr := formschema.MergeFormValuesValidated(nil, initVals, mixedParams, nil)
+	require.NoError(t, mergeErr)
+	assert.Equal(t, []any{"dev", "prod"}, merged["targets"])
+
+	structDefParams := []inspect.ParamUsage{
+		{
+			Name:    "targets",
+			Type:    "array",
+			Default: []any{map[string]any{"name": "prod"}},
+		},
+	}
+	initExisting, aliasUsed := formschema.PrepareInitialFormValuesWithAliases(
+		map[string]any{"t": []any{"a", "b"}},
+		structDefParams,
+		map[string][]string{"targets": {"targets", "t"}},
+	)
+	assert.Equal(t, `["a","b"]`, initExisting["targets"])
+	assert.Equal(t, `["a","b"]`, initExisting["t"])
+	assert.Equal(t, map[string]string{"targets": "t"}, aliasUsed)
 }

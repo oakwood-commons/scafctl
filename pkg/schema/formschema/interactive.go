@@ -305,8 +305,21 @@ func PrepareInitialFormValuesWithAliases(
 	params []inspect.ParamUsage,
 	aliases map[string][]string,
 ) (map[string]any, map[string]string) {
-	encodeVal := func(v any) any {
-		if encoded, ok := encodeStructuredJSON(v); ok {
+	jsonArrayParams := structuredArrayParamSet(params)
+	canonByAlias := make(map[string]string)
+	for canon, cands := range aliases {
+		for _, cand := range cands {
+			if cand != "" {
+				canonByAlias[cand] = canon
+			}
+		}
+	}
+	encodeValFor := func(name string, v any) any {
+		if jsonArrayParams[name] {
+			if encoded, ok := encodeSliceOrMapJSON(v); ok {
+				return encoded
+			}
+		} else if encoded, ok := encodeStructuredJSON(v); ok {
 			return encoded
 		}
 		return v
@@ -314,7 +327,11 @@ func PrepareInitialFormValuesWithAliases(
 
 	out := make(map[string]any, len(existing))
 	for k, v := range existing {
-		out[k] = encodeVal(v)
+		canon := k
+		if c, ok := canonByAlias[k]; ok && !jsonArrayParams[k] {
+			canon = c
+		}
+		out[k] = encodeValFor(canon, v)
 	}
 
 	var aliasUsed map[string]string
@@ -331,7 +348,7 @@ func PrepareInitialFormValuesWithAliases(
 				continue
 			}
 			if v, ok := existing[cand]; ok {
-				out[p.Name] = encodeVal(v)
+				out[p.Name] = encodeValFor(p.Name, v)
 				if aliasUsed == nil {
 					aliasUsed = make(map[string]string)
 				}
@@ -341,7 +358,14 @@ func PrepareInitialFormValuesWithAliases(
 			}
 		}
 		if !matchedAlias && !p.Sensitive {
-			if encoded, ok := encodeStructuredJSON(p.Default); ok {
+			var encoded string
+			var encOK bool
+			if jsonArrayParams[p.Name] {
+				encoded, encOK = encodeSliceOrMapJSON(p.Default)
+			} else {
+				encoded, encOK = encodeStructuredJSON(p.Default)
+			}
+			if encOK {
 				out[p.Name] = encoded
 			}
 		}
@@ -396,6 +420,7 @@ func mergeFormValuesWithAliases(
 	merged := make(map[string]any, len(existing)+len(submitted))
 	maps.Copy(merged, existing)
 
+	jsonArrayParams := structuredArrayParamSet(params)
 	paramByName := make(map[string]inspect.ParamUsage, len(params))
 	for _, p := range params {
 		if p.Name != "" {
@@ -443,7 +468,7 @@ func mergeFormValuesWithAliases(
 				if decoded, ok := decodeJSONObject(s); ok {
 					v = decoded
 				}
-			case jsonType == TypeArray || isStructuredArray(origVal):
+			case jsonType == TypeArray || isStructuredArray(origVal) || jsonArrayParams[k]:
 				if strings.TrimSpace(s) == "" && !p.Required && origVal == nil && p.Default == nil {
 					delete(merged, k)
 					if alias, ok := aliasUsed[k]; ok {
@@ -576,6 +601,64 @@ func isStructuredArraySchemaProp(prop map[string]any) bool {
 	return false
 }
 
+func isSliceOrArray(v any) bool {
+	if v == nil {
+		return false
+	}
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return false
+		}
+		rv = rv.Elem()
+	}
+	if rv.Kind() == reflect.Slice {
+		return !rv.IsNil()
+	}
+	return rv.Kind() == reflect.Array
+}
+
+func encodeSliceOrMapJSON(v any) (string, bool) {
+	if !isExistingMap(v) && !isSliceOrArray(v) {
+		return "", false
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "", false
+	}
+	return string(raw), true
+}
+
+func structuredArrayParamSet(params []inspect.ParamUsage) map[string]bool {
+	if len(params) == 0 {
+		return nil
+	}
+	doc, err := FromParams(params)
+	if err != nil {
+		return nil
+	}
+	props, ok := doc["properties"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	sensitive := make(map[string]bool, len(params))
+	for _, p := range params {
+		if p.Sensitive && p.Name != "" {
+			sensitive[p.Name] = true
+		}
+	}
+	out := make(map[string]bool)
+	for name, rawProp := range props {
+		if sensitive[name] {
+			continue
+		}
+		if prop, propOK := rawProp.(map[string]any); propOK && isStructuredArraySchemaProp(prop) {
+			out[name] = true
+		}
+	}
+	return out
+}
+
 func encodeStructuredJSON(v any) (string, bool) {
 	if !isExistingMap(v) && !isStructuredArray(v) {
 		return "", false
@@ -600,7 +683,7 @@ func normalizeStructuredFormProperty(prop map[string]any) {
 		if exs, ok := prop["examples"].([]any); ok {
 			encodedExs := make([]any, len(exs))
 			for i, ex := range exs {
-				if s, encOK := encodeStructuredJSON(ex); encOK {
+				if s, encOK := encodeSliceOrMapJSON(ex); encOK {
 					encodedExs[i] = s
 				} else {
 					encodedExs[i] = ex
@@ -608,6 +691,12 @@ func normalizeStructuredFormProperty(prop map[string]any) {
 			}
 			prop["examples"] = encodedExs
 		}
+		if defVal, hasDef := prop["default"]; hasDef {
+			if encoded, ok := encodeSliceOrMapJSON(defVal); ok {
+				prop["default"] = encoded
+			}
+		}
+		return
 	}
 	if defVal, hasDef := prop["default"]; hasDef {
 		if encoded, ok := encodeStructuredJSON(defVal); ok {
