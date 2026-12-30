@@ -27,3 +27,17 @@ func BenchmarkSyncContent(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkRenderReferencePages(b *testing.B) {
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		pages, err := RenderReferencePages()
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(pages) == 0 {
+			b.Fatal("expected generated reference pages")
+		}
+	}
+}

@@ -1212,6 +1212,6 @@ All resource handlers have automatic panic recovery (`WithResourceRecovery`), en
 ## Next Steps
 
 - [Provider Reference](../../reference/provider-reference.md) -- Complete documentation for all built-in providers
-- [CEL Expressions Tutorial](../../getting-started/cel-tutorial.md) -- Master CEL expressions used in solutions
+- [CEL Expressions Tutorial](../authoring/cel-tutorial.md) -- Master CEL expressions used in solutions
 - [Catalog Tutorial](../../getting-started/catalog-tutorial.md) -- Manage your local solution catalog
 - [Authentication Tutorial](../auth/auth-tutorial.md) -- Set up auth for cloud providers

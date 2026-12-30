@@ -7,6 +7,7 @@ metadata:
 spec:
   resolvers:
     raw_input:
+      description: Normalize a user-supplied string through chained transform steps
       type: string
       resolve:
         with:
@@ -22,3 +23,22 @@ spec:
           - provider: cel
             inputs:
               expression: "__self.lowerAscii()"
+
+    base_config:
+      description: Enrich a base configuration map with defaults
+      type: any
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                name: my-app
+                version: "1.0.0"
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: "map.merge(__self, {'environment': 'development'})"
+          - provider: cel
+            inputs:
+              expression: "map.merge(__self, {'debug': true, 'logLevel': 'info'})"

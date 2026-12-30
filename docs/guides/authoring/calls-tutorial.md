@@ -447,6 +447,6 @@ resolver that needs it, passing `__self` as the argument.
 - Run the lab files in `scafctl-tutorials/core/calls/`, or browse embedded examples with `scafctl get examples --category calls`.
 - Read the [Actions Tutorial](../../getting-started/actions-tutorial.md) for the workflow features that
   compose with action calls.
-- See the [CEL Tutorial](../../getting-started/cel-tutorial.md) and
-  [Go Templates Tutorial](../../getting-started/go-templates-tutorial.md) for authoring definition
+- See the [CEL Tutorial](cel-tutorial.md) and
+  [Go Templates Tutorial](../templates-and-files/go-templates-tutorial.md) for authoring definition
   inputs.

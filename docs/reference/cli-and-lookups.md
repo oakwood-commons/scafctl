@@ -88,7 +88,13 @@ When `scafctl mcp serve` is connected to your editor or agent harness, the same 
 
 ## Next Steps
 
-- [Provider Reference](provider-reference.md) -- All 24 built-in and official plugin providers
+- [CLI Command Reference](cli-reference.md) -- Full auto-generated command tree and flags
+- [Solution YAML Schema Reference](solution-schema-reference.md) -- Full auto-generated `scafctl.io/v1` YAML kind and field tables
+- [Built-In Provider & Official Catalog Reference](builtin-providers-reference.md) -- Auto-generated built-in schemas and official plugin manifests
+- [Provider Reference](provider-reference.md) -- Detailed guides for official plugin providers and advanced built-in usage
 - [Provider Output Shapes](provider-output-shapes.md) -- Output schemas per provider and capability
+- [CEL Functions & Context Variables Reference](cel-reference.md) -- Injected phase variables and CEL function signatures
+- [Go Template Functions Reference](go-template-reference.md) -- Custom `scafctl` and Sprig v3 Go-template functions
+- [Validation & Lint Rules Reference](lint-rules-reference.md) -- Complete lint rule catalog with fixes and examples
 - [REST API Reference](api-reference.md) -- HTTP endpoints, OpenAPI spec export, and middleware stack
 - [Stability & Versioning](../concepts/stability.md) -- Compatibility guarantees across CLI, YAML, and APIs

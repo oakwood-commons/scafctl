@@ -3,10 +3,12 @@ kind: Solution
 metadata:
   name: finally-demo
   version: 1.0.0
+  description: Guaranteed cleanup in workflow.finally and named workflow.outputs
 
 spec:
   resolvers:
     test_db:
+      description: Ephemeral test database identifier
       type: string
       resolve:
         with:
@@ -17,32 +19,42 @@ spec:
   workflow:
     actions:
       create-test-db:
+        description: Provision temporary test database
         provider: exec
         inputs:
-          command:
-            expr: "'echo Creating test database: ' + _.test_db"
+          command: echo
+          args:
+            - expr: "'Creating test database: ' + _.test_db"
 
       run-tests:
+        description: Run integration tests against the temporary database
         provider: exec
         dependsOn: [create-test-db]
         inputs:
-          command: "echo Running tests against test database..."
-
-      generate-reports:
-        provider: exec
-        dependsOn: [run-tests]
-        inputs:
-          command: "echo Generating test reports..."
+          command: echo
+          args: ["Running tests against test database..."]
 
     finally:
       cleanup-db:
+        description: Drop temporary database regardless of test outcome
         provider: exec
         inputs:
-          command:
-            expr: "'echo Dropping test database: ' + _.test_db"
+          command: echo
+          args:
+            - expr: "'Dropping test database: ' + _.test_db"
 
       notify:
+        description: Confirm cleanup completed
         provider: exec
         dependsOn: [cleanup-db]
         inputs:
-          command: "echo Workflow complete, cleanup finished"
+          command: echo
+          args: ["Workflow complete, cleanup finished"]
+
+    outputs:
+      database:
+        value:
+          rslvr: test_db
+      cleanupStatus:
+        value:
+          expr: "__actions['cleanup-db'].status"

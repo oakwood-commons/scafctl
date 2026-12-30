@@ -11,6 +11,7 @@ This lab folder contains runnable examples for the `exec` provider's embedded PO
 ## Validate and Run
 
 ~~~{{ .shell }}
+# Goal: Run simple shell commands, pipes/env/args quoting, and structured non-zero error inspection.
 {{ .bin }} validate -f simple-exec.yaml
 {{ .bin }} run solution -f simple-exec.yaml
 
@@ -20,3 +21,5 @@ This lab folder contains runnable examples for the `exec` provider's embedded PO
 {{ .bin }} validate -f error-handling.yaml
 {{ .bin }} run solution -f error-handling.yaml
 ~~~
+
+Takeaway: `exec` combines a portable embedded POSIX shell with structured `args` quoting and `failOnError: false` exit inspection.

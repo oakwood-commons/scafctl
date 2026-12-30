@@ -12,14 +12,20 @@ This lab folder contains solutions demonstrating `{{ .bin }} refactor rename` ac
 ## Preview and Apply Renames
 
 ~~~{{ .shell }}
+# Goal: preview and apply a source-preserving resolver rename across YAML and expressions
 {{ .bin }} refactor rename resolver environment env -f solution.yaml --dry-run
 {{ .bin }} refactor rename resolver environment env -f solution.yaml
 
+# Goal: preview and apply an action rename while preserving its alias
 {{ .bin }} refactor rename action build compile -f action-solution.yaml --dry-run
 {{ .bin }} refactor rename action build compile -f action-solution.yaml
 
+# Goal: preview renames for reusable calls and author-defined template functions
 {{ .bin }} refactor rename call fetch download -f call-function-solution.yaml --dry-run
 {{ .bin }} refactor rename function greet salute -f call-function-solution.yaml --dry-run
 
+# Goal: include external Go template files when renaming a resolver
 {{ .bin }} refactor rename resolver environment env -f ext-templates/solution.yaml --include-templates --dry-run
 ~~~
+
+Takeaway: `refactor rename` updates definitions and every reference across YAML, CEL, and external templates while keeping comments and formatting intact.

@@ -399,5 +399,5 @@ expression: "_.my_string == 'expected'"
 ## Next Steps
 
 - [Provider Reference](provider-reference.md) -- complete documentation for all providers
-- [CEL Expressions Tutorial](../getting-started/cel-tutorial.md) -- use output fields in expressions
+- [CEL Expressions Tutorial](../guides/authoring/cel-tutorial.md) -- use output fields in expressions
 - [Resolver Tutorial](../getting-started/resolver-tutorial.md) -- chain resolvers using output data

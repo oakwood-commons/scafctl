@@ -239,8 +239,8 @@ See the [Provider Reference](docs/reference/provider-reference.md) and [Provider
 - [Actions](docs/getting-started/actions-tutorial.md) -- Executing operations
 - [Authentication](docs/guides/auth/auth-tutorial.md) -- Microsoft Entra ID, GitHub, Google Cloud, and OpenShift authentication
 - [Catalog](docs/getting-started/catalog-tutorial.md) -- Publishing and sharing solutions
-- [CEL Expressions](docs/getting-started/cel-tutorial.md) -- Dynamic evaluation with CEL
-- [Go Templates](docs/getting-started/go-templates-tutorial.md) -- Templating with Go templates
+- [CEL Expressions](docs/guides/authoring/cel-tutorial.md) -- Dynamic evaluation with CEL
+- [Go Templates](docs/guides/templates-and-files/go-templates-tutorial.md) -- Templating with Go templates
 - [Configuration](docs/guides/api-and-ops/config-tutorial.md) -- Managing application settings
 - [Logging](docs/guides/api-and-ops/logging-tutorial.md) -- Controlling log output, formats, and destinations
 - [Caching](docs/guides/api-and-ops/cache-tutorial.md) -- Provider result caching

@@ -6,8 +6,37 @@ metadata:
 
 spec:
   resolvers:
-    raw_data:
-      type: any
+    environment:
+      description: Target deployment environment
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+              default: development
+
+    database_url:
+      description: Environment-aware database connection string (redacted in table output)
+      type: string
+      sensitive: true
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: DATABASE_URL
+              raw: true
+          - provider: cel
+            inputs:
+              expression: |
+                _.environment == 'production'
+                  ? 'postgres://prod-db.internal:5432/app'
+                  : 'postgres://localhost:5432/app_dev'
+
+    raw_users:
+      description: Source user inventory
+      type: array
       resolve:
         with:
           - provider: static
@@ -15,41 +44,36 @@ spec:
               value:
                 - id: 1
                   name: "Alice"
-                  email: "alice@example.com"
                   active: true
                 - id: 2
                   name: "Bob"
-                  email: "bob@example.com"
                   active: false
                 - id: 3
-                  name: "Charlie"
-                  email: "charlie@example.com"
-                  active: true
-                - id: 4
-                  name: "Diana"
-                  email: "diana@example.com"
+                  name: "Carol"
                   active: true
 
-    parsed_data:
-      type: any
+    # Multi-step transform + validate + forEach iteration
+    active_user_labels:
+      description: Filtered and formatted labels for active users via forEach
+      type: array
       resolve:
         with:
           - provider: cel
             inputs:
-              expression: "_.raw_data"
+              expression: "_.raw_users"
       transform:
         with:
-          # Filter active users
           - provider: cel
+            forEach:
+              item: user
+              index: idx
+            when:
+              expr: "user.active == true"
             inputs:
-              expression: "__self.filter(u, u.active == true)"
-          # Select only needed fields
-          - provider: cel
-            inputs:
-              expression: "__self.map(u, {'id': u.id, 'name': u.name, 'email': u.email})"
+              expression: "string(idx) + ':' + user.name"
       validate:
         with:
           - provider: validation
             inputs:
               expression: "size(__self) > 0"
-              message: "No active users found"
+              message: "At least one active user is required"

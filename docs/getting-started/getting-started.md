@@ -1,41 +1,90 @@
 ---
-title: "Getting Started"
+title: "Run Your First Solution"
 weight: 10
 aliases:
   - "/docs/tutorials/getting-started/"
 ---
 
-# Getting Started with scafctl
+# Run Your First Solution
 
-This guide will help you get up and running with scafctl in under 10 minutes.
+- **Estimated time:** 10 minutes
+- **What you will build / learn:** Inspect and dry-run a premade catalog solution (`dev-bootstrap`), explore its parameters and live execution DAG, then author and run your first `hello.yaml` and parallel `action-deps.yaml` solutions.
 
-## What is scafctl?
+## What is `scafctl`?
 
-scafctl is a CLI tool for declarative configuration and workflow automation. It uses:
+`scafctl` is a declarative CLI and workflow engine for configuration discovery, template rendering, and portable automation:
 
-- **Resolvers** to gather and transform data
-- **Actions** to perform side effects
-- **Providers** as the execution primitives for both
-
-Think of it as a way to define "what you want" (data + operations) in YAML, and let scafctl figure out "how to do it" (dependency order, parallelization, error handling).
+- **Resolvers** gather, transform, and validate data before any side effect runs.
+- **Actions** execute side effects in dependency order after resolvers finish.
+- **Providers** are the typed building blocks used by both resolvers and actions.
 
 ## Installation
 
 {{< install-tabs "getting-started" "source" >}}
 
-## Quick Start
+Verify your installation:
 
-> [!TIP]
-> **Skip manual copy-pasting:** Drop the ready-to-run lab files (`hello.yaml` and `action-deps.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
->
-> ~~~shell
-> scafctl run solution tutorials track=getting-started/01-getting-started
-> cd scafctl-tutorials/getting-started/01-getting-started
-> ~~~
+~~~shell
+# Goal: confirm scafctl is installed and inspect its build version
+scafctl version
+~~~
 
-### 1. Your First Solution
+You should see the semantic version, commit, and Go runtime details for your binary.
 
-Create a file called `hello.yaml` (or use the one materialized above):
+## Part 1: Run a Premade Catalog Solution First
+
+Before writing YAML from scratch, inspect and preview a published catalog solution safely.
+
+### 1. Browse and Inspect Usage
+
+~~~shell
+# Goal: list solutions available across local and configured OCI catalogs
+scafctl catalog list
+
+# Goal: read the consumer usage card, parameters, and examples for dev-bootstrap
+scafctl get solution dev-bootstrap --usage
+~~~
+
+`--usage` prints the solution's synopsis, declared parameters (with types and defaults), and exact runnable commands so you know what it needs before running anything.
+
+### 2. Preview Safely with `--dry-run`
+
+~~~shell
+# Goal: run resolvers and preview what actions would execute without making changes
+scafctl run solution dev-bootstrap --dry-run
+~~~
+
+Resolvers evaluate real read-only state while workflow actions print their planned `WhatIf` descriptions without modifying files or external systems.
+
+### 3. Fill Parameters Interactively and Watch the Live DAG
+
+~~~shell
+# Goal: open the schema-driven parameter form before execution (requires a terminal)
+scafctl run solution dev-bootstrap --interactive-params
+~~~
+
+![Interactive parameter form driven by solution schema](/images/tutorials/interactive-params-form.svg)
+
+Use `[ Copy Command ]` (`y`) to copy the exact CLI invocation or `Ctrl+S` to execute immediately. When running any multi-step workflow in a terminal, add `-o graph -i` to watch phases execute live:
+
+~~~shell
+# Goal: watch live phased DAG execution in the interactive terminal viewer
+scafctl run solution dev-bootstrap -o graph -i
+~~~
+
+## Part 2: Author Your First Solution
+
+Now materialize Lesson 01's lab files into `./scafctl-tutorials/`:
+
+~~~shell
+# Goal: drop hello.yaml, action-deps.yaml, and an OS-native README into ./scafctl-tutorials/
+scafctl run solution tutorials track=getting-started/01-getting-started
+cd scafctl-tutorials/getting-started/01-getting-started
+~~~
+
+### 1. Minimal Resolver + Action (`hello.yaml`)
+
+Inspect `hello.yaml`:
 
 <!-- tutorial-file: getting-started/01-getting-started/hello.yaml -->
 ```yaml
@@ -65,32 +114,40 @@ spec:
 ```
 <!-- /tutorial-file -->
 
-Run it:
+First evaluate only the resolver stage so you can inspect the resolved data table (`-o auto` selects a `KEY / VALUE` table for flat maps):
 
-```shell
+~~~shell
+# Goal: evaluate spec.resolvers without running workflow actions
+scafctl run resolver -f hello.yaml
+~~~
+
+```output
+╭─ scafctl run resolver ─╮
+│KEY       VALUE         │
+│─────────────────────── │
+│greeting  Hello, World! │
+╰ _ ─────────── map: 1/1 ╯
+```
+
+Then run the full solution (resolvers followed by `workflow.actions`):
+
+~~~shell
+# Goal: execute the full solution workflow
 scafctl run solution -f hello.yaml
-```
+~~~
 
-Output:
-
-```
+```output
 Hello, World!
 ```
 
-This solution has two parts:
+`greeting` resolved first using the `static` provider, and `say-hello` consumed `_.greeting` inside its `expr:` input.
 
-- **Resolver** (`greeting`) -- gathers a value using the `static` provider
-- **Action** (`say-hello`) -- runs a shell command that references the resolver via `_.greeting`
+### 2. Parallel Fan-Out & Fan-In (`action-deps.yaml`)
 
-> [!NOTE]
-> **Want to go deeper with resolvers?** The [Resolver Tutorial](resolver-tutorial.md) covers parameters, dependencies, transforms, validation, and more.
-
-### 2. Action Dependencies
-
-Actions can depend on other actions and access their results. scafctl automatically infers dependencies from `__actions` references in CEL expressions and Go templates, and runs independent actions in parallel. Create a new file called `action-deps.yaml`:
+Actions automatically infer dependencies from `__actions.<name>` references and run independent steps concurrently. Look at lines 28-49 of `action-deps.yaml`:
 
 <!-- tutorial-file: getting-started/01-getting-started/action-deps.yaml -->
-```yaml
+```yaml {hl_lines=[31,38,44,45,46,48]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -143,177 +200,32 @@ spec:
 ```
 <!-- /tutorial-file -->
 
-Because `lint` and `test` both reference `__actions.prepare`, scafctl automatically schedules them in parallel after `prepare` completes. Then `package` uses `dependsOn: [lint, test]` to wait for both parallel steps before packaging.
+Run `action-deps.yaml` and inspect its execution graph:
 
-Run it:
-
-```shell
+~~~shell
+# Goal: run the parallel fan-out/fan-in workflow
 scafctl run solution -f action-deps.yaml
-```
 
-Output (`lint` and `test` run concurrently, so their lines may appear in either order):
+# Goal: stream the live phased DAG in an interactive terminal (or omit -i for static output)
+scafctl run solution -f action-deps.yaml -o graph -i
+~~~
 
-```
+```output
 Linting billing-api
 Testing billing-api@1.2.0
 Packaged billing-api:1.2.0
 ```
 
-Watch the phases execute live in an interactive terminal DAG (or render the completed phased DAG statically):
-
-```shell
-# Live-streaming phased DAG TUI with node detail inspector (requires a terminal)
-scafctl run solution -f action-deps.yaml -o graph -i
-
-# Static phased DAG diagram (works in any terminal or pipe)
-scafctl run solution -f action-deps.yaml -o graph
-```
-
 ![Interactive phased DAG execution](/images/tutorials/getting-started-dag.svg)
 
-## Key Concepts
+`lint` and `test` executed in parallel once `prepare` finished, and `package` waited on both via `dependsOn: [lint, test]`.
 
-### Solutions
+## Key Concepts & Lookups
 
-A **Solution** is the top-level unit. It contains:
+- **Resolvers** execute before any action and form a dependency DAG (`spec.resolvers`).
+- **Actions** perform side effects after resolvers succeed (`spec.workflow.actions` and `spec.workflow.finally`).
+- **Live lookups**: browse every command with `scafctl explore`, inspect YAML schemas with `scafctl explain solution`, or consult the [CLI Command Reference](../reference/cli-reference.md) and [Built-In Provider & Official Catalog Reference](../reference/builtin-providers-reference.md).
 
-- `metadata` - Name, version, description
-- `spec.resolvers` - Data gathering/transformation
-- `spec.workflow.actions` - Side effects to perform
-- `spec.workflow.finally` - Cleanup actions (always run)
+## Next Step
 
-### Resolvers
-
-Resolvers compute values. They:
-
-- Execute before any actions
-- Form a dependency graph (DAG)
-- Run in parallel when possible
-- Support fallback chains (try providers in order)
-
-```yaml
-resolvers:
-  config:
-    resolve:
-      with:
-        - provider: env         # Try environment first
-          inputs:
-            operation: get
-            name: APP_CONFIG
-        - provider: file        # Fallback to file
-          inputs:
-            operation: read
-            path: ./config.json
-        - provider: static      # Final fallback
-          inputs:
-            value: "{}"
-```
-
-### Actions
-
-Actions perform work. They:
-
-- Execute after all resolvers complete
-- Form a dependency graph (DAG)
-- Can access resolver data via `_`
-- Can access prior action results via `__actions`
-
-### Providers
-
-Providers are the execution primitives. Common ones:
-
-| Provider | Type | Use Case |
-|----------|------|----------|
-| `static` | built-in | Return constant values |
-| `parameter` | built-in | CLI parameters (`-r key=value`) |
-| `env` | official | Environment variables |
-| `file` | built-in | Read/write files |
-| `http` | built-in | API calls |
-| `exec` | official | Shell commands |
-| `cel` | built-in | Expression evaluation |
-| `hcl` | official | Parse Terraform/OpenTofu HCL files |
-| `validation` | built-in | Data validation |
-| `secret` | official | Encrypted secrets |
-
-Built-in providers are always available. Official providers are auto-fetched from the catalog when first used -- no configuration needed.
-
-See [Provider Reference](../reference/provider-reference.md) for full documentation.
-
-## Common Commands
-
-```shell
-# Run a solution from file
-scafctl run solution -f solution.yaml
-
-# Run a solution from catalog (by name)
-scafctl run solution my-solution
-
-# Build a solution to local catalog
-scafctl package solution -f solution.yaml --version 1.0.0
-
-# List cataloged solutions
-scafctl catalog list
-
-# Dry-run (show what would happen)
-scafctl run solution -f solution.yaml --dry-run
-
-# Render without executing
-scafctl render solution -f solution.yaml
-
-# Show resolver dependency graph
-scafctl run resolver --graph -f solution.yaml
-
-# List available providers (built-in + official)
-scafctl get provider
-
-# Get details about a specific provider
-scafctl get provider http
-
-# Pass parameters
-scafctl run solution -f solution.yaml -r key1=value1 -r key2=value2
-
-# Interactive output exploration and live phased DAG
-scafctl run resolver -f solution.yaml -i
-scafctl run solution -f solution.yaml -o graph -i
-
-# JSON/YAML output
-scafctl render solution -f solution.yaml -o json
-
-# Scaffold a new solution (with flags or interactively)
-scafctl new solution my-app -d "My application scaffold" --output-file my-app.yaml
-scafctl new solution -i
-
-# Compare two solution versions interactively
-scafctl diff solution -f v1.yaml -f v2.yaml -i
-
-# Browse and download examples
-scafctl get examples
-scafctl get examples resolvers/hello-world.yaml > hello.yaml
-
-# Evaluate a CEL expression
-scafctl eval cel --expression '"hello".upperAscii()'
-
-# Validate a solution file
-scafctl validate -f solution.yaml
-
-# List validation rules (or explore interactively with -i)
-scafctl validate rules
-scafctl validate rules -i
-
-# Explain a validation rule
-scafctl validate rules <rule-id>
-```
-
-## Next Steps
-
-- [Mental Model & Execution Lifecycle](../concepts/mental-model-and-lifecycle.md) -- Execution phases, resolver stages, context variables, and `--dry-run`
-- [Glossary](../concepts/glossary.md) -- Core terminology reference
-- [Solution Scaffolding Tutorial](../guides/authoring/scaffolding-tutorial.md) -- Create new solutions quickly
-- [Resolver Tutorial](resolver-tutorial.md) -- Deep dive into resolvers
-- [Actions Tutorial](actions-tutorial.md) -- Learn about workflows
-- [Eval Tutorial](../guides/authoring/eval-tutorial.md) -- Test CEL expressions and Go templates
-- [Solution Validation & Rules Tutorial](../guides/authoring/linting-tutorial.md) -- Validate solutions and explore validation rules
-- [Catalog Tutorial](catalog-tutorial.md) -- Store and run solutions by name
-- [Provider Reference](../reference/provider-reference.md) -- All providers documented
-- [MCP Server Tutorial](../guides/api-and-ops/mcp-server-tutorial.md) -- AI-assisted development
-- [Examples](https://github.com/oakwood-commons/scafctl/tree/main/examples) -- Working examples
+- **STEP 02 OF 06:** [Resolvers](resolver-tutorial.md) -- Master the 3-stage resolver pipeline (`resolve -> transform -> validate`), parameters, fallbacks, and HTTP lookups.

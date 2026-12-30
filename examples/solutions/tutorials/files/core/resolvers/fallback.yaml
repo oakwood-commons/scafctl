@@ -7,22 +7,39 @@ metadata:
 spec:
   resolvers:
     config:
+      description: Configuration loaded from local override file with static fallback
       type: any
       resolve:
         with:
-          # Try remote config first
-          - provider: http
-            inputs:
-              url: https://config.example.com/settings
-              timeout: 5
-          # Fall back to local file
+          # Try local override file first; recover only when file is missing
           - provider: file
+            continueOnError:
+              expr: '__error.contains("does not exist") || __error.contains("no such file") || __error.contains("cannot find")'
             inputs:
               operation: read
-              path: ./config.json
-          # Last resort: default values
+              path: ./missing-config.json
+          # Unconditional default fallback
           - provider: static
             inputs:
               value:
                 debug: false
                 timeout: 30
+
+    port:
+      description: Application port with a custom formatted validation error message
+      type: int
+      messages:
+        error:
+          tmpl: "Port must be between 1024 and 65535 (details: {{ .__error }})"
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: port
+              default: 8080
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "__self >= 1024 && __self <= 65535"
+              message: "invalid port range"

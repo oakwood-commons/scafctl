@@ -1,0 +1,55 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: template-collections
+  version: 1.0.0
+  description: Iterating over lists and maps with range, where, and selectField
+
+spec:
+  resolvers:
+    services:
+      description: Service definitions
+      type: array
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                - name: api
+                  port: 8080
+                  active: true
+                - name: legacy
+                  port: 9090
+                  active: false
+                - name: web
+                  port: 443
+                  active: true
+
+    labels:
+      description: Key-value metadata map
+      type: any
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                team: platform
+                tier: backend
+
+    rendered_summary:
+      description: Render active service rows and sorted labels
+      type: string
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              name: "collections-summary"
+              template: |
+                Active services ({{ where "active" true .services | selectField "name" | join ", " }}):
+                {{- range $idx, $svc := where "active" true .services }}
+                - [{{ $idx }}] {{ $svc.name }}:{{ $svc.port }}
+                {{- end }}
+                Labels:
+                {{- range $k, $v := .labels }}
+                - {{ $k }}={{ $v }}
+                {{- end }}

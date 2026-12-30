@@ -790,7 +790,7 @@ execution order and skipped/errored semantics.
 
 ## Next Steps
 
-- [CEL Expressions Tutorial](../../getting-started/cel-tutorial.md) -- dive deeper into CEL functions for validation
+- [CEL Expressions Tutorial](cel-tutorial.md) -- dive deeper into CEL functions for validation
 - [Linting Tutorial](linting-tutorial.md) -- static analysis and auto-fix
 - [Functional Testing Tutorial](functional-testing.md) -- automated tests that verify validation behavior
 - [Provider Reference](../../reference/provider-reference.md) -- full schema docs for all providers

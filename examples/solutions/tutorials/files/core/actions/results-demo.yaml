@@ -3,28 +3,46 @@ kind: Solution
 metadata:
   name: results-demo
   version: 1.0.0
+  description: Passing action results via __actions, alias, and __execution metadata
 
 spec:
   resolvers:
-    user_id:
-      type: int
+    environment:
+      description: Target deployment environment
+      type: string
       resolve:
         with:
           - provider: static
             inputs:
-              value: 42
+              value: staging
+
+    deploy_target:
+      description: Resolved cluster target derived from environment
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "_.environment + '-cluster'"
 
   workflow:
     actions:
-      fetch-user:
+      fetch-configuration:
+        alias: config
+        description: Compute deployment configuration payload
         provider: cel
         inputs:
           expression: |
-            {"id": 42, "name": "John Doe", "email": "john@example.com"}
+            {"region": "us-east-1", "cluster": _.deploy_target}
 
       greet:
-        provider: exec
-        dependsOn: [fetch-user]
+        description: Consume prior action output via __actions, alias, and __execution
+        provider: message
+        dependsOn: [fetch-configuration]
         inputs:
-          command:
-            expr: "'echo Hello, ' + __actions['fetch-user'].results.name + '!'"
+          type: info
+          message:
+            expr: >
+              'Deploying to ' + config.results.cluster +
+              ' in ' + __actions['fetch-configuration'].results.region +
+              ' (resolver phases: ' + string(__execution['summary']['phaseCount']) + ')'

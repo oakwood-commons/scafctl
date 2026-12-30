@@ -14,10 +14,17 @@ This lab folder contains runnable examples for regex validation, CEL validation,
 ## Run Validation Labs
 
 ~~~{{ .shell }}
+# Goal: run regex, CEL, and cross-resolver validation examples
 {{ .bin }} run resolver -f regex-patterns.yaml
 {{ .bin }} run resolver -f cel-validation.yaml
 {{ .bin }} run resolver -f cross-field.yaml
+
+# Goal: enforce an action resultSchema and validate external JSON against schema.json
 {{ .bin }} run solution -f result-schema.yaml
 {{ .bin }} validate schema --schema schema.json --data data.json
+
+# Goal: verify two-phase cross-resolver validation passes with distinct primary and backup regions
 {{ .bin }} run resolver -f two-phase-regions.yaml -r region=us-east1 -r backupRegion=us-west1
 ~~~
+
+Takeaway: Combine inline `validate.with` rules, deferred cross-resolver rules, and action `resultSchema` to catch bad inputs and malformed outputs early.

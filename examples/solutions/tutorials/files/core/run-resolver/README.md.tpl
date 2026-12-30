@@ -15,15 +15,20 @@ This lab folder contains the runnable solutions for inspecting and debugging res
 ## Run and Inspect
 
 ~~~{{ .shell }}
-{{ .bin }} run resolver -f demo.yaml -o json
-{{ .bin }} run resolver endpoint -f dep-demo.yaml -o json
+# Goal: run all resolvers or scope execution to one target resolver and view its DAG
+{{ .bin }} run resolver -f demo.yaml
+{{ .bin }} run resolver endpoint -f dep-demo.yaml
 {{ .bin }} run resolver -f dep-demo.yaml --graph
 {{ .bin }} run resolver -f plan-aware.yaml -o json
-# phases-demo.yaml intentionally exceeds the valid port range (68000 > 65535):
-# 'run resolver' prints the value with a warning (exit 0); 'validate resolver' fails the gate (exit 2)
-{{ .bin }} run resolver -f phases-demo.yaml -o json
-{{ .bin }} validate resolver -f phases-demo.yaml -o json
-{{ .bin }} run resolver -f param-demo.yaml environment=staging -o json
-{{ if .isWindows }}{{ .bin }} run resolver -f param-demo.yaml '@params.yaml' -o json{{ else }}{{ .bin }} run resolver -f param-demo.yaml @params.yaml -o json{{ end }}
+
+# Goal: compare run resolver (warn, exit 0) vs validate resolver (error, exit 2) on port=68000
+{{ .bin }} run resolver -f phases-demo.yaml
+{{ .bin }} validate resolver -f phases-demo.yaml
+
+# Goal: pass parameters via positional key=value, @params.yaml, and explicit type coercions
+{{ .bin }} run resolver -f param-demo.yaml environment=staging
+{{ if .isWindows }}{{ .bin }} run resolver -f param-demo.yaml '@params.yaml'{{ else }}{{ .bin }} run resolver -f param-demo.yaml @params.yaml{{ end }}
 {{ .bin }} run resolver -f param-string-demo.yaml billingId=00042 regions=us-east-1,us-west-2 -o json
 ~~~
+
+Takeaway: `run resolver` surfaces warnings without blocking inspection, while `--graph` and `validate resolver` expose topology and strict validation gates.

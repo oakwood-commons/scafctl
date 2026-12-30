@@ -10,12 +10,14 @@ This lab folder compares an unnecessary built-in declaration in `bundle.plugins`
 ## Validate and Run
 
 ~~~{{ .shell }}
-# Observe the builtin-in-bundle-plugins lint warning
+# Goal: Compare a redundant built-in plugin entry in `bundle.plugins` against a clean `--strict` solution.
 {{ .bin }} validate -f builtin-in-bundle-plugins.yaml
 {{ .bin }} validate rules builtin-in-bundle-plugins
 {{ .bin }} run resolver -f builtin-in-bundle-plugins.yaml -o json
 
-# Validate and run the clean strict-ready solution
+# Goal: Confirm the clean solution passes `--strict` validation with only external plugins declared.
 {{ .bin }} validate --strict -f clean-bundle-plugins.yaml
 {{ .bin }} run resolver -f clean-bundle-plugins.yaml -o json
 ~~~
+
+Takeaway: Reserve `bundle.plugins` for external plugin providers; built-in providers such as `cel` are always embedded.

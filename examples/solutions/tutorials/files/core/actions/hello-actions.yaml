@@ -3,12 +3,12 @@ kind: Solution
 metadata:
   name: hello-actions
   version: 1.0.0
-  description: My first action workflow
+  description: Minimal resolver and workflow action example
 
 spec:
-  # Resolvers provide data for actions
   resolvers:
     greeting:
+      description: Greeting message passed to the workflow
       type: string
       resolve:
         with:
@@ -16,11 +16,12 @@ spec:
             inputs:
               value: "Hello, World!"
 
-  # Workflow defines action execution
   workflow:
     actions:
       greet:
+        description: Print the resolved greeting
         provider: exec
         inputs:
-          command:
-            expr: "'echo ' + _.greeting"
+          command: echo
+          args:
+            - rslvr: greeting
