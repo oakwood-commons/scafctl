@@ -184,8 +184,7 @@ func lintHTTPMutatingDirectStep(
 				findingLoc = stepLoc
 			}
 		}
-		merged := make(map[string]*spec.ValueRef, len(defaults)+len(inputs))
-		maps.Copy(merged, defaults)
+		merged := maps.Clone(defaults)
 		maps.Copy(merged, inputs)
 		effectiveInputs = merged
 	}
