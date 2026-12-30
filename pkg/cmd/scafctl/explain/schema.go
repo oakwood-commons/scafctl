@@ -17,6 +17,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/schema"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/shellquote"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
@@ -215,6 +216,13 @@ func (o *SchemaOptions) Run(ctx context.Context, args []string) error {
 		if err != nil {
 			err = fmt.Errorf("cannot find field %q in %s: %w", fieldPath, kindDef.Name, err)
 			w.Errorf("%v", err)
+			kindLower := strings.ToLower(kindDef.Name)
+			if (kindLower == "provider" || kindLower == "solution") &&
+				len(parts) == 1 && len(args) == 2 && args[1] != "" && !strings.Contains(args[1], ".") {
+				errWriter := w.Clone(writer.WithHumanToStderr())
+				errWriter.Sublinef("To inspect a specific %s, run: %s get %s %s",
+					kindLower, o.resolveInvocationPrefix(ctx), kindLower, shellquote.Quote(args[1]))
+			}
 			return exitcode.WithCode(err, exitcode.InvalidInput)
 		}
 	}
@@ -233,6 +241,22 @@ func (o *SchemaOptions) Run(ctx context.Context, args []string) error {
 		}
 	}
 	return nil
+}
+
+func (o *SchemaOptions) resolveInvocationPrefix(ctx context.Context) string {
+	bin := resolveExplainBinaryName(o.CliParams)
+	if o.CliParams == nil || o.CliParams.BinaryName == "" {
+		if ctxBin := settings.BinaryNameFromContext(ctx); ctxBin != "" {
+			bin = ctxBin
+		}
+	}
+	var cmdPrefix []string
+	if o.CliParams != nil && len(o.CliParams.CommandPrefix) > 0 {
+		cmdPrefix = o.CliParams.CommandPrefix
+	} else {
+		cmdPrefix = settings.CommandPrefixFromContext(ctx)
+	}
+	return settings.InvocationPrefix(bin, cmdPrefix)
 }
 
 // shouldUseExplainCard reports whether the explain output renders through the

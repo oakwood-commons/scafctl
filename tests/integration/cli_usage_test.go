@@ -12,6 +12,8 @@ import (
 
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
+	"github.com/oakwood-commons/scafctl/pkg/shellquote"
+	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -419,7 +421,7 @@ spec:
 	usageOut, stderr, code := runScafctl(t, "get", "solution", "-f", solFile, "--usage")
 	require.Equal(t, exitcode.Success, code, "get solution --usage failed: %s", stderr)
 	assert.Contains(t, usageOut, "scafctl run solution -f")
-	assert.Contains(t, usageOut, "my  project/solution.yaml'")
+	assert.Contains(t, usageOut, `my  project/solution.yaml"`)
 	assert.Contains(t, usageOut, "scafctl run solution -r mode='dry  run'")
 	assert.Contains(t, usageOut, "default: fast  check")
 	assert.Contains(t, usageOut, "values: dry  run")
@@ -427,8 +429,11 @@ spec:
 
 	usageJSON, stderr, code := runScafctl(t, "get", "solution", "-f", solFile, "--usage", "-o", "json")
 	require.Equal(t, exitcode.Success, code, "get solution --usage -o json failed: %s", stderr)
-	assert.Contains(t, usageJSON, "scafctl run solution -f '"+solFile+"'")
-	assert.Contains(t, usageJSON, "scafctl run solution -f '"+solFile+"' -r mode='dry  run'")
+	var parsedUsage inspect.UsageInfo
+	require.NoError(t, json.Unmarshal([]byte(usageJSON), &parsedUsage))
+	assert.Equal(t, "scafctl run solution -f "+shellquote.Quote(solFile), parsedUsage.Run)
+	require.Len(t, parsedUsage.Actions, 1)
+	assert.Equal(t, "scafctl run solution -f "+shellquote.Quote(solFile)+" -r "+shellquote.QuoteKeyValue("mode", "dry  run"), parsedUsage.Actions[0].Command)
 
 	runOut, stderr, code := runScafctl(t, "run", "solution", "-f", solFile, "-r", "mode=dry  run", "-o", "json")
 	require.Equal(t, exitcode.Success, code, "running solution with multi-space path and value failed: %s", stderr)

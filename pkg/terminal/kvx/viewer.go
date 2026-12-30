@@ -31,6 +31,9 @@ const (
 	AutoDecodeEager = "eager"
 )
 
+// RunResult reports session exit metadata from an interactive TUI run.
+type RunResult = tui.RunResult
+
 // tuiLifecycleMu serializes calls into upstream kvx's TUI config/runtime
 // lifecycle (DefaultConfig, Config.Apply, Run, Render, RenderCard, RenderTable,
 // RenderList, RenderGraph, RenderTree, RenderMermaid, RenderSnapshot, and
@@ -128,6 +131,9 @@ type ViewerOptions struct {
 
 	// OnFormPreview is called when an interactive x-kvx-form requests a preview.
 	OnFormPreview tui.FormPreviewFunc `json:"-" yaml:"-"`
+
+	// ShellDialect configures the target shell quoting dialect for x-kvx-form commands.
+	ShellDialect tui.ShellDialect `json:"-" yaml:"-"`
 
 	// Updates streams live root data updates into interactive TUI sessions.
 	Updates <-chan any `json:"-" yaml:"-"`
@@ -295,6 +301,11 @@ func WithOnFormPreview(fn tui.FormPreviewFunc) Option {
 	return func(o *ViewerOptions) { o.OnFormPreview = fn }
 }
 
+// WithShellDialect sets the shell quoting dialect for x-kvx-form command output.
+func WithShellDialect(dialect tui.ShellDialect) Option {
+	return func(o *ViewerOptions) { o.ShellDialect = dialect }
+}
+
 // WithUpdates sets a channel that streams live root snapshots to an interactive TUI.
 func WithUpdates(ch <-chan any) Option {
 	return func(o *ViewerOptions) { o.Updates = ch }
@@ -358,6 +369,13 @@ func WithContext(ctx context.Context) Option {
 // If Expression is set, it filters/transforms the data before display.
 // If Interactive is true, launches the TUI; otherwise renders a static table.
 func View(data any, opts ...Option) error {
+	_, err := ViewWithResult(data, opts...)
+	return err
+}
+
+// ViewWithResult displays data using kvx and returns interactive session exit
+// metadata (such as whether the output action wrote to stdout).
+func ViewWithResult(data any, opts ...Option) (RunResult, error) {
 	options := DefaultViewerOptions()
 	for _, opt := range opts {
 		opt(options)
@@ -367,17 +385,17 @@ func View(data any, opts ...Option) error {
 	// CEL maps like {80: "http"} render cleanly in both TTY and piped modes).
 	prepared, err := normalizeNonStringMaps(data)
 	if err != nil {
-		return fmt.Errorf("failed to load data: %w", err)
+		return RunResult{}, fmt.Errorf("failed to load data: %w", err)
 	}
 	root, err := core.LoadObject(prepared)
 	if err != nil {
-		return fmt.Errorf("failed to load data: %w", err)
+		return RunResult{}, fmt.Errorf("failed to load data: %w", err)
 	}
 
 	// Apply per-item Where filter before Expression (consistent with writeStructured).
 	root, err = applyWhereFilter(options.Where, root)
 	if err != nil {
-		return err
+		return RunResult{}, err
 	}
 
 	// Apply CEL expression filter if provided
@@ -388,7 +406,7 @@ func View(data any, opts ...Option) error {
 		}
 		root, err = EvaluateWithScafctlCEL(ctx, options.Expression, root)
 		if err != nil {
-			return fmt.Errorf("expression evaluation failed: %w", err)
+			return RunResult{}, fmt.Errorf("expression evaluation failed: %w", err)
 		}
 	}
 
@@ -396,9 +414,9 @@ func View(data any, opts ...Option) error {
 	// works consistently regardless of data shape.
 	if options.Interactive {
 		if len(options.ProgramOptions) == 0 && !IsTerminal(options.Out) {
-			return fmt.Errorf("%w; use -o json or -o yaml for piped output", ErrNonInteractive)
+			return RunResult{}, fmt.Errorf("%w; use -o json or -o yaml for piped output", ErrNonInteractive)
 		}
-		return runInteractive(root, options)
+		return runInteractiveWithResult(root, options, nil)
 	}
 
 	// Scalar values (and simple arrays of scalars, including typed Go slices)
@@ -407,40 +425,41 @@ func View(data any, opts ...Option) error {
 	if options.Layout != "tree" && options.Layout != "mermaid" && options.Layout != "card" && options.Layout != "graph" {
 		if val, ok := scalarValue(root); ok {
 			fmt.Fprintln(options.Out, val)
-			return nil
+			return RunResult{}, nil
 		}
 		if elems, ok := scalarSliceElements(root); ok {
 			for _, elem := range elems {
 				fmt.Fprintln(options.Out, elem)
 			}
-			return nil
+			return RunResult{}, nil
 		}
 	}
 
 	// Non-interactive: render based on layout
 	switch options.Layout {
 	case "list":
-		return renderList(root, options)
+		renderList(root, options)
 	case "card":
-		return renderCard(root, options)
+		renderCard(root, options)
 	case "tree":
-		return renderTree(root, options)
+		renderTree(root, options)
 	case "graph":
-		return renderGraph(root, options)
+		renderGraph(root, options)
 	case "mermaid":
-		return renderMermaid(root, options)
+		renderMermaid(root, options)
 	case "table":
-		return renderTable(root, options)
+		renderTable(root, options)
 	default:
 		// "auto" and empty delegate to kvx's FormatAuto renderer (cards for
 		// x-kvx-detail objects, trees for nested maps, plain text for scalars,
 		// and priority-elided tables with Title Case headers for collections).
-		return renderAuto(root, options)
+		renderAuto(root, options)
 	}
+	return RunResult{}, nil
 }
 
 // renderAuto outputs data using kvx's automatic layout selection.
-func renderAuto(root any, options *ViewerOptions) error {
+func renderAuto(root any, options *ViewerOptions) {
 	var hints map[string]tui.ColumnHint
 	var ds *tui.DisplaySchema
 	groupBy := ""
@@ -479,11 +498,10 @@ func renderAuto(root any, options *ViewerOptions) error {
 		OmitEmpty:     options.OmitEmpty,
 	})
 	fmt.Fprint(options.Out, output)
-	return nil
 }
 
 // renderTable outputs data as a bordered table, detail card, or execution plan (non-interactive).
-func renderTable(root any, options *ViewerOptions) error {
+func renderTable(root any, options *ViewerOptions) {
 	var hints map[string]tui.ColumnHint
 	var ds *tui.DisplaySchema
 	groupBy := ""
@@ -527,7 +545,6 @@ func renderTable(root any, options *ViewerOptions) error {
 		output = renderTableLocked(root, tableOpts)
 	}
 	fmt.Fprint(options.Out, output)
-	return nil
 }
 
 func isMapNode(v any) bool {
@@ -536,7 +553,7 @@ func isMapNode(v any) bool {
 }
 
 // renderCard outputs data as an unclipped, width-wrapped x-kvx-detail card.
-func renderCard(root any, options *ViewerOptions) error {
+func renderCard(root any, options *ViewerOptions) {
 	var hints map[string]tui.ColumnHint
 	var ds *tui.DisplaySchema
 	groupBy := ""
@@ -564,11 +581,10 @@ func renderCard(root any, options *ViewerOptions) error {
 		OmitEmpty:     options.OmitEmpty,
 	})
 	fmt.Fprint(options.Out, output)
-	return nil
 }
 
 // renderGraph outputs data as a phased terminal DAG using x-kvx-graph.
-func renderGraph(root any, options *ViewerOptions) error {
+func renderGraph(root any, options *ViewerOptions) {
 	var hints map[string]tui.ColumnHint
 	var ds *tui.DisplaySchema
 	if options.Expression == "" {
@@ -588,7 +604,6 @@ func renderGraph(root any, options *ViewerOptions) error {
 		ColumnHints: hints,
 	})
 	fmt.Fprint(options.Out, output)
-	return nil
 }
 
 func effectiveDisplaySchema(options *ViewerOptions) *tui.DisplaySchema {
@@ -760,7 +775,7 @@ func inheritSemanticHint(dst, src tui.ColumnHint) tui.ColumnHint {
 }
 
 // renderList outputs data as a key-value list (non-interactive).
-func renderList(root any, options *ViewerOptions) error {
+func renderList(root any, options *ViewerOptions) {
 	var hints map[string]tui.ColumnHint
 	var ds *tui.DisplaySchema
 	groupBy := ""
@@ -791,7 +806,6 @@ func renderList(root any, options *ViewerOptions) error {
 		OmitEmpty:     options.OmitEmpty,
 	})
 	fmt.Fprint(options.Out, output)
-	return nil
 }
 
 // hiddenColumnsFromHints extracts column names marked as Hidden from a ColumnHint map.
@@ -824,7 +838,7 @@ func resolveDisplaySchema(displaySchemaJSON []byte) *tui.DisplaySchema {
 }
 
 // renderTree outputs data as an ASCII tree structure.
-func renderTree(root any, options *ViewerOptions) error {
+func renderTree(root any, options *ViewerOptions) {
 	expandArrays := false
 	if elems, ok := scalarSliceElements(root); ok {
 		root = elems
@@ -837,11 +851,10 @@ func renderTree(root any, options *ViewerOptions) error {
 		ColumnOrder:  options.ColumnOrder,
 	})
 	fmt.Fprint(options.Out, output)
-	return nil
 }
 
 // renderMermaid outputs data as a Mermaid flowchart diagram.
-func renderMermaid(root any, options *ViewerOptions) error {
+func renderMermaid(root any, options *ViewerOptions) {
 	expandArrays := false
 	if elems, ok := scalarSliceElements(root); ok {
 		root = elems
@@ -852,38 +865,42 @@ func renderMermaid(root any, options *ViewerOptions) error {
 		ExpandArrays: expandArrays,
 	})
 	fmt.Fprint(options.Out, output)
-	return nil
 }
 
-// runInteractive launches the kvx TUI
-func runInteractive(root any, options *ViewerOptions) error {
-	return runInteractiveWithProgramOptions(root, options, nil)
-}
-
-func runInteractiveWithProgramOptions(root any, options *ViewerOptions, extraTeaOpts []tea.ProgramOption) error {
+func runInteractiveWithResult(root any, options *ViewerOptions, extraTeaOpts []tea.ProgramOption) (RunResult, error) {
 	tuiLifecycleMu.Lock()
 	defer tuiLifecycleMu.Unlock()
 
 	cfg, err := buildTUIConfigLocked(options)
 	if err != nil {
-		return err
+		return RunResult{}, err
 	}
 
 	teaOpts := make([]tea.ProgramOption, 0, len(options.ProgramOptions)+len(extraTeaOpts)+2)
-	if len(options.ProgramOptions) > 0 {
-		teaOpts = append(teaOpts, options.ProgramOptions...)
-	} else if options.In != nil && options.Out != nil {
+	if options.In != nil && options.Out != nil {
 		teaOpts = append(teaOpts, tui.WithIO(options.In, options.Out)...)
 	}
+	teaOpts = append(teaOpts, options.ProgramOptions...)
 	teaOpts = append(teaOpts, extraTeaOpts...)
 
-	return tui.Run(root, cfg, teaOpts...)
+	ctx := options.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return tui.RunWithResultContext(ctx, root, cfg, teaOpts...)
 }
 
 // RunInteractiveWithProgramOptions launches the kvx interactive TUI with
 // explicit Bubble Tea program options (such as tea.WithWindowSize) while
 // holding tuiLifecycleMu to serialize upstream kvx global lifecycle state.
 func RunInteractiveWithProgramOptions(data any, teaOpts []tea.ProgramOption, opts ...Option) error {
+	_, err := RunInteractiveWithResult(data, teaOpts, opts...)
+	return err
+}
+
+// RunInteractiveWithResult launches the kvx interactive TUI with explicit
+// Bubble Tea program options and returns session exit metadata.
+func RunInteractiveWithResult(data any, teaOpts []tea.ProgramOption, opts ...Option) (RunResult, error) {
 	options := DefaultViewerOptions()
 	for _, opt := range opts {
 		opt(options)
@@ -891,10 +908,10 @@ func RunInteractiveWithProgramOptions(data any, teaOpts []tea.ProgramOption, opt
 
 	root, err := core.LoadObject(data)
 	if err != nil {
-		return fmt.Errorf("failed to load data: %w", err)
+		return RunResult{}, fmt.Errorf("failed to load data: %w", err)
 	}
 
-	return runInteractiveWithProgramOptions(root, options, teaOpts)
+	return runInteractiveWithResult(root, options, teaOpts)
 }
 
 // IsTerminal checks if the writer is a terminal (TTY).
@@ -1060,6 +1077,9 @@ func buildTUIConfigLocked(options *ViewerOptions) (tui.Config, error) {
 	}
 	if options.OnFormPreview != nil {
 		cfg.OnFormPreview = options.OnFormPreview
+	}
+	if options.ShellDialect != "" {
+		cfg.ShellDialect = options.ShellDialect
 	}
 	if options.Updates != nil {
 		cfg.Updates = options.Updates

@@ -114,6 +114,8 @@ func TestLintProviderInputs_UnknownInput(t *testing.T) {
 	require.Len(t, unknownFindings, 1)
 	assert.Contains(t, unknownFindings[0].Message, "unknown_field")
 	assert.Contains(t, unknownFindings[0].Message, "test-provider")
+	assert.Contains(t, unknownFindings[0].Suggestion, "get provider test-provider")
+	assert.NotContains(t, unknownFindings[0].Suggestion, "explain provider")
 }
 
 func TestLintProviderInputs_InvalidLiteralType(t *testing.T) {

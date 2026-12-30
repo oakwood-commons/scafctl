@@ -372,8 +372,9 @@ func runSetInteractive(ctx context.Context, cliParams *settings.Run, ioStreams *
 	}
 
 	schemaJSON, err := secrets.SetFormSchemaWithOptions(binName, secrets.SetFormOptions{
-		ExtraTags: preservedTags,
-		ClearTags: opts.clearTags,
+		ExtraTags:    preservedTags,
+		ClearTags:    opts.clearTags,
+		ShellDialect: skvx.DetectShellDialect(),
 	})
 	if err != nil {
 		w.Errorf("%v", err)

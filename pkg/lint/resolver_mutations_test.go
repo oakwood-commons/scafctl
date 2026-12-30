@@ -949,6 +949,152 @@ spec:
           method: DELETE
 `,
 		},
+		{
+			name: "bundle.plugins http defaults skipped when resolver inputs map is nil",
+			yaml: `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: test
+bundle:
+  plugins:
+    - name: http
+      kind: provider
+      version: "*"
+      defaults:
+        method: DELETE
+spec:
+  resolvers:
+    omittedInputs:
+      description: omitted inputs map is not merged with plugin defaults
+      resolve:
+        with:
+          - provider: http
+`,
+		},
+		{
+			name: "bundle.plugins http defaults mutating methods warn across phases and inline overrides win",
+			yaml: `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: test
+bundle:
+  plugins:
+    - name: http
+      kind: provider
+      version: "*"
+      defaults:
+        method: DELETE
+spec:
+  resolvers:
+    fromDefaultResolve:
+      description: inherits DELETE from plugin defaults
+      resolve:
+        with:
+          - provider: http
+            inputs:
+              url: https://api.example.com/items/1
+    fromDefaultTransform:
+      description: inherits DELETE in transform phase
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: ok
+      transform:
+        with:
+          - provider: http
+            inputs:
+              url: https://api.example.com/items/2
+    fromDefaultValidate:
+      description: inherits DELETE in validate phase
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: ok
+      validate:
+        with:
+          - provider: http
+            inputs:
+              url: https://api.example.com/items/3
+    overriddenByInlineGet:
+      description: inline GET overrides default DELETE
+      resolve:
+        with:
+          - provider: http
+            inputs:
+              url: https://api.example.com/items
+              method: GET
+`,
+			wantWarnLocs: []string{
+				"resolvers.fromDefaultResolve.resolve.with[0]",
+				"resolvers.fromDefaultTransform.transform.with[0]",
+				"resolvers.fromDefaultValidate.validate.with[0]",
+			},
+			wantMsgSubstrings: []string{"HTTP DELETE", "HTTP DELETE", "HTTP DELETE"},
+		},
+		{
+			name: "bundle.plugins http default GET overridden by inline DELETE warns at inputs.method",
+			yaml: `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: test
+bundle:
+  plugins:
+    - name: http
+      kind: provider
+      version: "*"
+      defaults:
+        method: GET
+spec:
+  resolvers:
+    inlineDelete:
+      description: inline DELETE overrides default GET
+      resolve:
+        with:
+          - provider: http
+            inputs:
+              url: https://api.example.com/items/1
+              method: DELETE
+`,
+			wantWarnLocs:      []string{"resolvers.inlineDelete.resolve.with[0].inputs.method"},
+			wantMsgSubstrings: []string{"HTTP DELETE"},
+		},
+		{
+			name: "bundle.plugins http default POST respects GraphQL query vs mutation bodies",
+			yaml: `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: test
+bundle:
+  plugins:
+    - name: http
+      kind: provider
+      version: "*"
+      defaults:
+        method: POST
+spec:
+  resolvers:
+    graphqlQuery:
+      description: inherited POST with GraphQL query body passes
+      resolve:
+        with:
+          - provider: http
+            inputs:
+              url: https://api.example.com/graphql
+              body: '{"query": "query { viewer { login } }"}'
+    graphqlMutation:
+      description: inherited POST with GraphQL mutation body warns at step location
+      resolve:
+        with:
+          - provider: http
+            inputs:
+              url: https://api.example.com/graphql
+              body: '{"query": "mutation { deleteItem { ok } }"}'
+`,
+			wantWarnLocs:      []string{"resolvers.graphqlMutation.resolve.with[0]"},
+			wantMsgSubstrings: []string{"GraphQL mutation"},
+		},
 	}
 
 	for _, tc := range tests {

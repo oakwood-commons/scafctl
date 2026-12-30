@@ -243,6 +243,43 @@ func TestRunFormAndFormSnapshot_WithWindowSizeResize(t *testing.T) {
 	_, err = FormSnapshot(nil, []byte(`{"type":"object","properties":{"a":{"type":"string"}}}`))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "x-kvx-form")
+
+	// ShellDialect option flows through RunForm and quotes values for POSIX vs PowerShell.
+	for _, tc := range []struct {
+		name    string
+		dialect ShellDialect
+		wantCmd string
+	}{
+		{
+			name:    "posix",
+			dialect: ShellDialectPOSIX,
+			wantCmd: `mycli run action deploy env='it'\''s $HOME' token='********'`,
+		},
+		{
+			name:    "powershell",
+			dialect: ShellDialectPowerShell,
+			wantCmd: `mycli run action deploy 'env=it''s $HOME' token='********'`,
+		},
+	} {
+		t.Run("dialect_"+tc.name, func(t *testing.T) {
+			dRes, dErr := RunForm(
+				map[string]any{"env": "it's $HOME", "token": "s3cr3t"},
+				[]byte(testFormSchemaJSON),
+				WithNoColor(true),
+				WithDimensions(100, 28),
+				WithShellDialect(tc.dialect),
+				WithStartKeys([]string{"<Ctrl+s>"}),
+				WithProgramOptions(
+					tea.WithoutRenderer(),
+					tea.WithInput(bytes.NewReader(nil)),
+					tea.WithWindowSize(100, 28),
+				),
+			)
+			require.NoError(t, dErr)
+			require.NotNil(t, dRes)
+			assert.Equal(t, tc.wantCmd, dRes.Command)
+		})
+	}
 }
 
 func TestDiffHelpersAndInteractiveWindowSizeResize(t *testing.T) {

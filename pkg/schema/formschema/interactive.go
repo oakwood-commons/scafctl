@@ -28,6 +28,7 @@ type RunFormOptions struct {
 	Target          string
 	CommandPrefix   string
 	ArgStyle        string
+	ShellDialect    string
 	MissingRequired []string
 }
 
@@ -237,6 +238,9 @@ func BuildRunFormSchema(params []inspect.ParamUsage, opts RunFormOptions) ([]byt
 	}
 	if opts.CommandPrefix != "" {
 		formExt["commandPrefix"] = opts.CommandPrefix
+	}
+	if dialect := strings.TrimSpace(opts.ShellDialect); dialect != "" {
+		formExt["shellDialect"] = dialect
 	}
 	doc["x-kvx-form"] = formExt
 

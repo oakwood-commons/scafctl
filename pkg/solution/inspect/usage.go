@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"sort"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/oakwood-commons/scafctl/pkg/action"
@@ -18,6 +17,7 @@ import (
 	provdetail "github.com/oakwood-commons/scafctl/pkg/provider/detail"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/shellquote"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
@@ -693,7 +693,7 @@ func actionCommand(
 					if _, keySens := sensitiveKeys[key]; keySens {
 						return base
 					}
-					return fmt.Sprintf("%s -r %s=%s", base, shellQuote(key), shellQuote(fmt.Sprintf("%v", vals[0])))
+					return fmt.Sprintf("%s -r %s", base, shellquote.QuoteKeyValue(key, fmt.Sprintf("%v", vals[0])))
 				}
 			}
 		}
@@ -701,67 +701,9 @@ func actionCommand(
 	return base
 }
 
-// shellQuote quotes s for safe shell copy-paste. Control characters (C0/C1,
-// ESC, CR, LF, TAB) and invalid UTF-8 bytes are encoded using POSIX ANSI-C
-// $'...' escapes so generated commands never emit raw terminal control bytes
-// or lose closing quotes during terminal sanitization. Printable values with
-// spaces or shell metacharacters are wrapped in single quotes.
+// shellQuote quotes s for safe cross-shell copy-paste via pkg/shellquote.
 func shellQuote(s string) string {
-	if s == "" {
-		return "''"
-	}
-	hasControl := !utf8.ValidString(s)
-	if !hasControl {
-		for _, r := range s {
-			if unicode.IsControl(r) {
-				hasControl = true
-				break
-			}
-		}
-	}
-	if hasControl {
-		return ansiCQuote(s)
-	}
-	if !strings.ContainsAny(s, " \"'`$&|;<>(){}[]*?!#~\\^") {
-		return s
-	}
-	// Single-quote and escape embedded single quotes as '\''.
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-func ansiCQuote(s string) string {
-	var b strings.Builder
-	b.Grow(len(s) + 6)
-	b.WriteString("$'")
-	for i := 0; i < len(s); {
-		r, width := utf8.DecodeRuneInString(s[i:])
-		if r == utf8.RuneError && width == 1 {
-			fmt.Fprintf(&b, "\\x%02x", s[i])
-			i++
-			continue
-		}
-		i += width
-		switch {
-		case r == '\\':
-			b.WriteString(`\\`)
-		case r == '\'':
-			b.WriteString(`\'`)
-		case r == '\n':
-			b.WriteString(`\n`)
-		case r == '\r':
-			b.WriteString(`\r`)
-		case r == '\t':
-			b.WriteString(`\t`)
-		case r < 0x20 || r == 0x7f:
-			fmt.Fprintf(&b, "\\x%02x", r)
-		case unicode.IsControl(r):
-			fmt.Fprintf(&b, "\\u%04x", r)
-		default:
-			b.WriteRune(r)
-		}
-	}
-	b.WriteByte('\'')
-	return b.String()
+	return shellquote.Quote(s)
 }
 
 // dedupeSortAny removes duplicate literal values and sorts them for stable output.

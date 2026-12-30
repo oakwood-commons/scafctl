@@ -199,7 +199,11 @@ func TestCommandSet_InteractivePromptAndForm(t *testing.T) {
 		ctx2 = skvx.WithPromptHooks(ctx2, &skvx.PromptHooks{
 			BypassTTY: true,
 			RunForm: func(_ context.Context, opts skvx.FormRunOptions) (*tui.FormResult, error) {
-				assert.Contains(t, string(opts.SchemaJSON), `--tag env=prod --tag 'note=a,b'`)
+				_, ds, parseErr := tui.ParseSchemaWithDisplay(opts.SchemaJSON)
+				require.NoError(t, parseErr)
+				require.NotNil(t, ds)
+				require.NotNil(t, ds.Form)
+				assert.Contains(t, ds.Form.CommandPrefix, `--tag "env=prod" --tag "note=a,b"`)
 				_, hasInitTag := opts.InitialValues["tag"]
 				assert.False(t, hasInitTag)
 				res := &tui.FormResult{

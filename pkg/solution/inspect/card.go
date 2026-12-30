@@ -29,10 +29,6 @@ func BuildUsageCardData(u *UsageInfo) map[string]any {
 
 	data := map[string]any{
 		"title": title,
-		"name":  provdetail.SanitizeInlineText(u.Name),
-	}
-	if u.Version != "" {
-		data["version"] = provdetail.SanitizeInlineText(u.Version)
 	}
 	if synopsis := provdetail.SanitizeInlineText(u.Synopsis); synopsis != "" {
 		data["synopsis"] = synopsis

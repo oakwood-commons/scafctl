@@ -9,7 +9,7 @@ import (
 	catversion "github.com/oakwood-commons/scafctl/pkg/catalog/version"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
-	"github.com/oakwood-commons/scafctl/pkg/shellexec"
+	"github.com/oakwood-commons/scafctl/pkg/shellquote"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 )
 
@@ -84,10 +84,6 @@ func cliBinaryName(cliParams *settings.Run) string {
 	return settings.CliBinaryName
 }
 
-// shellUnsafeChars are the characters that make a value need quoting before it
-// can be pasted into a POSIX shell as a single word.
-const shellUnsafeChars = " \t\n\"'`$&|;<>(){}[]*?!#~\\"
-
 // originHint tells the user how to pick one of the origins an ambiguous query
 // matched. It names the flag and its values rather than rebuilding the whole
 // command, so the user re-runs their own command with every other flag intact.
@@ -107,8 +103,5 @@ func originHint(ambiguous *catalog.AmbiguousArtifactError) string {
 // quoteIfNeeded shell-quotes s only when it is empty or contains characters a
 // shell would split or interpret, so ordinary values stay readable.
 func quoteIfNeeded(s string) string {
-	if s != "" && !strings.ContainsAny(s, shellUnsafeChars) {
-		return s
-	}
-	return shellexec.ShellQuote(s)
+	return shellquote.Quote(s)
 }

@@ -28,6 +28,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/shellquote"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
@@ -734,8 +735,8 @@ spec:
 	var got []inspect.ActionListEntry
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &got))
 	require.Len(t, got, 2)
-	assert.Equal(t, "scafctl run solution scoped-tasks --catalog local --version '^1.0.0-0' --pre-release", got[0].Command)
-	assert.Equal(t, "scafctl run action release -s scoped-tasks --catalog local --version '^1.0.0-0' --pre-release", got[1].Command)
+	assert.Equal(t, `scafctl run solution scoped-tasks --catalog local --version "^1.0.0-0" --pre-release`, got[0].Command)
+	assert.Equal(t, `scafctl run action release -s scoped-tasks --catalog local --version "^1.0.0-0" --pre-release`, got[1].Command)
 }
 
 func TestActionOptions_RunList_QuotesFilePathWithSpaces(t *testing.T) {
@@ -803,7 +804,7 @@ spec:
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &got))
 	require.Len(t, got, 3)
 
-	quotedPath := "'" + strings.ReplaceAll(solPath, "'", `'\''`) + "'"
+	quotedPath := shellquote.Quote(solPath)
 	assert.Equal(t, "scafctl run solution -f "+quotedPath, got[0].Command)
 	assert.Equal(t, "scafctl run solution -f "+quotedPath+" -r mode=prod", got[1].Command)
 	assert.Equal(t, "scafctl run action release -f "+quotedPath, got[2].Command)
@@ -977,14 +978,14 @@ spec:
 	}
 	ctxSpaced := writer.WithWriter(logger.WithLogger(context.Background(), logger.Get(0)), writer.New(spacedStreams, cliParams))
 	require.NoError(t, spacedOpts.Run(ctxSpaced))
-	assert.Contains(t, spacedErr.String(), "No public actions defined in solution \"spaced-internal\"; to include internal actions, run: scafctl get solution --usage --all -f '"+spacedIntPath+"'")
+	assert.Contains(t, spacedErr.String(), "No public actions defined in solution \"spaced-internal\"; to include internal actions, run: scafctl get solution --usage --all -f "+shellquote.Quote(spacedIntPath))
 
 	var unnamedErr bytes.Buffer
 	unnamedStreams := &terminal.IOStreams{Out: &bytes.Buffer{}, ErrOut: &unnamedErr}
 	unnamedSol := &solution.Solution{}
 	require.NoError(t, unnamedSol.FromYAML([]byte("apiVersion: scafctl.io/v1\nkind: Solution\nspec:\n  workflow:\n    actions:\n      onlyStep:\n        explicit: true\n        internal: true\n        provider: message\n")))
 	warnEmptyActionList(writer.New(unnamedStreams, cliParams), unnamedSol, spacedIntPath, "", nil)
-	assert.Contains(t, unnamedErr.String(), "No public actions defined in solution; to include internal actions, run: scafctl get solution --usage --all -f '"+spacedIntPath+"'")
+	assert.Contains(t, unnamedErr.String(), "No public actions defined in solution; to include internal actions, run: scafctl get solution --usage --all -f "+shellquote.Quote(spacedIntPath))
 }
 
 func TestActionOptions_RunList_AllInternalCatalogPreservesSelectors(t *testing.T) {

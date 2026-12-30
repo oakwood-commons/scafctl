@@ -8,9 +8,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
@@ -2396,5 +2399,90 @@ func TestOutputOptions_Write_AutoNestedMapRendersTreeAndOmitEmpty(t *testing.T) 
 		opts.Expression = `_.keep.value == "" && !("drop" in _)`
 		require.NoError(t, opts.Write(holder{Status: "ok"}))
 		assert.Equal(t, "true\n", out.String())
+	})
+}
+
+func TestOutputOptions_WriteWithResult_DetailCardAndQuit(t *testing.T) {
+	items := []map[string]any{
+		{
+			"name":        "hello-world",
+			"description": "Minimal example solution",
+			"content":     "apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: hello-world\n",
+		},
+	}
+	ds := []byte(`{
+		"type": "array",
+		"x-kvx-list": { "titleField": "name", "subtitleField": "description" },
+		"x-kvx-detail": {
+			"titleField": "name",
+			"sections": [
+				{ "title": "Description", "fields": ["description"], "layout": "paragraph" },
+				{ "title": "Solution", "fields": ["content"], "layout": "code" }
+			]
+		}
+	}`)
+
+	t.Run("p inside detail view returns PrintedToStdout true", func(t *testing.T) {
+		origStdout := os.Stdout
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		os.Stdout = w
+		t.Cleanup(func() {
+			os.Stdout = origStdout
+			_ = w.Close()
+			_ = r.Close()
+		})
+
+		capturedCh := make(chan []byte, 1)
+		readErrCh := make(chan error, 1)
+		go func() {
+			b, rErr := io.ReadAll(r)
+			capturedCh <- b
+			readErrCh <- rErr
+		}()
+
+		opts := NewOutputOptions(&terminal.IOStreams{In: io.NopCloser(bytes.NewReader(nil)), Out: &bytes.Buffer{}})
+		opts.Interactive = true
+		opts.NoColor = true
+		opts.Width = 80
+		opts.Height = 24
+		opts.DisplaySchemaJSON = ds
+		WithOutputStartKeys([]string{"<Enter>", "p"})(opts)
+		WithOutputShellDialect(ShellDialectPowerShell)(opts)
+		WithOutputProgramOptions(
+			tea.WithoutRenderer(),
+			tea.WithInput(bytes.NewReader(nil)),
+		)(opts)
+		assert.Equal(t, ShellDialectPowerShell, opts.ShellDialect)
+		require.Len(t, opts.ProgramOptions, 2)
+
+		res, writeErr := opts.WriteWithResult(items)
+		require.NoError(t, w.Close())
+		captured := <-capturedCh
+		readErr := <-readErrCh
+		require.NoError(t, readErr)
+
+		require.NoError(t, writeErr)
+		assert.True(t, res.PrintedToStdout)
+		assert.Contains(t, string(captured), "hello-world")
+		assert.Contains(t, string(captured), "apiVersion: scafctl.io/v1")
+	})
+
+	t.Run("q inside detail view returns PrintedToStdout false", func(t *testing.T) {
+		opts := NewOutputOptions(&terminal.IOStreams{In: io.NopCloser(bytes.NewReader(nil)), Out: &bytes.Buffer{}})
+		opts.Interactive = true
+		opts.NoColor = true
+		opts.Width = 80
+		opts.Height = 24
+		opts.DisplaySchemaJSON = ds
+		opts.StartKeys = []string{"<Enter>", "q"}
+		opts.ProgramOptions = []tea.ProgramOption{
+			tea.WithoutRenderer(),
+			tea.WithInput(bytes.NewReader(nil)),
+		}
+
+		res, writeErr := opts.WriteWithResult(items)
+		require.NoError(t, writeErr)
+		assert.False(t, res.PrintedToStdout)
 	})
 }

@@ -6,6 +6,7 @@ package lint
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/oakwood-commons/scafctl/pkg/solution"
@@ -74,7 +75,7 @@ func lintResolverStepMutations(
 	if providerName != "" && callName == "" {
 		lintWriteOperationStep(sol, resolverName, stepLoc, providerName, inputs, result, registry)
 		if providerName == httpProviderName {
-			lintHTTPMutatingStep(resolverName, stepLoc+".inputs.method", inputs, result)
+			lintHTTPMutatingDirectStep(sol, resolverName, stepLoc, inputs, result)
 		}
 		return
 	}
@@ -162,6 +163,33 @@ func providerPluginDefaults(sol *solution.Solution, providerName string) map[str
 		}
 	}
 	return defaults
+}
+
+func lintHTTPMutatingDirectStep(
+	sol *solution.Solution,
+	resolverName, stepLoc string,
+	inputs map[string]*spec.ValueRef,
+	result *Result,
+) {
+	if inputs == nil {
+		// bundler.MergePluginDefaults skips nil resolver input maps, so plugin
+		// defaults are never applied to steps that omit inputs.
+		return
+	}
+	findingLoc := stepLoc + ".inputs.method"
+	effectiveInputs := inputs
+	if defaults := providerPluginDefaults(sol, httpProviderName); len(defaults) > 0 {
+		if _, hasInlineMethod := inputs["method"]; !hasInlineMethod {
+			if _, hasDefaultMethod := defaults["method"]; hasDefaultMethod {
+				findingLoc = stepLoc
+			}
+		}
+		merged := make(map[string]*spec.ValueRef, len(defaults)+len(inputs))
+		maps.Copy(merged, defaults)
+		maps.Copy(merged, inputs)
+		effectiveInputs = merged
+	}
+	lintHTTPMutatingStep(resolverName, findingLoc, effectiveInputs, result)
 }
 
 func lintHTTPMutatingStep(

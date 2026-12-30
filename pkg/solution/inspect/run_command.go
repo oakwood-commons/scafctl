@@ -13,6 +13,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/shellquote"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
@@ -323,16 +324,24 @@ func BuildRunCommand(sol *solution.Solution, path, binaryName string, opts ...Ru
 		if !p.Required {
 			continue
 		}
-		exampleVal := "<value>"
 		if p.Example != nil {
-			exampleVal = fmt.Sprintf("%v", p.Example)
+			exampleVal := fmt.Sprintf("%v", p.Example)
+			if hasWorkflow {
+				// run solution uses -r flags
+				paramFlags.WriteString(" -r ")
+			} else {
+				// run resolver uses positional key=value
+				paramFlags.WriteByte(' ')
+			}
+			paramFlags.WriteString(shellquote.QuoteKeyValue(p.Name, exampleVal))
+			continue
 		}
 		if hasWorkflow {
 			// run solution uses -r flags
-			fmt.Fprintf(&paramFlags, " -r %s=%s", p.Name, exampleVal)
+			fmt.Fprintf(&paramFlags, " -r %s=<value>", p.Name)
 		} else {
 			// run resolver uses positional key=value
-			fmt.Fprintf(&paramFlags, " %s=%s", p.Name, exampleVal)
+			fmt.Fprintf(&paramFlags, " %s=<value>", p.Name)
 		}
 	}
 	requiredFlags := paramFlags.String()

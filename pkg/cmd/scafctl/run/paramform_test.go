@@ -14,6 +14,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/shellquote"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
 	"github.com/oakwood-commons/scafctl/pkg/state"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
@@ -107,6 +108,7 @@ func TestRunSolution_InteractiveMissingParams(t *testing.T) {
 		require.NoError(t, cmd.Execute())
 
 		assert.Equal(t, "mycli run solution", capturedForm.AppName)
+		assert.Equal(t, shellquote.DetectDialect(), capturedForm.ShellDialect)
 		assert.Equal(t, "staging", capturedForm.InitialValues["env"])
 		assert.Contains(t, string(capturedForm.SchemaJSON), `"format":"password"`)
 		assert.Contains(t, outBuf.String(), "Deploying to prod")
@@ -316,7 +318,7 @@ func TestBuildRunCommandPrefix_PreservesExecutionOptions(t *testing.T) {
 		dryRun:      true,
 		resolveAll:  true,
 	})
-	assert.Equal(t, "mycli run solution my-app --catalog official --version '^1.2.0' --dry-run --resolve-all -a deploy", solPrefix)
+	assert.Equal(t, `mycli run solution my-app --catalog official --version "^1.2.0" --dry-run --resolve-all -a deploy`, solPrefix)
 
 	rslvrPrefix := buildRunCommandPrefix("mycli", runParamPromptRequest{
 		subcommand: "run resolver",
@@ -331,6 +333,26 @@ func TestBuildRunCommandPrefix_PreservesExecutionOptions(t *testing.T) {
 		redact:        true,
 	})
 	assert.Equal(t, "mycli run resolver -s my-app --version 2.0.0 --snapshot --snapshot-file snap.json --redact env region", rslvrPrefix)
+
+	posixPrefix := buildRunCommandPrefixWithDialect("mycli", runParamPromptRequest{
+		subcommand: "run solution",
+		source: source.Classification{
+			Kind: source.KindLocalFile,
+			Ref:  "my world is 'cool'/solution.yaml",
+		},
+		actionNames: []string{"it's $HOME"},
+	}, shellquote.DialectPOSIX)
+	assert.Equal(t, `mycli run solution -f "my world is 'cool'/solution.yaml" -a 'it'\''s $HOME'`, posixPrefix)
+
+	pwshPrefix := buildRunCommandPrefixWithDialect("mycli", runParamPromptRequest{
+		subcommand: "run solution",
+		source: source.Classification{
+			Kind: source.KindLocalFile,
+			Ref:  "my world is 'cool'/solution.yaml",
+		},
+		actionNames: []string{"it's $HOME"},
+	}, shellquote.DialectPowerShell)
+	assert.Equal(t, `mycli run solution -f "my world is 'cool'/solution.yaml" -a 'it''s $HOME'`, pwshPrefix)
 }
 
 func TestRunResolver_AliasesAndStaticallyDisabledResolvers(t *testing.T) {

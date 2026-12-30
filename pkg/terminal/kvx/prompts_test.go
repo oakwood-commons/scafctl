@@ -336,6 +336,177 @@ func TestRenderFormSnapshot_ResizeDimensions(t *testing.T) {
 	_, err := RenderFormSnapshot(nil, []byte(`{"type":"object","properties":{}}`), tui.Config{NoColor: true})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "x-kvx-form is required")
+
+	t.Run("ShellDialect propagates to FormRunOptions and RenderFormSnapshot", func(t *testing.T) {
+		freeFormSchema := []byte(`{
+		  "type": "object",
+		  "required": ["env"],
+		  "x-kvx-form": {
+		    "title": "Sample Form",
+		    "commandPrefix": "scafctl run solution",
+		    "argStyle": "positional-kv"
+		  },
+		  "properties": {
+		    "env": { "type": "string", "title": "Environment" },
+		    "token": { "type": "string", "title": "Token", "format": "password", "writeOnly": true }
+		  }
+		}`)
+
+		for _, tc := range []struct {
+			name    string
+			dialect ShellDialect
+			val     string
+			wantCmd string
+		}{
+			{
+				name:    "posix_spaced_apostrophe",
+				dialect: ShellDialectPOSIX,
+				val:     "my world is 'cool'",
+				wantCmd: `scafctl run solution env="my world is 'cool'" token='********'`,
+			},
+			{
+				name:    "powershell_spaced_apostrophe",
+				dialect: ShellDialectPowerShell,
+				val:     "my world is 'cool'",
+				wantCmd: `scafctl run solution "env=my world is 'cool'" token='********'`,
+			},
+			{
+				name:    "posix_dollar_apostrophe",
+				dialect: ShellDialectPOSIX,
+				val:     "it's $HOME",
+				wantCmd: `scafctl run solution env='it'\''s $HOME' token='********'`,
+			},
+			{
+				name:    "powershell_dollar_apostrophe",
+				dialect: ShellDialectPowerShell,
+				val:     "it's $HOME",
+				wantCmd: `scafctl run solution 'env=it''s $HOME' token='********'`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				snap, snapErr := RenderFormSnapshot(
+					map[string]any{"env": tc.val, "token": "super-secret"},
+					freeFormSchema,
+					tui.Config{
+						AppName:      "scafctl test",
+						Width:        100,
+						Height:       28,
+						NoColor:      true,
+						ShellDialect: tc.dialect,
+					},
+				)
+				require.NoError(t, snapErr)
+				assert.Contains(t, snap, "Sample Form")
+
+				runCfg := tui.DefaultConfig()
+				runCfg.Width = 100
+				runCfg.Height = 28
+				runCfg.NoColor = true
+				runCfg.ShellDialect = tc.dialect
+				runCfg.StartKeys = []string{"<Ctrl+s>"}
+				res, runErr := tui.RunForm(
+					map[string]any{"env": tc.val, "token": "super-secret"},
+					freeFormSchema,
+					runCfg,
+					tea.WithoutRenderer(),
+					tea.WithInput(bytes.NewReader(nil)),
+					tea.WithWindowSize(100, 28),
+				)
+				require.NoError(t, runErr)
+				require.NotNil(t, res)
+				assert.Equal(t, tc.wantCmd, res.Command)
+			})
+		}
+
+		var captured FormRunOptions
+		hookCtx := WithPromptHooks(t.Context(), &PromptHooks{
+			BypassTTY: true,
+			RunForm: func(_ context.Context, opts FormRunOptions) (*tui.FormResult, error) {
+				captured = opts
+				return &tui.FormResult{Submitted: true, Values: opts.InitialValues}, nil
+			},
+		})
+		ioStreams, _, _ := terminal.NewTestIOStreams()
+		_, hookErr := RunPromptForm(hookCtx, FormRunOptions{
+			Gate:         PromptGateOptions{IOStreams: ioStreams, CliParams: settings.NewCliParams()},
+			SchemaJSON:   freeFormSchema,
+			ShellDialect: ShellDialectPowerShell,
+		})
+		require.NoError(t, hookErr)
+		assert.Equal(t, ShellDialectPowerShell, captured.ShellDialect)
+	})
+
+	t.Run("unset FormRunOptions.ShellDialect preserves schema shellDialect", func(t *testing.T) {
+		schemaWithDialect := func(dialect ShellDialect) []byte {
+			return []byte(`{
+			  "type": "object",
+			  "required": ["env"],
+			  "x-kvx-form": {
+			    "title": "Sample Form",
+			    "commandPrefix": "scafctl run solution",
+			    "argStyle": "positional-kv",
+			    "shellDialect": "` + string(dialect) + `"
+			  },
+			  "properties": {
+			    "env": { "type": "string", "title": "Environment" }
+			  }
+			}`)
+		}
+
+		for _, tc := range []struct {
+			name          string
+			schemaDialect ShellDialect
+			optDialect    ShellDialect
+			wantCmd       string
+		}{
+			{
+				name:          "unset option honors schema powershell",
+				schemaDialect: ShellDialectPowerShell,
+				optDialect:    "",
+				wantCmd:       `scafctl run solution 'env=it''s $HOME'`,
+			},
+			{
+				name:          "unset option honors schema posix",
+				schemaDialect: ShellDialectPOSIX,
+				optDialect:    "",
+				wantCmd:       `scafctl run solution env='it'\''s $HOME'`,
+			},
+			{
+				name:          "explicit option overrides schema dialect",
+				schemaDialect: ShellDialectPowerShell,
+				optDialect:    ShellDialectPOSIX,
+				wantCmd:       `scafctl run solution env='it'\''s $HOME'`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ioStreams, _, _ := terminal.NewTestIOStreams()
+				viewOpts := buildPromptFormOptions(t.Context(), FormRunOptions{
+					Gate:          PromptGateOptions{IOStreams: ioStreams, CliParams: settings.NewCliParams()},
+					InitialValues: map[string]any{"env": "it's $HOME"},
+					SchemaJSON:    schemaWithDialect(tc.schemaDialect),
+					NoColor:       true,
+					Width:         100,
+					Height:        28,
+					StartKeys:     []string{"<Ctrl+s>"},
+					ShellDialect:  tc.optDialect,
+				})
+				viewOpts = append(viewOpts, WithProgramOptions(
+					tea.WithoutRenderer(),
+					tea.WithInput(bytes.NewReader(nil)),
+					tea.WithWindowSize(100, 28),
+				))
+				res, runErr := RunForm(
+					map[string]any{"env": "it's $HOME"},
+					schemaWithDialect(tc.schemaDialect),
+					viewOpts...,
+				)
+				require.NoError(t, runErr)
+				require.NotNil(t, res)
+				assert.True(t, res.Submitted)
+				assert.Equal(t, tc.wantCmd, res.Command)
+			})
+		}
+	})
 }
 
 func BenchmarkCheckPromptGate(b *testing.B) {

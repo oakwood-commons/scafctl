@@ -112,6 +112,7 @@ type FormRunOptions struct {
 	OnFormPreview tui.FormPreviewFunc
 	OnFormSubmit  tui.FormSubmitFunc
 	StartKeys     []string
+	ShellDialect  tui.ShellDialect
 }
 
 // IsInputTerminal reports whether in is backed by an interactive terminal (TTY).
@@ -204,6 +205,10 @@ func RunPromptForm(ctx context.Context, opts FormRunOptions) (*FormResult, error
 		return hooks.RunForm(ctx, opts)
 	}
 
+	return RunForm(opts.InitialValues, opts.SchemaJSON, buildPromptFormOptions(ctx, opts)...)
+}
+
+func buildPromptFormOptions(ctx context.Context, opts FormRunOptions) []Option {
 	appName := strings.TrimSpace(opts.AppName)
 	if appName == "" {
 		appName = settings.CliBinaryName
@@ -212,6 +217,9 @@ func RunPromptForm(ctx context.Context, opts FormRunOptions) (*FormResult, error
 	viewOpts := []Option{
 		WithAppName(appName),
 		WithNoColor(opts.NoColor || (opts.Gate.CliParams != nil && opts.Gate.CliParams.NoColor)),
+	}
+	if opts.ShellDialect != "" {
+		viewOpts = append(viewOpts, WithShellDialect(opts.ShellDialect))
 	}
 	if opts.Width > 0 || opts.Height > 0 {
 		viewOpts = append(viewOpts, WithDimensions(opts.Width, opts.Height))
@@ -235,13 +243,11 @@ func RunPromptForm(ctx context.Context, opts FormRunOptions) (*FormResult, error
 	}
 	if opts.Gate.IOStreams != nil {
 		viewOpts = append(viewOpts, WithIO(opts.Gate.IOStreams.In, opts.Gate.IOStreams.Out))
-		progOpts = append(progOpts, tui.WithIO(opts.Gate.IOStreams.In, opts.Gate.IOStreams.Out)...)
 	}
 	if len(progOpts) > 0 {
 		viewOpts = append(viewOpts, WithProgramOptions(progOpts...))
 	}
-
-	return RunForm(opts.InitialValues, opts.SchemaJSON, viewOpts...)
+	return viewOpts
 }
 
 func buildPromptOptions(gate PromptGateOptions, userOpts []tui.PromptOption) []tui.PromptOption {
@@ -353,6 +359,9 @@ func RenderFormSnapshot(initialValues map[string]any, schemaJSON []byte, cfg tui
 	base.StartKeys = cfg.StartKeys
 	base.OnFormPreview = cfg.OnFormPreview
 	base.OnFormSubmit = cfg.OnFormSubmit
+	if cfg.ShellDialect != "" {
+		base.ShellDialect = cfg.ShellDialect
+	}
 	if cfg.KeyMode != "" {
 		base.KeyMode = cfg.KeyMode
 	}

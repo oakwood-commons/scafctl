@@ -53,7 +53,7 @@ func TestOriginHint(t *testing.T) {
 	}
 
 	assert.Equal(t,
-		"re-run the same command with one of: --origin built, --origin ghcr.io/org/a, --origin 'ghcr.io/org/b c;rm'",
+		`re-run the same command with one of: --origin built, --origin ghcr.io/org/a, --origin "ghcr.io/org/b c;rm"`,
 		originHint(ambiguous),
 		"one entry per distinct origin, unsafe values shell-quoted")
 }
@@ -68,8 +68,8 @@ func TestQuoteIfNeeded(t *testing.T) {
 		{in: "built", want: "built"},
 		{in: "localhost:5000/org/solutions", want: "localhost:5000/org/solutions"},
 		{in: "", want: "''"},
-		{in: "a b", want: "'a b'"},
-		{in: "it's", want: `'it'\''s'`},
+		{in: "a b", want: `"a b"`},
+		{in: "it's", want: `"it's"`},
 		{in: "$(id)", want: "'$(id)'"},
 	}
 	for _, tt := range tests {

@@ -12,6 +12,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
+	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/schema"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
@@ -199,6 +200,110 @@ func TestCommandExplain(t *testing.T) {
 		cmdJSON.SetArgs([]string{"action", "-o", "json"})
 		require.NoError(t, cmdJSON.Execute())
 		assert.Contains(t, outBuf.String(), `"Action"`, "explicit -o json must still render under --quiet")
+	})
+
+	t.Run("explain provider and solution instance redirect hints honor BinaryName", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			binaryName string
+			cmdPrefix  []string
+			args       []string
+			wantHint   string
+			wantNoHint bool
+			quiet      bool
+			wantNoScaf bool
+		}{
+			{
+				name:       "default explain provider http",
+				args:       []string{"provider", "http"},
+				wantHint:   "To inspect a specific provider, run: scafctl get provider http",
+				wantNoScaf: false,
+			},
+			{
+				name:       "default explain solution foo",
+				args:       []string{"solution", "foo"},
+				wantHint:   "To inspect a specific solution, run: scafctl get solution foo",
+				wantNoScaf: false,
+			},
+			{
+				name:       "embedder mycli explain provider http",
+				binaryName: "mycli",
+				args:       []string{"provider", "http"},
+				wantHint:   "To inspect a specific provider, run: mycli get provider http",
+				wantNoScaf: true,
+			},
+			{
+				name:       "embedder mycli explain solution my app quotes argument",
+				binaryName: "mycli",
+				args:       []string{"solution", "my app"},
+				wantHint:   `To inspect a specific solution, run: mycli get solution "my app"`,
+				wantNoScaf: true,
+			},
+			{
+				name:       "mounted subcommand prefix",
+				binaryName: "acme",
+				cmdPrefix:  []string{"platform"},
+				args:       []string{"provider", "http"},
+				wantHint:   "To inspect a specific provider, run: acme platform get provider http",
+				wantNoScaf: true,
+			},
+			{
+				name:       "dotted second arg omits instance redirect hint",
+				args:       []string{"provider", "schema.bad"},
+				wantNoHint: true,
+			},
+			{
+				name:       "dotted first arg omits instance redirect hint",
+				args:       []string{"provider.http"},
+				wantNoHint: true,
+			},
+			{
+				name:       "three args omits instance redirect hint",
+				args:       []string{"solution", "metadata", "bad"},
+				wantNoHint: true,
+			},
+			{
+				name:       "non-provider non-solution kind omits instance redirect hint",
+				args:       []string{"action", "foo"},
+				wantNoHint: true,
+			},
+			{
+				name:       "quiet mode suppresses subline redirect hint",
+				args:       []string{"provider", "http"},
+				quiet:      true,
+				wantNoHint: true,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
+				cliParams := settings.NewCliParams()
+				if tc.binaryName != "" {
+					cliParams.BinaryName = tc.binaryName
+				}
+				cliParams.CommandPrefix = tc.cmdPrefix
+				cliParams.IsQuiet = tc.quiet
+
+				cmd := CommandExplain(cliParams, ioStreams, tc.binaryName)
+				cmd.SetOut(outBuf)
+				cmd.SetErr(errBuf)
+				cmd.SetArgs(tc.args)
+
+				err := cmd.Execute()
+				require.Error(t, err)
+				assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+				assert.Empty(t, outBuf.String())
+				if tc.wantNoHint {
+					assert.NotContains(t, errBuf.String(), "To inspect a specific")
+				} else {
+					assert.Contains(t, errBuf.String(), tc.wantHint)
+				}
+				if tc.wantNoScaf {
+					assert.NotContains(t, errBuf.String(), settings.CliBinaryName)
+				}
+			})
+		}
 	})
 }
 

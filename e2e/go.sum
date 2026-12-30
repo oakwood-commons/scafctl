@@ -189,8 +189,8 @@ github.com/oakwood-commons/celexp v0.7.0 h1:iBmKdjZou0pZJR1uRgcZM1mangQfskcB6/7k
 github.com/oakwood-commons/celexp v0.7.0/go.mod h1:sGmjsnSC67afkkWLEJzZnmkvTKcC/GDFj+olVl2ZBO0=
 github.com/oakwood-commons/httpc v0.4.0 h1:on04TqDl+A41Qpy2ZNJEKlAWlEu+OudNfMC7g/um5AQ=
 github.com/oakwood-commons/httpc v0.4.0/go.mod h1:/b4+JOpD/Ym+L8ajYjQTAX0ltzSporVmCft9nNxPg8E=
-github.com/oakwood-commons/kvx v0.23.0 h1:QIju51bwdOex1h9KuIZQCE6nUV6ONs1JkRMvF26x0oU=
-github.com/oakwood-commons/kvx v0.23.0/go.mod h1:j1hcREFJnpd7j/rRTXpB6I7hm8JcG4g54ua5hry0tE8=
+github.com/oakwood-commons/kvx v0.24.0 h1:Z8RsYC8XVNhnc01pLEq5b5WBFhK91eEhOkrk6e9zRcc=
+github.com/oakwood-commons/kvx v0.24.0/go.mod h1:JifP9N742ATis58zuffji4TSn4oAT5t+lLPDGpL78fk=
 github.com/oakwood-commons/oauth-helpers v0.4.0 h1:bY7rfKqH8xtbtrjI+YHF5T/oLgswftf1zLyp0czOv0Q=
 github.com/oakwood-commons/oauth-helpers v0.4.0/go.mod h1:7UvBBhe+08uloTVG9U88j5acuwyPRdVRdSMSEouiZ/U=
 github.com/oakwood-commons/scafctl-plugin-sdk v0.20.1 h1:DiGPExiz9Ak8nwZjA0TV62iHOTo+qljpb0FQsy8ayDw=

@@ -12,6 +12,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/schema"
+	"github.com/oakwood-commons/scafctl/pkg/shellquote"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -200,19 +201,19 @@ func TestBuildRunCommand_SourceArg(t *testing.T) {
 			name:         "local path with spaces is shell-quoted",
 			resolvedPath: "/abs/task files/solution.yaml",
 			rawPath:      "task files/solution.yaml",
-			wantContains: "run resolver -f './task files/solution.yaml'",
+			wantContains: `run resolver -f "./task files/solution.yaml"`,
 		},
 		{
 			name:         "local path with trailing whitespace preserves filename",
 			resolvedPath: "/tmp/solution.yaml ",
 			rawPath:      "/tmp/solution.yaml ",
-			wantContains: "run resolver -f '/tmp/solution.yaml '",
+			wantContains: `run resolver -f "/tmp/solution.yaml "`,
 		},
 		{
 			name:         "URL with shell metacharacters is shell-quoted",
 			resolvedPath: "https://example.com/sol.yaml?a=1&b=2",
 			rawPath:      "https://example.com/sol.yaml?a=1&b=2",
-			wantContains: "run resolver 'https://example.com/sol.yaml?a=1&b=2'",
+			wantContains: `run resolver "https://example.com/sol.yaml?a=1&b=2"`,
 			wantMissing:  "-f",
 		},
 	}
@@ -1358,7 +1359,7 @@ func TestBuildUsageCommand(t *testing.T) {
 
 	assert.Equal(
 		t,
-		"scafctl get solution --usage --all -f '/tmp/my dir/all-internal.yaml'",
+		`scafctl get solution --usage --all -f "/tmp/my dir/all-internal.yaml"`,
 		BuildUsageCommand(&solution.Solution{}, "/tmp/my dir/all-internal.yaml", "", WithIncludeInternal(true)),
 	)
 	assert.Equal(
@@ -1472,14 +1473,14 @@ func TestBuildRunCommand_WithCwd(t *testing.T) {
 
 	info, err := BuildRunCommand(sol, "/repo root/actions.yaml", "scafctl", WithCwd("/repo root"))
 	require.NoError(t, err)
-	assert.Equal(t, "scafctl run solution -f '/repo root/actions.yaml' --cwd '/repo root'", info.Command)
+	assert.Equal(t, `scafctl run solution -f "/repo root/actions.yaml" --cwd "/repo root"`, info.Command)
 	require.Len(t, info.ExplicitActions, 1)
-	assert.Equal(t, "scafctl run solution -f '/repo root/actions.yaml' --cwd '/repo root' --action deploy", info.ExplicitActions[0].Command)
+	assert.Equal(t, `scafctl run solution -f "/repo root/actions.yaml" --cwd "/repo root" --action deploy`, info.ExplicitActions[0].Command)
 
 	entries := BuildActionList(t.Context(), sol, "/repo root/actions.yaml", "scafctl", WithCwd("/repo root"))
 	require.Len(t, entries, 2)
-	assert.Equal(t, "scafctl run solution -f '/repo root/actions.yaml' --cwd '/repo root'", entries[0].Command)
-	assert.Equal(t, "scafctl run action deploy -f '/repo root/actions.yaml' --cwd '/repo root'", entries[1].Command)
+	assert.Equal(t, `scafctl run solution -f "/repo root/actions.yaml" --cwd "/repo root"`, entries[0].Command)
+	assert.Equal(t, `scafctl run action deploy -f "/repo root/actions.yaml" --cwd "/repo root"`, entries[1].Command)
 
 	noSourceInfo, err := BuildRunCommand(sol, "", "scafctl", WithCwd("/repo"))
 	require.NoError(t, err)
@@ -1488,4 +1489,47 @@ func TestBuildRunCommand_WithCwd(t *testing.T) {
 	require.Len(t, noSourceEntries, 2)
 	assert.Equal(t, "scafctl run solution --cwd /repo", noSourceEntries[0].Command)
 	assert.Equal(t, "scafctl run action deploy --cwd /repo", noSourceEntries[1].Command)
+}
+
+func TestBuildRunCommand_QuotedExampleParams(t *testing.T) {
+	t.Parallel()
+
+	sol := &solution.Solution{
+		Metadata: solution.Metadata{Name: "quoted-params"},
+		Spec: solution.Spec{
+			Resolvers: map[string]*resolver.Resolver{
+				"greeting": {
+					Example: "my world is 'cool'",
+					Resolve: &resolver.ResolvePhase{
+						With: []resolver.ProviderSource{
+							{Provider: "parameter"},
+						},
+					},
+				},
+				"plain": {
+					Resolve: &resolver.ResolvePhase{
+						With: []resolver.ProviderSource{
+							{Provider: "parameter"},
+						},
+					},
+				},
+			},
+			Workflow: &action.Workflow{
+				Actions: map[string]*action.Action{
+					"deploy": {Provider: "message"},
+				},
+			},
+		},
+	}
+
+	wantGreeting := shellquote.QuoteKeyValue("greeting", "my world is 'cool'")
+	info, err := BuildRunCommand(sol, "solution.yaml", "scafctl")
+	require.NoError(t, err)
+	assert.Equal(t, "scafctl run solution -f ./solution.yaml -r "+wantGreeting+" -r plain=<value>", info.Command)
+	assert.Equal(t, "scafctl run solution quoted-params -r "+wantGreeting+" -r plain=<value>", info.CatalogCommand)
+
+	resOnly := &solution.Solution{Spec: solution.Spec{Resolvers: sol.Spec.Resolvers}}
+	resInfo, err := BuildRunCommand(resOnly, "resolvers.yaml", "scafctl")
+	require.NoError(t, err)
+	assert.Equal(t, "scafctl run resolver -f ./resolvers.yaml "+wantGreeting+" plain=<value>", resInfo.Command)
 }

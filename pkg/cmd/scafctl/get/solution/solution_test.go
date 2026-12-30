@@ -32,6 +32,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/shellquote"
 	solutionpkg "github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
@@ -1873,6 +1874,9 @@ spec:
 	}))
 	sanitized := sanBuf.String()
 	assert.NotContains(t, sanitized, "\x1b")
+	assert.Contains(t, sanitized, "unsafe-name")
+	assert.Contains(t, sanitized, "msg")
+	assert.Contains(t, sanitized, "deploy")
 	assert.Contains(t, sanitized, "# first line rm -rf /")
 	assert.NotContains(t, sanitized, "\nrm -rf /")
 	assert.Contains(t, sanitized, "mycli run solution -f '/work/my  project/solution.yaml '")
@@ -1913,8 +1917,9 @@ spec:
 	escWriter := writer.New(&terminal.IOStreams{Out: escBuf, ErrOut: &bytes.Buffer{}}, &settings.Run{NoColor: true})
 	require.NoError(t, renderUsageCard(escWriter, escUsage))
 	assert.NotContains(t, escBuf.String(), "\x1b")
-	assert.Contains(t, escBuf.String(), "mycli run solution -f $'/work/sol\\x1b'")
-	assert.Contains(t, escBuf.String(), "mode='; printf CHECK; #'")
+	assert.NotContains(t, escBuf.String(), "$'")
+	assert.Contains(t, escBuf.String(), "mycli run solution -f /work/sol")
+	assert.Contains(t, escBuf.String(), shellquote.QuoteKeyValue("mode", "; printf CHECK; #"))
 }
 
 func TestBuildInspectResult_IncludesWorkflowOutputs(t *testing.T) {
