@@ -46,8 +46,8 @@ func (sr *ExecutionRegistry[T]) Get(name string) (provider.Provider, bool) {
 
 func (sr *ExecutionRegistry[T]) Has(name string) bool {
 	if dep, ok := sr.resolution[name]; ok {
-		if isBuiltinArtifact(dep) {
-			return sr.composite.HasBase(dep.ArtifactName())
+		if isBuiltinArtifact(dep) && sr.composite.HasBase(dep.ArtifactName()) {
+			return true
 		}
 		return sr.hasExternal(dep)
 	}
@@ -61,7 +61,7 @@ func (sr *ExecutionRegistry[T]) GetWithInfo(name string) (p provider.Provider, v
 		return nil, "", "", false
 	}
 	if dep, ok := sr.resolution[name]; ok {
-		if isBuiltinArtifact(dep) {
+		if isBuiltinArtifact(dep) && sr.composite.HasBase(dep.ArtifactName()) {
 			p, ok := sr.composite.GetBase(dep.ArtifactName())
 			if !ok || p == nil {
 				return nil, "", "", false
@@ -136,7 +136,7 @@ func artifactSource[T PluginArtifact](dep T) string {
 func (sr *ExecutionRegistry[T]) DescriptorLookup() provider.DescriptorLookup {
 	return func(name string) *provider.Descriptor {
 		if dep, ok := sr.resolution[name]; ok {
-			if isBuiltinArtifact(dep) {
+			if isBuiltinArtifact(dep) && sr.composite.HasBase(dep.ArtifactName()) {
 				if p, ok := sr.composite.GetBase(dep.ArtifactName()); ok {
 					return p.Descriptor()
 				}
@@ -162,7 +162,7 @@ func (sr *ExecutionRegistry[T]) List() []provider.Provider {
 		}
 	}
 	for _, dep := range sr.resolution {
-		if isBuiltinArtifact(dep) {
+		if isBuiltinArtifact(dep) && sr.composite.HasBase(dep.ArtifactName()) {
 			continue
 		}
 		if p, ok := sr.getExternal(dep); ok {

@@ -243,9 +243,13 @@ func lockedCatalog(dep solution.PluginDependency, lp *bundler.LockPlugin, resolv
 // fetcher neither pins a dep to them nor binds it to their catalog. The
 // returned entries are nil when lock is nil.
 func resolveLockMode(ctx context.Context, deps []providerDependency, lock *bundler.LockFile, mode LockMode, resolver RegistryAliasResolver) ([]providerDependency, []bundler.LockPlugin, error) {
+	return resolveLockModeWithHost(ctx, deps, lock, mode, resolver, provider.IsBuiltinProvider)
+}
+
+func resolveLockModeWithHost(ctx context.Context, deps []providerDependency, lock *bundler.LockFile, mode LockMode, resolver RegistryAliasResolver, isHostProvided func(string) bool) ([]providerDependency, []bundler.LockPlugin, error) {
 	var ignored []*bundler.LockPlugin
 	for i, dep := range deps {
-		resolved, skip, err := resolveByLockModeInternal(ctx, dep.PluginDependency, lock, mode, resolver)
+		resolved, skip, err := resolveByLockModeWithHost(ctx, dep.PluginDependency, lock, mode, resolver, isHostProvided)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -287,7 +291,11 @@ func depKindLabel(dep solution.PluginDependency) string {
 // mode, the lock entry it ignored (nil when none), which the caller must
 // withhold from the fetcher.
 func resolveByLockModeInternal(ctx context.Context, dep solution.PluginDependency, lock *bundler.LockFile, mode LockMode, resolver RegistryAliasResolver) (solution.PluginDependency, *bundler.LockPlugin, error) {
-	if provider.IsBuiltinProviderDependency(string(dep.Kind), dep.ArtifactName(), dep.CatalogName(), dep.HasBuilt(), dep.HasRegistry()) {
+	return resolveByLockModeWithHost(ctx, dep, lock, mode, resolver, provider.IsBuiltinProvider)
+}
+
+func resolveByLockModeWithHost(ctx context.Context, dep solution.PluginDependency, lock *bundler.LockFile, mode LockMode, resolver RegistryAliasResolver, isHostProvided func(string) bool) (solution.PluginDependency, *bundler.LockPlugin, error) {
+	if isHostProvided != nil && isHostProvided(dep.ArtifactName()) && provider.IsBuiltinProviderDependency(string(dep.Kind), dep.ArtifactName(), dep.CatalogName(), dep.HasBuilt(), dep.HasRegistry()) {
 		dep.Catalog = provider.SourceBuiltin
 		dep.Version = ""
 		return dep, nil, nil
@@ -489,7 +497,7 @@ func resolveProviderDependencies(ctx context.Context, sol *solution.Solution, mo
 	if err != nil {
 		return nil, nil, err
 	}
-	dependencies, lockPlugins, err := resolveLockMode(ctx, dependencies, lock, mode, resolver)
+	dependencies, lockPlugins, err := resolveLockModeWithHost(ctx, dependencies, lock, mode, resolver, strategy.isHostProvided)
 	if err != nil {
 		return nil, nil, err
 	}

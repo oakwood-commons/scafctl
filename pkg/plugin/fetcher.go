@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -422,15 +423,19 @@ func (f *Fetcher) aliasForCanonical(canonical string) string {
 // wrapOfflineHint appends an actionable embedder-aware pre-fetch hint when a
 // plugin operation fails because a catalog could not be reached.
 // Keep parentheses out of the hint body because errfmt scans up to the first ')'.
+var safeHintBinaryNamePattern = regexp.MustCompile("^[a-zA-Z0-9._-]+$")
+
 func (f *Fetcher) wrapOfflineHint(err error) error {
 	if err == nil || !errors.Is(err, catalog.ErrCatalogUnreachable) {
 		return err
 	}
 	bin := f.binaryName
-	if bin == "" {
+	if !safeHintBinaryNamePattern.MatchString(bin) {
 		bin = settings.CliBinaryName
 	}
-	hint := fmt.Sprintf("(hint: run '%s plugins install' while online or '%s plugins install --official --if-missing' to pre-fetch official plugins, configure an OCI mirror in '%s config' catalogs, or use a vendored solution bundle)", bin, bin, bin)
+	hint := strings.NewReplacer("{bin}", bin).Replace(
+		"(hint: run '{bin} plugins install' while online or '{bin} plugins install --official --if-missing' to pre-fetch official plugins, configure an OCI mirror in '{bin} config' catalogs, or use a vendored solution bundle)",
+	)
 	if strings.Contains(err.Error(), hint) {
 		return err
 	}

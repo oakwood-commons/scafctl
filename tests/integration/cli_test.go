@@ -10571,8 +10571,8 @@ func startShortNamePluginOCIRegistry(t *testing.T) (host, linuxDigest, darwinDig
 		return "sha256:" + hex.EncodeToString(sum[:])
 	}
 
-	linuxBin := []byte("fake-directory-linux-amd64")
-	darwinBin := []byte("fake-directory-darwin-arm64")
+	linuxBin := []byte("fake-git-linux-amd64")
+	darwinBin := []byte("fake-git-darwin-arm64")
 	linuxDigest = sha256Digest(linuxBin)
 	darwinDigest = sha256Digest(darwinBin)
 
@@ -10580,7 +10580,7 @@ func startShortNamePluginOCIRegistry(t *testing.T) (host, linuxDigest, darwinDig
 	cfgDigest := sha256Digest(cfgBytes)
 
 	buildManifest := func(plat, layerDigest string, layerSize int) ([]byte, string) {
-		doc := fmt.Sprintf(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.scafctl.provider.config.v1+json","digest":%q,"size":%d},"layers":[{"mediaType":"application/vnd.scafctl.provider.v1+binary","digest":%q,"size":%d}],"annotations":{"dev.scafctl.artifact.name":"directory","dev.scafctl.artifact.type":"provider","org.opencontainers.image.version":"0.1.5","dev.scafctl.artifact.platform":%q}}`,
+		doc := fmt.Sprintf(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.scafctl.provider.config.v1+json","digest":%q,"size":%d},"layers":[{"mediaType":"application/vnd.scafctl.provider.v1+binary","digest":%q,"size":%d}],"annotations":{"dev.scafctl.artifact.name":"git","dev.scafctl.artifact.type":"provider","org.opencontainers.image.version":"0.1.5","dev.scafctl.artifact.platform":%q}}`,
 			cfgDigest, len(cfgBytes), layerDigest, layerSize, plat)
 		b := []byte(doc)
 		return b, sha256Digest(b)
@@ -10589,7 +10589,7 @@ func startShortNamePluginOCIRegistry(t *testing.T) (host, linuxDigest, darwinDig
 	linuxManifest, linuxManifestDigest := buildManifest("linux/amd64", linuxDigest, len(linuxBin))
 	darwinManifest, darwinManifestDigest := buildManifest("darwin/arm64", darwinDigest, len(darwinBin))
 
-	indexDoc := fmt.Sprintf(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":%q,"size":%d,"platform":{"os":"linux","architecture":"amd64"}},{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":%q,"size":%d,"platform":{"os":"darwin","architecture":"arm64"}}],"annotations":{"dev.scafctl.artifact.name":"directory","dev.scafctl.artifact.type":"provider","org.opencontainers.image.version":"0.1.5"}}`,
+	indexDoc := fmt.Sprintf(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":%q,"size":%d,"platform":{"os":"linux","architecture":"amd64"}},{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":%q,"size":%d,"platform":{"os":"darwin","architecture":"arm64"}}],"annotations":{"dev.scafctl.artifact.name":"git","dev.scafctl.artifact.type":"provider","org.opencontainers.image.version":"0.1.5"}}`,
 		linuxManifestDigest, len(linuxManifest), darwinManifestDigest, len(darwinManifest))
 	indexBytes := []byte(indexDoc)
 	indexDigest := sha256Digest(indexBytes)
@@ -10608,11 +10608,11 @@ func startShortNamePluginOCIRegistry(t *testing.T) (host, linuxDigest, darwinDig
 		switch {
 		case r.URL.Path == "/v2/" || r.URL.Path == "/v2":
 			w.WriteHeader(http.StatusOK)
-		case r.URL.Path == "/v2/scafctl/providers/directory/tags/list":
+		case r.URL.Path == "/v2/scafctl/providers/git/tags/list":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"name":"scafctl/providers/directory","tags":["0.1.5"]}`))
-		case strings.HasPrefix(r.URL.Path, "/v2/scafctl/providers/directory/manifests/"):
-			ref := strings.TrimPrefix(r.URL.Path, "/v2/scafctl/providers/directory/manifests/")
+			_, _ = w.Write([]byte(`{"name":"scafctl/providers/git","tags":["0.1.5"]}`))
+		case strings.HasPrefix(r.URL.Path, "/v2/scafctl/providers/git/manifests/"):
+			ref := strings.TrimPrefix(r.URL.Path, "/v2/scafctl/providers/git/manifests/")
 			m, ok := manifests[ref]
 			if !ok {
 				w.WriteHeader(http.StatusNotFound)
@@ -10628,8 +10628,8 @@ func startShortNamePluginOCIRegistry(t *testing.T) (host, linuxDigest, darwinDig
 			if r.Method == http.MethodGet {
 				_, _ = w.Write(m.data)
 			}
-		case strings.HasPrefix(r.URL.Path, "/v2/scafctl/providers/directory/blobs/"):
-			dgst := strings.TrimPrefix(r.URL.Path, "/v2/scafctl/providers/directory/blobs/")
+		case strings.HasPrefix(r.URL.Path, "/v2/scafctl/providers/git/blobs/"):
+			dgst := strings.TrimPrefix(r.URL.Path, "/v2/scafctl/providers/git/blobs/")
 			if m, ok := manifests[dgst]; ok {
 				w.Header().Set("Docker-Content-Digest", dgst)
 				w.Header().Set("Content-Length", fmt.Sprintf("%d", len(m.data)))
@@ -10669,7 +10669,7 @@ metadata:
   version: 0.1.0
 bundle:
   plugins:
-    - name: directory
+    - name: git
       kind: provider
       version: ^0.1.0
 spec:
@@ -10677,9 +10677,9 @@ spec:
     files:
       resolve:
         with:
-          - provider: directory
+          - provider: git
             inputs:
-              path: "."
+              operation: "status"
 `
 	require.NoError(t, os.WriteFile(filepath.Join(solDir, "solution.yaml"), []byte(solYAML), 0o600))
 
@@ -10711,7 +10711,7 @@ settings:
 	lockBytes, err := os.ReadFile(filepath.Join(solDir, "solution.lock"))
 	require.NoError(t, err)
 	lockStr := string(lockBytes)
-	assert.Contains(t, lockStr, "name: directory")
+	assert.Contains(t, lockStr, "name: git")
 	assert.Contains(t, lockStr, "version: 0.1.5")
 	assert.Contains(t, lockStr, "resolvedFrom: test-remote")
 	assert.Contains(t, lockStr, "resolvedCanonical: "+host+"/scafctl")
@@ -10742,7 +10742,7 @@ metadata:
   version: 0.1.0
 bundle:
   plugins:
-    - name: directory
+    - name: git
       kind: provider
       version: %s
 spec:
@@ -10750,9 +10750,9 @@ spec:
     files:
       resolve:
         with:
-          - provider: directory
+          - provider: git
             inputs:
-              path: "."
+              operation: "status"
 `, constraint)
 	}
 	solDir := t.TempDir()
@@ -10801,7 +10801,7 @@ settings:
 		t.Parallel()
 		_, stderr, _ := runScafctlWithEnvInDir(t, solDir, env,
 			"run", "resolver", "-f", "solution.yaml", "--no-state", "--lock-mode", "bestEffort")
-		assert.Contains(t, stderr, `ignoring out-of-date lock entry for provider "directory"`)
+		assert.Contains(t, stderr, `ignoring out-of-date lock entry for provider "git"`)
 		assert.NotContains(t, stderr, "out of sync with the current constraint",
 			"the stale entry must be withheld from the fetcher")
 	})
@@ -10859,7 +10859,7 @@ metadata:
   version: 0.1.0
 bundle:
   plugins:
-    - name: directory
+    - name: git
       kind: provider
       version: ^0.1.0
 spec:
@@ -10867,9 +10867,9 @@ spec:
     files:
       resolve:
         with:
-          - provider: directory
+          - provider: git
             inputs:
-              path: "."
+              operation: "status"
 `
 	require.NoError(t, os.WriteFile(filepath.Join(solDir, "solution.yaml"), []byte(solYAML), 0o600))
 
@@ -10947,7 +10947,7 @@ metadata:
   version: 0.1.0
 bundle:
   plugins:
-    - name: directory
+    - name: git
       kind: provider
       version: ^0.1.0
 spec:
@@ -10955,9 +10955,9 @@ spec:
     files:
       resolve:
         with:
-          - provider: directory
+          - provider: git
             inputs:
-              path: "."
+              operation: "status"
 `
 
 	t.Run("unpinned best-effort warns on stderr and resolves from fallback catalog", func(t *testing.T) {
