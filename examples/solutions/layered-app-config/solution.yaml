@@ -1,0 +1,181 @@
+# Starter Recipe: Layered App Config
+#
+# Demonstrates base + environment overlay merging with CEL map.merge,
+# environment-gated conditional validation rules (production-only checks),
+# and snapshot diffing across environments.
+#
+# Bootstrap a local copy:
+#   scafctl new solution my-layers --from-example layered-app-config --output-file my-layers.yaml
+#
+# Capture and compare snapshots across environments:
+#   scafctl render solution -f my-layers.yaml -r env=staging --snapshot --snapshot-file snap-staging.json
+#   scafctl render solution -f my-layers.yaml -r env=production --snapshot --snapshot-file snap-prod.json
+#   scafctl diff snapshot snap-staging.json snap-prod.json --ignore-fields duration,providerCalls
+
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: layered-app-config
+  version: 1.0.0
+  displayName: Layered App Config
+  category: solutions
+  tags:
+    - starter
+    - cel
+    - validation
+    - snapshots
+  description: >-
+    Merge base defaults, environment overlays, and JSON overrides via map.merge
+    with production-only conditional validation and snapshot diffing.
+
+spec:
+  resolvers:
+    environment:
+      description: Target deployment environment (development, staging, or production)
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: env
+              default: development
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "__self in ['development', 'staging', 'production']"
+              message: "env must be development, staging, or production"
+
+    baseConfig:
+      description: Shared baseline settings applied across all environments
+      type: object
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: |
+                {
+                  "service": "checkout-api",
+                  "port": 8080,
+                  "replicas": 1,
+                  "logLevel": "debug",
+                  "dbTls": false,
+                  "rateLimitRps": 50
+                }
+
+    envOverlay:
+      description: Environment-specific configuration overlay
+      type: object
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: |
+                _.environment == 'production' ? {
+                  "replicas": 3,
+                  "logLevel": "warn",
+                  "dbTls": true,
+                  "rateLimitRps": 500
+                } : _.environment == 'staging' ? {
+                  "replicas": 2,
+                  "logLevel": "info",
+                  "dbTls": true,
+                  "rateLimitRps": 200
+                } : {}
+
+    overrides:
+      description: Optional JSON object of explicit caller overrides
+      type: object
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: overrides
+              type: json
+              default: "{}"
+
+    effectiveConfig:
+      description: Final merged configuration validated against environment invariants
+      type: object
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "map.merge(map.merge(_.baseConfig, _.envOverlay), _.overrides)"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              expression: "__self.port >= 1024 && __self.port <= 65535"
+              message: "port must be between 1024 and 65535"
+          # Enforced only when env=production so dev stays lightweight.
+          - provider: validation
+            when:
+              expr: "_.environment == 'production'"
+            inputs:
+              expression: "__self.dbTls == true && __self.replicas >= 3 && __self.logLevel != 'debug'"
+              message: "production requires dbTls=true, replicas >= 3, and non-debug logLevel"
+
+    renderedYaml:
+      description: Effective layered configuration serialized as YAML
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "yaml.marshal(_.effectiveConfig)"
+
+  workflow:
+    actions:
+      writeEffectiveConfig:
+        description: Write the effective layered configuration to build/effective-config.yaml
+        provider: file
+        inputs:
+          operation: write
+          path: build/effective-config.yaml
+          createDirs: true
+          onConflict: skip-unchanged
+          content:
+            rslvr: renderedYaml
+
+  testing:
+    cases:
+      dev-defaults-merge:
+        description: Verify development layer merges base defaults and writes build/effective-config.yaml
+        command: [run, solution]
+        args: ["-o", "json"]
+        tags: [smoke]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __files["build/effective-config.yaml"].exists
+          - expression: '__files["build/effective-config.yaml"].content.contains("replicas: 1")'
+          - expression: '__files["build/effective-config.yaml"].content.contains("logLevel: debug")'
+
+      production-overlay-validates:
+        description: Verify production overlay sets hardened defaults and passes conditional checks
+        command: [run, resolver, effectiveConfig]
+        args: ["-r", "env=production", "-o", "json"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.effectiveConfig.replicas == 3
+          - expression: __output.effectiveConfig.dbTls == true
+          - expression: __output.effectiveConfig.logLevel == "warn"
+
+      production-rejects-unsafe-override:
+        description: Verify production-only validation blocks unsafe replica override
+        command: [run, resolver]
+        args: ["-r", "env=production", "-r", "overrides={\"replicas\":1}", "--on-validation-error=error"]
+        expectFailure: true
+        assertions:
+          - expression: __exitCode != 0
+          - contains: "production requires dbTls=true, replicas >= 3"
+            target: stderr
+
+      snapshot-capture:
+        description: Verify snapshot capture succeeds for environment diffing
+        command: [render, solution]
+        args: ["-r", "env=staging", "--snapshot", "--snapshot-file", "snap-staging.json"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __files["snap-staging.json"].exists

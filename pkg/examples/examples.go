@@ -48,17 +48,34 @@ var EmbeddedExamples = examplefiles.FS
 // live under examples/ are intentionally excluded from the listing.
 const solutionKind = "Solution"
 
-// genericSolutionBasename is the conventional filename (without YAML extension)
-// used by directory-backed examples (<category>/<slug>/solution.yaml). When an
-// example file uses this generic name inside a subdirectory, its lookup slug is
-// derived from the enclosing directory name rather than "solution".
-const genericSolutionBasename = "solution"
+// genericSolutionBasename and genericActionsBasename are the conventional
+// filenames (without YAML extension) used by directory-backed examples
+// (<category>/<slug>/solution.yaml or <category>/<slug>/actions.yaml). When an
+// example file uses either generic name inside a subdirectory, its lookup slug
+// is derived from the enclosing directory name rather than the filename.
+const (
+	genericSolutionBasename = "solution"
+	genericActionsBasename  = "actions"
+)
 
-// tutorialsPayloadDir holds tutorial lab YAML fixtures embedded for the
-// tutorials catalog solution. Scan skips this subtree so payload fixtures do
-// not duplicate runnable example names while exact-path Read/MatchExamples
-// lookups still resolve files inside it.
-const tutorialsPayloadDir = "solutions/tutorials/files"
+// tutorialsDir and cookbooksDir hold catalog-materialized tutorial and
+// cookbook bundles embedded in the example tree. Scan skips both subtrees so
+// catalog lab fixtures do not clutter `get examples` while exact-path
+// Read/MatchExamples lookups continue to resolve files inside them.
+const (
+	tutorialsDir = "solutions/tutorials"
+	cookbooksDir = "solutions/cookbooks"
+)
+
+func isExcludedScanSubtree(relPath string) bool {
+	return relPath == tutorialsDir || strings.HasPrefix(relPath, tutorialsDir+"/") ||
+		relPath == cookbooksDir || strings.HasPrefix(relPath, cookbooksDir+"/")
+}
+
+func isGenericSolutionBasename(base string) bool {
+	return strings.EqualFold(base, genericSolutionBasename) ||
+		strings.EqualFold(base, genericActionsBasename)
+}
 
 // Example represents a runnable example solution in the listing. Fields are
 // sourced from the solution's own metadata block (not the filename), so the
@@ -100,22 +117,25 @@ type exampleMeta struct {
 
 // Scan walks the examples filesystem and returns matching example solutions.
 // Only kind: Solution files are returned; non-solution YAML (configs, partials,
-// templates) is skipped. If category is non-empty, only examples in that
-// category are returned. Metadata is read from each solution's own metadata
-// block.
+// templates) and excluded tutorial/cookbook subtrees are skipped. If category
+// is non-empty, only examples in that category are returned. Metadata is read
+// from each solution's own metadata block.
 func Scan(category string) ([]Example, error) {
 	examplesFS, root, err := getExamplesFS()
 	if err != nil {
 		return nil, err
 	}
+	return scanFromFS(examplesFS, root, category)
+}
 
+func scanFromFS(examplesFS fs.FS, root, category string) ([]Example, error) {
 	var items []Example
-	err = fs.WalkDir(examplesFS, root, func(fpath string, d fs.DirEntry, walkErr error) error {
+	err := fs.WalkDir(examplesFS, root, func(fpath string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if d.IsDir() {
-			if relFromRoot(fpath, root) == tutorialsPayloadDir {
+			if isExcludedScanSubtree(relFromRoot(fpath, root)) {
 				return fs.SkipDir
 			}
 			return nil
@@ -128,7 +148,7 @@ func Scan(category string) ([]Example, error) {
 
 		relPath := relFromRoot(fpath, root)
 
-		if strings.HasPrefix(relPath, tutorialsPayloadDir+"/") {
+		if isExcludedScanSubtree(relPath) {
 			return nil
 		}
 
@@ -329,11 +349,12 @@ func stripYAMLExt(p string) string {
 }
 
 // canonicalExamplePath strips .yaml/.yml from relPath, and when the resulting
-// basename is "solution" inside a subdirectory (<dir>/solution.yaml), returns
-// <dir> so directory-backed solutions are keyed by their folder slug.
+// basename is "solution" or "actions" inside a subdirectory
+// (<dir>/solution.yaml or <dir>/actions.yaml), returns <dir> so
+// directory-backed solutions are keyed by their folder slug.
 func canonicalExamplePath(relPath string) string {
 	stripped := stripYAMLExt(relPath)
-	if strings.EqualFold(path.Base(stripped), genericSolutionBasename) {
+	if isGenericSolutionBasename(path.Base(stripped)) {
 		if dir := path.Dir(stripped); dir != "." && dir != "" {
 			return dir
 		}
@@ -473,6 +494,88 @@ func Read(exPath string) (string, error) {
 	}
 
 	return string(content), nil
+}
+
+// CompanionFiles returns sorted companion file or subdirectory names located
+// alongside a nested directory-backed example that are referenced by the entry
+// file itself (such as resolvers.yaml or templates/), excluding README.md and
+// independent sibling solutions. Top-level category directories (e.g.
+// "actions/hello-world.yaml") contain independent examples and return nil.
+func CompanionFiles(exPath string) ([]string, error) {
+	examplesFS, root, err := getExamplesFS()
+	if err != nil {
+		return nil, err
+	}
+
+	slashed := strings.ReplaceAll(filepath.ToSlash(exPath), "\\", "/")
+	if isUnsafeExamplePath(slashed) {
+		return nil, ErrPathTraversal
+	}
+	cleanPath := path.Clean(slashed)
+	dir := path.Dir(cleanPath)
+	if !strings.Contains(dir, "/") {
+		return nil, nil
+	}
+
+	entryBytes, err := fs.ReadFile(examplesFS, path.Join(root, cleanPath))
+	if err != nil {
+		return nil, fmt.Errorf("reading example %q: %w", cleanPath, err)
+	}
+	refs := collectExampleScalarRefs(entryBytes)
+
+	entries, err := fs.ReadDir(examplesFS, path.Join(root, dir))
+	if err != nil {
+		return nil, fmt.Errorf("reading example directory %q: %w", dir, err)
+	}
+
+	entryBase := path.Base(cleanPath)
+	var companions []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == entryBase || strings.EqualFold(name, "README.md") {
+			continue
+		}
+		if !referencesSibling(refs, name) {
+			continue
+		}
+		if entry.IsDir() {
+			name += "/"
+		}
+		companions = append(companions, name)
+	}
+	sort.Strings(companions)
+	return companions, nil
+}
+
+func collectExampleScalarRefs(raw []byte) []string {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return []string{string(raw)}
+	}
+	var scalars []string
+	var walk func(n *yaml.Node)
+	walk = func(n *yaml.Node) {
+		if n == nil {
+			return
+		}
+		if n.Kind == yaml.ScalarNode && n.Value != "" {
+			scalars = append(scalars, n.Value)
+		}
+		for _, child := range n.Content {
+			walk(child)
+		}
+	}
+	walk(&doc)
+	return scalars
+}
+
+func referencesSibling(scalars []string, name string) bool {
+	for _, s := range scalars {
+		if strings.Contains(s, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // Categories returns the sorted, de-duplicated list of example categories.

@@ -1,0 +1,218 @@
+# Starter Recipe: Poll Endpoint Until Healthy
+#
+# Replaces brittle curl/sleep shell loops with declarative HTTP polling,
+# exponential retry backoff for transient 5xx/429 responses, acceptable status
+# code filtering, and fast failure when a terminal error state is reported.
+#
+# Bootstrap a local copy:
+#   scafctl new solution my-wait --from-example poll-until-healthy --output-file my-wait.yaml
+#
+# Run locally:
+#   scafctl run solution -f my-wait.yaml -r baseUrl=https://api.example.com -r healthPath=/healthz
+#   SERVICE_BASE_URL=https://api.example.com scafctl run solution -f my-wait.yaml
+
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: poll-until-healthy
+  version: 1.0.0
+  displayName: Poll Endpoint Until Healthy
+  category: solutions
+  tags:
+    - starter
+    - http
+    - polling
+    - retry
+  description: >-
+    Poll an HTTP health or deployment endpoint with exponential retry backoff,
+    acceptableStatusCodes filtering, and failWhen early abort.
+
+bundle:
+  plugins:
+    - name: env
+      kind: provider
+      version: latest
+
+spec:
+  resolvers:
+    # CLI -r baseUrl=... overrides SERVICE_BASE_URL.
+    baseUrl:
+      description: Base URL of the service whose health endpoint is polled
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            continueOnError: true
+            inputs:
+              key: baseUrl
+          - provider: env
+            inputs:
+              operation: get
+              name: SERVICE_BASE_URL
+              default: https://api.example.com
+              raw: true
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              match: "^https?://.+"
+              message: "baseUrl must start with http:// or https://"
+
+    healthPath:
+      description: Health check endpoint path appended to baseUrl
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: healthPath
+              default: /healthz
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              match: "^/."
+              message: "healthPath must start with /"
+
+    serviceUrl:
+      description: Full health endpoint URL to poll
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: "regex.replace(_.baseUrl, '/+$', '') + _.healthPath"
+
+  workflow:
+    actions:
+      waitForHealthy:
+        description: Poll the service endpoint until healthy or terminal failure
+        provider: http
+        timeout: 90s
+        resultSchemaMode: error
+        resultSchema:
+          type: object
+          required:
+            - statusCode
+            - body
+          properties:
+            statusCode:
+              type: integer
+              enum: [200]
+            body:
+              type: object
+              required:
+                - status
+              properties:
+                status:
+                  type: string
+                  enum: ["healthy"]
+        inputs:
+          url:
+            rslvr: serviceUrl
+          method: GET
+          autoParseJson: true
+          # Treat 200/202/503 as pollable responses; fail fast on 401/403/404.
+          acceptableStatusCodes: [200, 202, 503]
+          retry:
+            maxAttempts: 3
+            backoff: exponential
+            initialWait: 200ms
+            maxWait: 2s
+            retryOn: [429, 502, 504]
+          # scafctl-lint-ignore: unknown-resolver-reference
+          poll:
+            until: "_.statusCode == 200 && _.body.status == 'healthy'"
+            failWhen: "_.body.status == 'failed'"
+            interval: 1s
+            maxAttempts: 5
+
+      reportHealthy:
+        description: Print confirmation once the endpoint reports healthy
+        provider: message
+        dependsOn:
+          - waitForHealthy
+        inputs:
+          type: success
+          message:
+            expr: "'Endpoint healthy at ' + _.serviceUrl + ' (HTTP ' + string(__actions.waitForHealthy.results.statusCode) + ')'"
+
+  testing:
+    config:
+      services:
+        - name: mock-health
+          type: http
+          baseUrlEnv: SERVICE_BASE_URL
+          routes:
+            - path: /healthz
+              method: GET
+              status: 200
+              headers:
+                Content-Type: application/json
+              body: '{"status":"healthy","version":"1.2.3"}'
+            - path: /failed
+              method: GET
+              status: 200
+              headers:
+                Content-Type: application/json
+              body: '{"status":"failed","reason":"crashloop"}'
+            - path: /starting
+              method: GET
+              status: 200
+              headers:
+                Content-Type: application/json
+              body: '{"status":"starting"}'
+            - path: /unauthorized
+              method: GET
+              status: 401
+              headers:
+                Content-Type: application/json
+              body: '{"error":"unauthorized"}'
+
+    cases:
+      _base:
+        description: Configure local loopback access for mock health server
+        init:
+          - command: "printf 'httpClient:\\n  allowPrivateIPs: true\\n' > config.yaml"
+
+      poll-succeeds-when-healthy:
+        description: Verify polling completes immediately when endpoint returns 200 healthy
+        extends: [_base]
+        command: [run, solution]
+        args: ["--config", "config.yaml", "-o", "json"]
+        tags: [smoke]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.actions.waitForHealthy.status == "succeeded"
+          - expression: __output.actions.waitForHealthy.results.statusCode == 200
+          - expression: __output.actions.reportHealthy.status == "succeeded"
+
+      poll-aborts-on-fail-when:
+        description: Verify failWhen stops polling with an error on terminal failure status
+        extends: [_base]
+        command: [run, solution]
+        args: ["--config", "config.yaml", "-r", "healthPath=/failed"]
+        expectFailure: true
+        assertions:
+          - expression: __exitCode != 0
+          - contains: "failWhen"
+            target: stderr
+
+      poll-rejects-unacceptable-status:
+        description: Verify status codes outside acceptableStatusCodes fail the check
+        extends: [_base]
+        command: [run, solution]
+        args: ["--config", "config.yaml", "-r", "healthPath=/unauthorized"]
+        expectFailure: true
+        assertions:
+          - expression: __exitCode != 0
+
+      poll-fails-when-exhausted:
+        description: Verify exhausted polling without healthy status fails resultSchema validation
+        extends: [_base]
+        command: [run, solution]
+        args: ["--config", "config.yaml", "-r", "healthPath=/starting"]
+        expectFailure: true
+        assertions:
+          - expression: __exitCode != 0

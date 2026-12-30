@@ -4,7 +4,7 @@
 # capture a deterministic golden artifact of the fully-merged document and diff
 # against it in CI to detect unintended composition changes:
 #
-#   scafctl render solution -f examples/solutions/compose-fidelity/solution.yaml \
+#   scafctl render solution -f tests/testdata/compose-fidelity/solution.yaml \
 #     --effective -o yaml > golden.effective.yaml
 #
 # See README.md for the full workflow.

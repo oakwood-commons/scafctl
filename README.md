@@ -36,7 +36,7 @@
 - **Solution**: A YAML file that declares what data to gather and what work to do. Solutions are versionable, composable, and shareable via OCI registries.
 - **Resolver**: A named unit that gathers or computes a value using one or more providers. Resolvers can depend on each other and execute in parallel when possible.
 - **Action**: A side-effect operation (run a command, call an API, write a file) organized into a dependency graph with support for parallelism, retries, conditions, and `forEach` loops.
-- **Provider**: A pluggable backend that does the actual work (for example `http`, `exec`, `file`, `cel`). `scafctl` ships with 11 built-in providers and 11 official plugin providers that auto-resolve from OCI catalogs.
+- **Provider**: A pluggable backend that does the actual work (for example `http`, `exec`, `file`, `cel`). `scafctl` ships with 11 built-in providers and 13 official plugin providers that auto-resolve from OCI catalogs.
 
 ## Installation
 
@@ -122,7 +122,7 @@ Zsh users must have `compinit` loaded before the completion file is sourced.
 - **AI Agent Integration (`MCP`)**: Expose live schemas, CEL/template evaluation, linting, refactoring, and dry-run previews to AI coding tools via `scafctl mcp serve`
 - **Functional Testing**: Verify resolvers, validation rules, and workflows deterministically with `scafctl test functional`
 - **CEL Integration**: Use Common Expression Language for dynamic evaluation
-- **Providers**: 11 built-in + 11 official plugin providers (HTTP, exec, file, directory, git, github, hcl, kubeconfig, CEL, and more)
+- **Providers**: 11 built-in + 13 official plugin providers (HTTP, exec, file, directory, git, github, hcl, kubeconfig, oci, cosign, CEL, and more)
 - **Catalog**: Publish, version, and share reusable solutions via OCI registries
 - **Secrets**: Encrypted secrets management with OS keyring integration
 - **Plugins**: Extend scafctl with custom providers via a plugin system
@@ -199,11 +199,12 @@ Run: `scafctl run solution -f deploy.yaml`
 
 ## Providers
 
-scafctl ships with 22 providers: 11 compiled in (built-in) and 11 distributed as auto-fetched plugins (official). Use `scafctl get provider <name>` to see full schema and examples.
+scafctl ships with 24 providers: 11 compiled in (built-in) and 13 distributed as auto-fetched plugins (official). Use `scafctl get provider <name>` to see full schema and examples.
 
 | Provider | Description |
 | ---------- | ------------- |
 | `cel` | Evaluate CEL expressions |
+| `cosign` | Sign and verify OCI artifacts using Sigstore/Cosign |
 | `debug` | Log debug information during execution |
 | `directory` | List, create, remove, and copy directories |
 | `env` | Read environment variables |
@@ -218,6 +219,7 @@ scafctl ships with 22 providers: 11 compiled in (built-in) and 11 distributed as
 | `kubeconfig` | Write and manage kubeconfig exec-credential entries |
 | `message` | Output styled terminal messages or structured data |
 | `metadata` | Access runtime metadata such as OS, architecture, and build info |
+| `oci` | Inspect, copy, and tag OCI images and artifacts without a container daemon |
 | `parameter` | Access CLI-provided parameters |
 | `secret` | Read encrypted secrets |
 | `sleep` | Pause execution for a duration |

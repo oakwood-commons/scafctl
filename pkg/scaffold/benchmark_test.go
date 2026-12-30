@@ -91,3 +91,16 @@ func BenchmarkFeatureKeys(b *testing.B) {
 		_ = FeatureKeys(features)
 	}
 }
+
+func BenchmarkFromExample(b *testing.B) {
+	opts := FromExampleOptions{
+		Example: "render-config",
+		Name:    "bench-config",
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_, _ = FromExample(opts)
+	}
+}

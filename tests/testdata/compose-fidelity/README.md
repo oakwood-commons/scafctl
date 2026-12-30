@@ -18,17 +18,17 @@ At load time scafctl merges the partials into one effective document. The
 
 ~~~bash
 # Whole composed document (YAML, default)
-scafctl render solution -f examples/solutions/compose-fidelity/solution.yaml --effective
+scafctl render solution -f tests/testdata/compose-fidelity/solution.yaml --effective
 
 # JSON
-scafctl render solution -f examples/solutions/compose-fidelity/solution.yaml --effective -o json
+scafctl render solution -f tests/testdata/compose-fidelity/solution.yaml --effective -o json
 
 # Only the effective workflow
-scafctl render solution -f examples/solutions/compose-fidelity/solution.yaml \
+scafctl render solution -f tests/testdata/compose-fidelity/solution.yaml \
   --effective --section workflow
 
 # Only the effective resolvers
-scafctl render solution -f examples/solutions/compose-fidelity/solution.yaml \
+scafctl render solution -f tests/testdata/compose-fidelity/solution.yaml \
   --effective --section resolvers
 ~~~
 
@@ -38,8 +38,8 @@ scafctl render solution -f examples/solutions/compose-fidelity/solution.yaml \
 with:
 
 ~~~bash
-scafctl render solution -f examples/solutions/compose-fidelity/solution.yaml \
-  --effective -o yaml > examples/solutions/compose-fidelity/golden.effective.yaml
+scafctl render solution -f tests/testdata/compose-fidelity/solution.yaml \
+  --effective -o yaml > tests/testdata/compose-fidelity/golden.effective.yaml
 ~~~
 
 Because the output is byte-stable for a given input, CI can regenerate it and
@@ -47,9 +47,9 @@ fail on any difference -- catching unintended changes introduced while editing a
 `compose:` partial:
 
 ~~~bash
-scafctl render solution -f examples/solutions/compose-fidelity/solution.yaml \
+scafctl render solution -f tests/testdata/compose-fidelity/solution.yaml \
   --effective -o yaml \
-  | diff -u examples/solutions/compose-fidelity/golden.effective.yaml -
+  | diff -u tests/testdata/compose-fidelity/golden.effective.yaml -
 ~~~
 
 An empty diff means the effective solution is unchanged. A non-empty diff means

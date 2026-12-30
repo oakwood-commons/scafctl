@@ -864,40 +864,104 @@ func TestExamplesFSFromAcceptsPopulatedFS(t *testing.T) {
 	assert.NotNil(t, fsys)
 }
 
-func TestScan_IncludesTutorialsSolutionAndSkipsPayloadFiles(t *testing.T) {
+func TestScan_ExcludesTutorialsAndCookbooksSubtreesWhileKeepingExactPathRead(t *testing.T) {
 	t.Parallel()
 
 	allItems, err := Scan("")
 	require.NoError(t, err)
 
-	var foundTutorials bool
+	movedFixtures := []string{
+		"bad-solution-yaml",
+		"catalog-cwd",
+		"compose-fidelity",
+		"lint-stress-test",
+		"load-tolerant-compose",
+	}
+
 	for _, it := range allItems {
-		assert.False(t, strings.HasPrefix(it.Path, tutorialsPayloadDir+"/"),
-			"tutorial payload fixture must not be listed by Scan: %s", it.Path)
-		if it.Path == "solutions/tutorials/solution.yaml" {
-			foundTutorials = true
-			assert.Equal(t, "tutorials", it.Name)
-			assert.Equal(t, "tutorials", it.Category)
+		assert.False(t, it.Path == tutorialsDir || strings.HasPrefix(it.Path, tutorialsDir+"/"),
+			"tutorial subtree must not be listed by Scan: %s", it.Path)
+		assert.False(t, it.Path == cookbooksDir || strings.HasPrefix(it.Path, cookbooksDir+"/"),
+			"cookbook subtree must not be listed by Scan: %s", it.Path)
+		for _, moved := range movedFixtures {
+			assert.NotContains(t, it.Path, moved,
+				"moved test fixture must not appear in examples listing: %s", it.Path)
 		}
 	}
-	assert.True(t, foundTutorials, "solutions/tutorials/solution.yaml must be listed by Scan")
 
 	catItems, err := Scan("tutorials")
 	require.NoError(t, err)
-	require.Len(t, catItems, 1)
-	assert.Equal(t, "solutions/tutorials/solution.yaml", catItems[0].Path)
+	assert.Empty(t, catItems, "tutorials category must not be returned by Scan")
 
-	resolved, err := ResolveExample("tutorials")
+	cats, err := Categories()
 	require.NoError(t, err)
-	assert.Equal(t, "solutions/tutorials/solution.yaml", resolved)
+	assert.NotContains(t, cats, "tutorials", "tutorials must not appear in Categories")
 
-	const payloadPath = "solutions/tutorials/files/getting-started/01-getting-started/hello.yaml"
-	content, err := Read(payloadPath)
+	// Synthetic FS verification covering both excluded subtrees and directory-backed actions.yaml.
+	synItems, err := scanFromFS(fstest.MapFS{
+		"solutions/tutorials/solution.yaml":         {Data: []byte("kind: Solution\nmetadata:\n  name: tutorials\n")},
+		"solutions/tutorials/files/hello.yaml":      {Data: []byte("kind: Solution\nmetadata:\n  name: hello-tut\n")},
+		"solutions/cookbooks/starter/solution.yaml": {Data: []byte("kind: Solution\nmetadata:\n  name: starter-cb\n")},
+		"solutions/render-config/solution.yaml":     {Data: []byte("kind: Solution\nmetadata:\n  name: render-config\n  description: Render config\n")},
+		"solutions/parallel-checks/actions.yaml":    {Data: []byte("kind: Solution\nmetadata:\n  name: parallel-checks\n  description: Parallel checks\n")},
+	}, ".", "")
 	require.NoError(t, err)
-	assert.Contains(t, content, "kind: Solution")
+	require.Len(t, synItems, 2)
+	assert.Equal(t, "parallel-checks", synItems[0].Name)
+	assert.Equal(t, "render-config", synItems[1].Name)
 
-	matched, err := MatchExamples(payloadPath)
+	// Canonical slug for directory-backed actions.yaml resolves by folder name.
+	assert.Equal(t, "solutions/parallel-checks", canonicalExamplePath("solutions/parallel-checks/actions.yaml"))
+	matchedActions, err := matchExamples(synItems, "parallel-checks", "parallel-checks", nil)
 	require.NoError(t, err)
-	require.Len(t, matched, 1)
-	assert.Equal(t, payloadPath, matched[0].Path)
+	require.Len(t, matchedActions, 1)
+	assert.Equal(t, "solutions/parallel-checks/actions.yaml", matchedActions[0].Path)
+
+	// Exact-path Read and MatchExamples remain backward-compatible for tutorials files.
+	for _, exactPath := range []string{
+		"solutions/tutorials/solution.yaml",
+		"solutions/tutorials/files/getting-started/01-getting-started/hello.yaml",
+	} {
+		content, readErr := Read(exactPath)
+		require.NoError(t, readErr, "Read(%q) must remain accessible", exactPath)
+		assert.Contains(t, content, "kind: Solution")
+
+		resolved, resolveErr := ResolveExample(exactPath)
+		require.NoError(t, resolveErr, "ResolveExample(%q) must remain accessible", exactPath)
+		assert.Equal(t, exactPath, resolved)
+	}
+}
+
+func TestCompanionFiles(t *testing.T) {
+	t.Parallel()
+
+	companions, err := CompanionFiles("solutions/render-config/solution.yaml")
+	require.NoError(t, err)
+	assert.Empty(t, companions)
+
+	// README.md alongside a nested example does not make it multi-file.
+	companions, err = CompanionFiles("solutions/scaffold-demo/solution.yaml")
+	require.NoError(t, err)
+	assert.Empty(t, companions)
+
+	// Independent sibling solutions not referenced by the entry file are not companions.
+	companions, err = CompanionFiles("solutions/state/solution.yaml")
+	require.NoError(t, err)
+	assert.Empty(t, companions)
+
+	// Top-level category directories hold independent examples, not companions.
+	companions, err = CompanionFiles("resolvers/cel-basics.yaml")
+	require.NoError(t, err)
+	assert.Empty(t, companions)
+
+	companions, err = CompanionFiles("solutions/compose-demo/solution.yaml")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"resolvers.yaml", "workflow.yaml"}, companions)
+
+	companions, err = CompanionFiles("solutions/template-mixed-tree/solution.yaml")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"templates/"}, companions)
+
+	_, err = CompanionFiles("../etc/passwd")
+	assert.ErrorIs(t, err, ErrPathTraversal)
 }

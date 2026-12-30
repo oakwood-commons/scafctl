@@ -28,6 +28,8 @@ type Options struct {
 
 // Result contains the output of a scaffolding operation.
 type Result struct {
+	// Name is the resolved solution name.
+	Name string `json:"name,omitempty" doc:"Solution name" maxLength:"60" example:"my-solution"`
 	// YAML is the generated solution YAML content.
 	YAML string `json:"yaml" doc:"Generated YAML content"`
 	// Filename is the suggested filename for the solution.
@@ -63,6 +65,7 @@ func Solution(opts Options) *Result {
 	yaml := BuildYAML(opts.Name, opts.Description, opts.Version, opts.Features, opts.Providers)
 
 	return &Result{
+		Name:     opts.Name,
 		YAML:     yaml,
 		Filename: fmt.Sprintf("./%s.yaml", opts.Name),
 		Features: FeatureKeys(opts.Features),
