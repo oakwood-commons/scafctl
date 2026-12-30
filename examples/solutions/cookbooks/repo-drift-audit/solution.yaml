@@ -1,0 +1,1174 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: repo-drift-audit
+  version: 0.1.0
+  displayName: Repository Version Drift Audit
+  description: Detect and remediate cross-file Go toolchain version drift across go.mod, Dockerfile, .devcontainer, and GitHub Actions workflows.
+  category: cookbooks
+  tags:
+    - cookbook
+    - drift
+    - audit
+    - golang
+    - ci
+    - dockerfile
+    - devcontainer
+  usage:
+    synopsis: Scan go.mod, Dockerfile, .devcontainer, and .github/workflows for toolchain version drift in one pass, or align them with -a fix.
+    details: |
+      Compares Go toolchain versions declared across go.mod, Dockerfile,
+      .devcontainer/devcontainer.json (JSONC-aware), and .github/workflows/*.yml
+      against go.mod or an explicit targetVersion override.
+
+      By default the workflow reports every drifted file in a single aggregated
+      validation pass. Run with -a fix to update drifted version pins in place
+      while preserving comments, image tags, and workflow formatting.
+    examples:
+      - description: Audit repository files for Go toolchain version drift
+        command: scafctl run solution repo-drift-audit
+      - description: Audit against an explicit target version without failing on drift
+        command: scafctl run solution repo-drift-audit -r targetVersion=1.24 -r failOnDrift=false
+      - description: Preview fixes across drifted files without modifying disk
+        command: scafctl run solution repo-drift-audit -a fix --dry-run
+      - description: Remediate drifted files in place with .bak backups
+        command: scafctl run solution repo-drift-audit -a fix -r backup=true
+      - description: Prompt interactively for audit or fix parameters
+        command: scafctl run solution repo-drift-audit --interactive-params
+
+bundle:
+  plugins:
+    - name: directory
+      kind: provider
+      version: ">=0.2.1"
+
+spec:
+  resolvers:
+    targetVersion:
+      displayName: Target Go Version
+      description: Optional canonical Go version (e.g. 1.24 or 1.24.2); defaults to the version declared in go.mod
+      type: string
+      example: "1.24"
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: targetVersion
+              default: ""
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '__self != "" && !__self.matches("^[0-9]+\\.[0-9]+(\\.[0-9]+)?$")'
+              message: "Parameter 'targetVersion' must be empty or a Go version like 1.24 or 1.24.2"
+
+    compareLevel:
+      displayName: Comparison Granularity
+      description: Compare versions at 'minor' (major.minor) or 'patch' (exact major.minor[.patch]) granularity
+      type: string
+      example: minor
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: compareLevel
+              default: minor
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '!(__self in ["minor", "patch"])'
+              message: "Parameter 'compareLevel' must be 'minor' or 'patch'"
+
+    failOnDrift:
+      displayName: Fail On Drift
+      description: Fail validation in the default audit workflow when any file drifts from the canonical version
+      type: bool
+      example: true
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: failOnDrift
+              default: true
+
+    backup:
+      displayName: Backup Before Fix
+      description: Create .bak backup copies before overwriting drifted files during -a fix
+      type: bool
+      example: false
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: backup
+              default: false
+
+    goModFile:
+      displayName: go.mod Path
+      description: Relative path to go.mod
+      type: string
+      example: go.mod
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: goModFile
+              default: go.mod
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '__self.trim() == "" || __self.startsWith("-") || __self.contains("..") || __self.startsWith("/") || __self.startsWith("\\") || __self.startsWith("~") || __self.matches("^[A-Za-z]:")'
+              message: "Parameter 'goModFile' must be a safe relative file path"
+
+    dockerfilePath:
+      displayName: Dockerfile Path
+      description: Relative path to Dockerfile
+      type: string
+      example: Dockerfile
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: dockerfilePath
+              default: Dockerfile
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '__self.trim() == "" || __self.startsWith("-") || __self.contains("..") || __self.startsWith("/") || __self.startsWith("\\") || __self.startsWith("~") || __self.matches("^[A-Za-z]:")'
+              message: "Parameter 'dockerfilePath' must be a safe relative file path"
+
+    devcontainerPath:
+      displayName: Devcontainer Path
+      description: Relative path to .devcontainer/devcontainer.json
+      type: string
+      example: .devcontainer/devcontainer.json
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: devcontainerPath
+              default: .devcontainer/devcontainer.json
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '__self.trim() == "" || __self.startsWith("-") || __self.contains("..") || __self.startsWith("/") || __self.startsWith("\\") || __self.startsWith("~") || __self.matches("^[A-Za-z]:")'
+              message: "Parameter 'devcontainerPath' must be a safe relative file path"
+
+    workflowsDir:
+      displayName: Workflows Directory
+      description: Relative path to the GitHub Actions workflows directory
+      type: string
+      example: .github/workflows
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: workflowsDir
+              default: .github/workflows
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '__self.trim() == "" || __self.startsWith("-") || __self.contains("..") || __self.startsWith("/") || __self.startsWith("\\") || __self.startsWith("~") || __self.matches("^[A-Za-z]:")'
+              message: "Parameter 'workflowsDir' must be a safe relative directory path"
+
+    goModExists:
+      description: Check whether go.mod exists in the caller working directory
+      internal: true
+      type: bool
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: 'filepath.exists(filepath.join(__cwd, _.goModFile))'
+
+    goModRaw:
+      description: Read go.mod from the caller working directory when present
+      internal: true
+      type: object
+      resolve:
+        with:
+          - provider: file
+            when:
+              expr: '_.goModExists'
+            continueOnError: false
+            inputs:
+              operation: read
+              path:
+                expr: 'filepath.join(__cwd, _.goModFile)'
+          - provider: static
+            inputs:
+              value:
+                content: ""
+
+    detectedGoModVersion:
+      description: Go version parsed from go.mod directive
+      internal: true
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                cel.bind(hits, regex.findAll("(?m)^go\\s+[0-9]+\\.[0-9]+(?:\\.[0-9]+)?", string(_.goModRaw.content)),
+                  size(hits) > 0 ? regex.replace(hits[0], "^go\\s+", "").trim() : "")
+
+    effectiveVersion:
+      description: Canonical Go version used for drift comparison
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: '_.targetVersion != "" ? _.targetVersion : _.detectedGoModVersion'
+
+    expectedComparable:
+      description: Canonical Go version truncated to compareLevel granularity
+      internal: true
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                _.effectiveVersion == ""
+                  ? ""
+                  : (_.compareLevel == "minor"
+                      ? _.effectiveVersion.split(".")[0] + "." + _.effectiveVersion.split(".")[1]
+                      : _.effectiveVersion)
+
+    dockerfileExists:
+      description: Check whether Dockerfile exists in the caller working directory
+      internal: true
+      type: bool
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: 'filepath.exists(filepath.join(__cwd, _.dockerfilePath))'
+
+    dockerfileRaw:
+      description: Read Dockerfile from the caller working directory when present
+      internal: true
+      type: object
+      resolve:
+        with:
+          - provider: file
+            when:
+              expr: '_.dockerfileExists'
+            continueOnError: false
+            inputs:
+              operation: read
+              path:
+                expr: 'filepath.join(__cwd, _.dockerfilePath)'
+          - provider: static
+            inputs:
+              value:
+                content: ""
+
+    devcontainerExists:
+      description: Check whether .devcontainer/devcontainer.json exists in the caller working directory
+      internal: true
+      type: bool
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: 'filepath.exists(filepath.join(__cwd, _.devcontainerPath))'
+
+    devcontainerRaw:
+      description: Read .devcontainer/devcontainer.json from the caller working directory when present
+      internal: true
+      type: object
+      resolve:
+        with:
+          - provider: file
+            when:
+              expr: '_.devcontainerExists'
+            continueOnError: false
+            inputs:
+              operation: read
+              path:
+                expr: 'filepath.join(__cwd, _.devcontainerPath)'
+          - provider: static
+            inputs:
+              value:
+                content: ""
+
+    workflowsDirExists:
+      description: Check whether .github/workflows exists in the caller working directory
+      internal: true
+      type: bool
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: 'filepath.exists(filepath.join(__cwd, _.workflowsDir))'
+
+    workflowListing:
+      description: List workflow YAML files with contents when workflowsDir exists
+      internal: true
+      type: object
+      resolve:
+        with:
+          - provider: directory
+            when:
+              expr: '_.workflowsDirExists'
+            continueOnError: false
+            inputs:
+              operation: list
+              path:
+                expr: 'filepath.join(__cwd, _.workflowsDir)'
+              recursive: false
+              filesOnly: true
+              includeContent: true
+          - provider: static
+            inputs:
+              value:
+                entries: []
+
+    goModFindings:
+      description: Drift check and remediation payload for go.mod when targetVersion differs
+      internal: true
+      type: object
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                !_.goModExists || _.effectiveVersion == "" || _.targetVersion == "" || _.detectedGoModVersion == ""
+                  ? {"checked": _.goModExists, "drifted": false, "file": _.goModFile, "found": [], "unsupported": [], "expected": _.expectedComparable, "updatedContent": ""}
+                  : cel.bind(foundNorm, _.compareLevel == "minor"
+                      ? _.detectedGoModVersion.split(".")[0] + "." + _.detectedGoModVersion.split(".")[1]
+                      : _.detectedGoModVersion,
+                    cel.bind(drifted, foundNorm != _.expectedComparable,
+                    cel.bind(updated, drifted
+                      ? regex.replace(string(_.goModRaw.content), "(?m)^(go\\s+)[0-9]+\\.[0-9]+(?:\\.[0-9]+)?", "${1}" + _.targetVersion)
+                      : "",
+                    {
+                      "checked": true,
+                      "drifted": drifted,
+                      "file": _.goModFile,
+                      "found": [_.detectedGoModVersion],
+                      "unsupported": [],
+                      "expected": _.expectedComparable,
+                      "updatedContent": updated
+                    })))
+
+    dockerfileFindings:
+      description: Drift check and remediation payload for Dockerfile
+      internal: true
+      type: object
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                !_.dockerfileExists || _.effectiveVersion == ""
+                  ? {"checked": _.dockerfileExists, "drifted": false, "file": _.dockerfilePath, "found": [], "unsupported": [], "expected": _.expectedComparable, "updatedContent": ""}
+                  : cel.bind(raw, string(_.dockerfileRaw.content),
+                    cel.bind(lines, raw.replace("\r\n", "\n").split("\n"),
+                    cel.bind(isComment, lines.map(l, l.trim().startsWith("#")),
+                    cel.bind(endsCont, lists.range(size(lines)).map(i, !isComment[i] && regex.replace(lines[i], "[ \\t]+$", "").endsWith("\\")),
+                    cel.bind(heredocSpans, lists.range(size(lines))
+                      .filter(p, !isComment[p] && lines[p].contains("<<"))
+                      .filter(p, cel.bind(hdLine, regex.replace(lines[p].split(" #")[0], "(^|[^<-])(?:\"[^\"]*\"|'[^']*')", "${1}\"\""),
+                        cel.bind(prevNCs, lists.range(p).filter(q, !isComment[q]),
+                        cel.bind(startsCont, size(prevNCs) > 0 && endsCont[prevNCs[size(prevNCs) - 1]],
+                        cel.bind(startIdxs, prevNCs.filter(q, cel.bind(pq, prevNCs.filter(r, r < q), !(size(pq) > 0 && endsCont[pq[size(pq) - 1]]))),
+                        cel.bind(headIdx, !startsCont ? p : (size(startIdxs) > 0 ? startIdxs[size(startIdxs) - 1] : p),
+                        lines[headIdx].trim().matches("(?i)^(?:RUN|COPY|ADD)\\s+.*") &&
+                        hdLine.matches(".*<<-?['\"]?[A-Za-z_][A-Za-z0-9_]*['\"]?(?:\\s|$).*")))))))
+                      .map(p, cel.bind(hdClean, regex.replace(lines[p].split(" #")[0], "(^|[^<-])(?:\"[^\"]*\"|'[^']*')", "${1}\"\""),
+                        cel.bind(hdTok, regex.findAll("<<-?['\"]?[A-Za-z_][A-Za-z0-9_]*['\"]?", hdClean)[0],
+                        cel.bind(delim, regex.replace(regex.replace(hdTok, "^<<-?['\"]?", ""), "['\"]?$", ""),
+                        cel.bind(ends, lists.range(size(lines) - p - 1).map(o, p + 1 + o).filter(k, lines[k].trim() == delim),
+                        {"start": p, "end": size(ends) > 0 ? ends[0] : size(lines)}))))),
+                    cel.bind(lineTokens, lists.range(size(lines)).map(idx,
+                      cel.bind(l, lines[idx],
+                      (isComment[idx] || (!l.contains("golang:") && !l.contains("GO_VERSION=")) || heredocSpans.exists(sp, idx > sp.start && idx <= sp.end))
+                        ? {"line": l, "code": l, "comment": "", "isFrom": false, "isArgOrEnv": false, "isCont": false, "fixable": [], "unsupported": []}
+                        : cel.bind(hashIdx, l.indexOf(" #"),
+                          cel.bind(code, hashIdx >= 0 ? l.substring(0, hashIdx) : l,
+                          cel.bind(comment, hashIdx >= 0 ? l.substring(hashIdx) : "",
+                          cel.bind(prevNCs, lists.range(idx).filter(q, !isComment[q]),
+                          cel.bind(contLine, size(prevNCs) > 0 && endsCont[prevNCs[size(prevNCs) - 1]],
+                          cel.bind(nonContStarts, !contLine ? [idx] : prevNCs.filter(q, cel.bind(pq, prevNCs.filter(r, r < q), !(size(pq) > 0 && endsCont[pq[size(pq) - 1]]))),
+                          cel.bind(headLine, !contLine ? l.trim() : (size(nonContStarts) > 0 ? lines[nonContStarts[size(nonContStarts) - 1]].trim() : ""),
+                          cel.bind(kind, headLine.matches("(?i)^FROM\\s+.*") ? "FROM" : (headLine.matches("(?i)^ENV\\s+.*") ? "ENV" : (headLine.matches("(?i)^ARG\\s+.*") ? "ARG" : "OTHER")),
+                          cel.bind(isFrom, !contLine && kind == "FROM",
+                          cel.bind(isArgOrEnv, kind in ["ARG", "ENV"],
+                          cel.bind(argPrefixPat, contLine ? "^\\s*" : "^\\s*(?:ARG|ENV)\\s+",
+                          cel.bind(imgRefs, isFrom
+                            ? regex.findAll("(?:^|\\s)(?:(?:[A-Za-z0-9._-]+/)*library/)?golang:[0-9]+\\.[0-9]+(?:\\.[0-9]+)?[^\\s]*", code).map(m, m.trim())
+                            : [],
+                          cel.bind(digestDrifted, imgRefs
+                            .filter(r, r.contains("@sha256:"))
+                            .map(r, regex.replace(regex.findAll("(?:^|/)golang:[0-9]+\\.[0-9]+(?:\\.[0-9]+)?", r)[0], "^.*golang:", ""))
+                            .filter(v, (_.compareLevel == "minor" ? v.split(".")[0] + "." + v.split(".")[1] : v) != _.expectedComparable)
+                            .map(v, v + " (digest-pinned image; update manually)"),
+                          cel.bind(fixableImgs, imgRefs
+                            .filter(r, !r.contains("@sha256:"))
+                            .map(r, regex.replace(regex.findAll("(?:^|/)golang:[0-9]+\\.[0-9]+(?:\\.[0-9]+)?", r)[0], "^.*golang:", ""))
+                            .filter(v, (_.compareLevel == "minor" ? v.split(".")[0] + "." + v.split(".")[1] : v) != _.expectedComparable),
+                          cel.bind(argHits, isArgOrEnv
+                            ? regex.findAll("(?i)" + argPrefixPat + "(?:[A-Za-z_][A-Za-z0-9_]*(?:=(?:\"[^\"]*\"|'[^']*'|[^\\s'\"]+))?\\s+)*GO_VERSION=['\"]?[0-9]+\\.[0-9]+(?:\\.[0-9]+)?", code)
+                            : [],
+                          cel.bind(argVers, argHits
+                            .map(m, regex.replace(m, "^.*GO_VERSION=['\"]?", ""))
+                            .filter(v, (_.compareLevel == "minor" ? v.split(".")[0] + "." + v.split(".")[1] : v) != _.expectedComparable),
+                          {
+                            "line": l,
+                            "code": code,
+                            "comment": comment,
+                            "isFrom": isFrom,
+                            "isArgOrEnv": isArgOrEnv,
+                            "isCont": contLine,
+                            "fixable": (fixableImgs + argVers).distinct(),
+                            "unsupported": digestDrifted.distinct()
+                          }))))))))))))))))
+                    )),
+                    cel.bind(fixableAll, lineTokens.map(t, t.fixable).flatten().distinct(),
+                    cel.bind(unsupportedAll, lineTokens.map(t, t.unsupported).flatten().distinct(),
+                    cel.bind(foundAll, (fixableAll + unsupportedAll).distinct(),
+                    cel.bind(drifted, size(foundAll) > 0,
+                    cel.bind(hasFixable, size(fixableAll) > 0,
+                    cel.bind(updated, hasFixable
+                      ? lineTokens.map(t,
+                          size(t.fixable) == 0
+                            ? t.line
+                            : cel.bind(pat, t.fixable.map(v, regex.replace(v, "\\.", "\\.")).join("|"),
+                              cel.bind(step1, t.isFrom
+                                ? regex.replace(t.code, "(^|\\s)((?:(?:[A-Za-z0-9._-]+/)*library/)?golang:)(?:" + pat + ")($|[^0-9.@])", "${1}${2}" + _.expectedComparable + "${3}")
+                                : t.code,
+                              cel.bind(step2, t.isArgOrEnv
+                                ? regex.replace(step1, "(?i)(" + (t.isCont ? "^\\s*" : "^\\s*(?:ARG|ENV)\\s+") + "(?:[A-Za-z_][A-Za-z0-9_]*(?:=(?:\"[^\"]*\"|'[^']*'|[^\\s'\"]+))?\\s+)*GO_VERSION=['\"]?)(?:" + pat + ")(['\"]?(?:$|\\s))", "${1}" + _.expectedComparable + "${2}")
+                                : step1,
+                              step2 + t.comment)))
+                        ).join("\n")
+                      : "",
+                    {
+                      "checked": true,
+                      "drifted": drifted,
+                      "file": _.dockerfilePath,
+                      "found": foundAll,
+                      "unsupported": unsupportedAll,
+                      "expected": _.expectedComparable,
+                      "updatedContent": updated
+                    }))))))))))))
+
+    devcontainerFindings:
+      description: JSONC-aware drift check and comment-preserving remediation for devcontainer.json
+      internal: true
+      type: object
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                !_.devcontainerExists || _.effectiveVersion == "" || string(_.devcontainerRaw.content).trim() == ""
+                  ? {"checked": _.devcontainerExists, "drifted": false, "file": _.devcontainerPath, "found": [], "unsupported": [], "expected": _.expectedComparable, "updatedContent": ""}
+                  : cel.bind(raw, string(_.devcontainerRaw.content),
+                    cel.bind(dc, json.unmarshalJSONC(raw),
+                    cel.bind(cleanText, json.stripComments(raw),
+                    cel.bind(origLines, raw.replace("\r\n", "\n").split("\n"),
+                    cel.bind(cleanLines, cleanText.replace("\r\n", "\n").split("\n"),
+                    cel.bind(imgStr, (type(dc) == type({}) && has(dc.image) && type(dc.image) == string) ? dc.image : "",
+                    cel.bind(imgIsDigest, imgStr.contains("@sha256:"),
+                    cel.bind(imgVersRaw, imgStr != ""
+                      ? regex.findAll("^(?:(?:mcr\\.microsoft\\.com/)?devcontainers/go:[0-9]+-|(?:(?:[A-Za-z0-9._-]+/)*library/)?golang:)[0-9]+\\.[0-9]+(?:\\.[0-9]+)?", imgStr)
+                          .map(m, regex.replace(m, "^(?:(?:mcr\\.microsoft\\.com/)?devcontainers/go:[0-9]+-|(?:(?:[A-Za-z0-9._-]+/)*library/)?golang:)", ""))
+                      : [],
+                    cel.bind(imgDriftedFixable, !imgIsDigest
+                      ? imgVersRaw.filter(v, (_.compareLevel == "minor" ? v.split(".")[0] + "." + v.split(".")[1] : v) != _.expectedComparable)
+                      : [],
+                    cel.bind(imgDriftedDigest, imgIsDigest
+                      ? imgVersRaw.filter(v, (_.compareLevel == "minor" ? v.split(".")[0] + "." + v.split(".")[1] : v) != _.expectedComparable)
+                          .map(v, v + " (digest-pinned image; update manually)")
+                      : [],
+                    cel.bind(featVers, (type(dc) == type({}) && has(dc.features) && type(dc.features) == type({}))
+                      ? dc.features.filter(k, k.matches("(?:^|/)go(?:[:@].*)?$"))
+                          .map(k, (type(dc.features[k]) == type({}) && has(dc.features[k].version)) ? string(dc.features[k].version) : "")
+                          .filter(v, v.matches("^[0-9]+\\.[0-9]+(\\.[0-9]+)?$"))
+                          .filter(v, (_.compareLevel == "minor" ? v.split(".")[0] + "." + v.split(".")[1] : v) != _.expectedComparable)
+                      : [],
+                    cel.bind(argVers, (type(dc) == type({}) && has(dc.build) && type(dc.build) == type({}) && has(dc.build.args) && type(dc.build.args) == type({}) && has(dc.build.args.GO_VERSION))
+                      ? [string(dc.build.args.GO_VERSION)]
+                          .filter(v, v.matches("^[0-9]+\\.[0-9]+(\\.[0-9]+)?$"))
+                          .filter(v, (_.compareLevel == "minor" ? v.split(".")[0] + "." + v.split(".")[1] : v) != _.expectedComparable)
+                      : [],
+                    cel.bind(fixableVers, (imgDriftedFixable + featVers + argVers).distinct(),
+                    cel.bind(unsupportedVers, imgDriftedDigest.distinct(),
+                    cel.bind(foundAll, (fixableVers + unsupportedVers).distinct(),
+                    cel.bind(drifted, size(foundAll) > 0,
+                    cel.bind(hasFixable, size(fixableVers) > 0,
+                    cel.bind(driftedPat, hasFixable ? fixableVers.map(v, regex.replace(v, "\\.", "\\.")).join("|") : "",
+                    cel.bind(featParts, (hasFixable && size(featVers) > 0) ? cleanText.split('"features"') : [],
+                    cel.bind(featRootBlocks, size(featParts) > 1
+                      ? lists.range(size(featParts) - 1)
+                          .map(pi, cel.bind(pos, size(lists.range(pi + 1).map(k, featParts[k]).join('"features"')),
+                            cel.bind(noStr, regex.replace(cleanText.substring(0, pos), '"(?:[^"\\\\]|\\\\.)*"', '""'),
+                            cel.bind(depth, size(regex.findAll("\\{", noStr)) - size(regex.findAll("\\}", noStr)),
+                            {"pos": pos, "valid": depth == 1 && cleanText.substring(pos + 10).matches("^\\s*:\\s*\\{.*")}))))
+                          .filter(m, m.valid)
+                          .map(m, cel.bind(sub, regex.findAll('^"features"\\s*:\\s*\\{(?:[^{}]|\\{[^{}]*\\})*\\}', cleanText.substring(m.pos)),
+                            size(sub) > 0 ? {"off": m.pos, "blk": sub[0]} : {"off": -1, "blk": ""}))
+                          .filter(x, x.off >= 0)
+                      : [],
+                    cel.bind(featVerLocs, featRootBlocks
+                      .map(fc, regex.findAll('"(?:[^"\\\\/]+/)*go(?:[:@][^"]*)?"\\s*:\\s*\\{[^{}]*\\}', fc.blk)
+                          .filter(blk, blk.indexOf('"version"') >= 0)
+                          .map(blk, cel.bind(pos, fc.off + fc.blk.indexOf(blk) + blk.indexOf('"version"'),
+                            cel.bind(prefix, cleanText.substring(0, pos).replace("\r\n", "\n"),
+                            cel.bind(lineIdx, size(prefix.split("\n")) - 1,
+                            cel.bind(lastNL, prefix.lastIndexOf("\n"),
+                            {"line": lineIdx, "col": lastNL >= 0 ? pos - lastNL - 1 : pos}))))))
+                      .flatten(),
+                    cel.bind(buildParts, (hasFixable && size(argVers) > 0) ? cleanText.split('"build"') : [],
+                    cel.bind(buildArgLocs, size(buildParts) > 1
+                      ? lists.range(size(buildParts) - 1)
+                          .map(pi, cel.bind(pos, size(lists.range(pi + 1).map(k, buildParts[k]).join('"build"')),
+                            cel.bind(noStr, regex.replace(cleanText.substring(0, pos), '"(?:[^"\\\\]|\\\\.)*"', '""'),
+                            cel.bind(depth, size(regex.findAll("\\{", noStr)) - size(regex.findAll("\\}", noStr)),
+                            {"pos": pos, "valid": depth == 1 && cleanText.substring(pos + 7).matches("^\\s*:\\s*\\{.*")}))))
+                          .filter(m, m.valid)
+                          .map(m, cel.bind(sub, regex.findAll('^"build"\\s*:\\s*\\{(?:[^{}]|\\{[^{}]*\\})*"args"\\s*:\\s*\\{[^{}]*"GO_VERSION"\\s*:', cleanText.substring(m.pos)),
+                            size(sub) > 0 ? m.pos + sub[0].lastIndexOf('"GO_VERSION"') : -1))
+                          .filter(pos, pos >= 0)
+                          .map(pos, cel.bind(prefix, cleanText.substring(0, pos).replace("\r\n", "\n"),
+                            cel.bind(lineIdx, size(prefix.split("\n")) - 1,
+                            cel.bind(lastNL, prefix.lastIndexOf("\n"),
+                            {"line": lineIdx, "col": lastNL >= 0 ? pos - lastNL - 1 : pos}))))
+                      : [],
+                    cel.bind(imgParts, (hasFixable && !imgIsDigest && size(imgDriftedFixable) > 0) ? cleanText.split('"image"') : [],
+                    cel.bind(imgLocs, size(imgParts) > 1
+                      ? lists.range(size(imgParts) - 1)
+                          .map(pi, cel.bind(pos, size(lists.range(pi + 1).map(k, imgParts[k]).join('"image"')),
+                            cel.bind(noStr, regex.replace(cleanText.substring(0, pos), '"(?:[^"\\\\]|\\\\.)*"', '""'),
+                            cel.bind(depth, size(regex.findAll("\\{", noStr)) - size(regex.findAll("\\}", noStr)),
+                            {"pos": pos, "valid": depth == 1 && cleanText.substring(pos + 7).matches("^\\s*:.*")}))))
+                          .filter(m, m.valid)
+                          .map(m, cel.bind(prefix, cleanText.substring(0, m.pos).replace("\r\n", "\n"),
+                            cel.bind(lineIdx, size(prefix.split("\n")) - 1,
+                            cel.bind(lastNL, prefix.lastIndexOf("\n"),
+                            {"line": lineIdx, "col": lastNL >= 0 ? m.pos - lastNL - 1 : m.pos}))))
+                      : [],
+                    cel.bind(updated, hasFixable
+                      ? lists.range(size(origLines)).map(idx,
+                          cel.bind(orig, origLines[idx],
+                          cel.bind(clean, idx < size(cleanLines) ? cleanLines[idx] : "",
+                          cel.bind(bomShift, (idx == 0 && orig.startsWith("\uFEFF")) ? 1 : 0,
+                          cel.bind(codeEnd, size(clean) + bomShift <= size(orig) ? size(clean) + bomShift : size(orig),
+                          cel.bind(codeSlice, orig.substring(0, codeEnd),
+                          cel.bind(tailComment, orig.substring(codeEnd),
+                          cel.bind(lineImgLocs, imgLocs.filter(loc, loc.line == idx),
+                          cel.bind(lineArgLocs, buildArgLocs.filter(loc, loc.line == idx),
+                          cel.bind(lineFeatLocs, featVerLocs.filter(loc, loc.line == idx),
+                          cel.bind(rawEdits,
+                            lineImgLocs.map(loc, {"col": loc.col, "kind": "img"}) +
+                            lineArgLocs.map(loc, {"col": loc.col, "kind": "arg"}) +
+                            lineFeatLocs.map(loc, {"col": loc.col, "kind": "feat"}),
+                          cel.bind(edits, sort.objects(rawEdits, "col"),
+                          size(edits) == 0
+                            ? orig
+                            : (codeSlice.substring(0, edits[0].col + bomShift) +
+                               lists.range(size(edits)).map(ei,
+                                 cel.bind(ed, edits[ei],
+                                 cel.bind(segStart, ed.col + bomShift,
+                                 cel.bind(segEnd, ei + 1 < size(edits) ? edits[ei + 1].col + bomShift : size(codeSlice),
+                                 cel.bind(seg, codeSlice.substring(segStart, segEnd),
+                                 ed.kind == "img"
+                                   ? regex.replace(
+                                       regex.replace(seg,
+                                         '^("image"\\s*:\\s*"(?:mcr\\.microsoft\\.com/)?devcontainers/go:[0-9]+-)(?:' + driftedPat + ')([^0-9.])',
+                                         "${1}" + _.expectedComparable + "${2}"),
+                                       '^("image"\\s*:\\s*"(?:(?:[A-Za-z0-9._-]+/)*library/)?golang:)(?:' + driftedPat + ')([^0-9.])',
+                                       "${1}" + _.expectedComparable + "${2}")
+                                   : (ed.kind == "arg"
+                                       ? regex.replace(seg, '^("GO_VERSION"\\s*:\\s*")(?:' + driftedPat + ')(")', "${1}" + _.expectedComparable + "${2}")
+                                       : regex.replace(seg, '^("version"\\s*:\\s*")(?:' + driftedPat + ')(")', "${1}" + _.expectedComparable + "${2}"))))))
+                               ).join("") +
+                               tailComment))))))))))))
+                        ).join("\n")
+                      : "",
+                    {
+                      "checked": true,
+                      "drifted": drifted,
+                      "file": _.devcontainerPath,
+                      "found": foundAll,
+                      "unsupported": unsupportedVers,
+                      "expected": _.expectedComparable,
+                      "updatedContent": updated
+                    }))))))))))))))))))))))))))
+
+    workflowFindings:
+      description: Drift check and remediation payloads for GitHub Actions workflow files
+      internal: true
+      type: array
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                !_.workflowsDirExists || _.effectiveVersion == ""
+                  ? []
+                  : _.workflowListing.entries
+                      .filter(e, !e.isDir && (e.name.endsWith(".yml") || e.name.endsWith(".yaml")))
+                      .map(e,
+                        cel.bind(raw, string(e.content),
+                        cel.bind(relPath, _.workflowsDir + "/" + string(e.name),
+                        cel.bind(wf, yaml.unmarshal(raw),
+                        cel.bind(wfJobs, (type(wf) == type({}) && has(wf.jobs) && type(wf.jobs) == type({})) ? wf.jobs : {},
+                        cel.bind(setupGoVals, wfJobs.map(j,
+                          (type(wfJobs[j]) == type({}) && has(wfJobs[j].steps) && type(wfJobs[j].steps) == type([]))
+                            ? wfJobs[j].steps
+                                .filter(st, type(st) == type({}) && has(st.uses) && string(st.uses).matches("^actions/setup-go(?:@.*)?$") && has(st.with) && type(st.with) == type({}) && ("go-version" in st.with))
+                                .map(st, string(st.with["go-version"]))
+                            : []
+                        ).flatten(),
+                        cel.bind(topEnvVals, (type(wf) == type({}) && has(wf.env) && type(wf.env) == type({}) && ("GO_VERSION" in wf.env)) ? [string(wf.env["GO_VERSION"])] : [],
+                        cel.bind(jobEnvVals, wfJobs.map(j,
+                          (type(wfJobs[j]) == type({}) && has(wfJobs[j].env) && type(wfJobs[j].env) == type({}) && ("GO_VERSION" in wfJobs[j].env))
+                            ? [string(wfJobs[j].env["GO_VERSION"])]
+                            : []
+                        ).flatten(),
+                        cel.bind(stepEnvVals, wfJobs.map(j,
+                          (type(wfJobs[j]) == type({}) && has(wfJobs[j].steps) && type(wfJobs[j].steps) == type([]))
+                            ? wfJobs[j].steps
+                                .filter(st, type(st) == type({}) && has(st.env) && type(st.env) == type({}) && ("GO_VERSION" in st.env))
+                                .map(st, string(st.env["GO_VERSION"]))
+                            : []
+                        ).flatten(),
+                        cel.bind(envVals, (topEnvVals + jobEnvVals + stepEnvVals).distinct(),
+                        cel.bind(containerImgs, wfJobs.map(j,
+                          (type(wfJobs[j]) == type({}) && has(wfJobs[j].container))
+                            ? (type(wfJobs[j].container) == string
+                                ? [wfJobs[j].container]
+                                : (type(wfJobs[j].container) == type({}) && has(wfJobs[j].container.image) ? [string(wfJobs[j].container.image)] : []))
+                            : []
+                        ).flatten(),
+                        cel.bind(serviceImgs, wfJobs.map(j,
+                          (type(wfJobs[j]) == type({}) && has(wfJobs[j].services) && type(wfJobs[j].services) == type({}))
+                            ? wfJobs[j].services.map(sv,
+                                (type(wfJobs[j].services[sv]) == type({}) && has(wfJobs[j].services[sv].image))
+                                  ? string(wfJobs[j].services[sv].image)
+                                  : ""
+                              ).filter(x, x != "")
+                            : []
+                        ).flatten(),
+                        cel.bind(parsedImgs, (containerImgs + serviceImgs).distinct(),
+                        cel.bind(lines, raw.replace("\r\n", "\n").split("\n"),
+                        cel.bind(indents, lines.map(l, size(l) - size(regex.replace(l, "^[ \\t]*", ""))),
+                        cel.bind(nonEmptyIdxs, lists.range(size(lines)).filter(i, lines[i].trim() != "" && !lines[i].trim().startsWith("#")),
+                        cel.bind(runSpans, nonEmptyIdxs
+                          .filter(p, lines[p].trim().matches("^(?:-\\s+)?run\\s*:\\s*[|>].*$"))
+                          .map(p, cel.bind(runKeyCol, lines[p].trim().matches("^-\\s+.*")
+                              ? size(regex.findAll("^\\s*-\\s+", lines[p])[0])
+                              : indents[p],
+                            cel.bind(afterP, nonEmptyIdxs.filter(k, k > p && indents[k] <= runKeyCol),
+                            {"start": p, "end": size(afterP) > 0 ? afterP[0] : size(lines)}))),
+                        cel.bind(setupGoSpans, nonEmptyIdxs
+                          .filter(u,
+                            !runSpans.exists(sp, u > sp.start && u < sp.end) &&
+                            lines[u].trim().matches("^(?:-\\s+)?uses\\s*:\\s*['\"]?actions/setup-go(?:@[^'\"\\s#]+)?['\"]?(?:\\s+#.*)?$"))
+                          .map(u, cel.bind(stepStarts, lines[u].trim().matches("^-\\s+.*")
+                              ? [u]
+                              : nonEmptyIdxs.filter(s, s < u && indents[s] < indents[u] && lines[s].trim().matches("^-\\s+.*")),
+                            cel.bind(startIdx, size(stepStarts) > 0 ? stepStarts[size(stepStarts) - 1] : u,
+                            cel.bind(stepIndent, indents[startIdx],
+                            cel.bind(afterS, nonEmptyIdxs.filter(k, k > u && (indents[k] < stepIndent || (indents[k] == stepIndent && lines[k].trim().matches("^-\\s+.*")))),
+                            {"start": startIdx, "end": size(afterS) > 0 ? afterS[0] : size(lines)}))))),
+                        cel.bind(lineInfos, lists.range(size(lines)).map(idx,
+                          cel.bind(l, lines[idx],
+                          cel.bind(trimmed, l.trim(),
+                          cel.bind(isCandidate, !trimmed.startsWith("#") && trimmed.matches("^(?:-\\s+)?(?:go-version|GO_VERSION|image|container)\\s*:.*") && !l.contains("go-version-file"),
+                          cel.bind(inRunBlock, isCandidate && runSpans.exists(sp, idx > sp.start && idx < sp.end),
+                          cel.bind(skip, !isCandidate || inRunBlock,
+                          cel.bind(ancestors, skip ? [] : nonEmptyIdxs.filter(p, p < idx && indents[p] < indents[idx]),
+                          cel.bind(parentIdx, size(ancestors) > 0 ? ancestors[size(ancestors) - 1] : -1,
+                          cel.bind(parentKey, parentIdx >= 0 ? regex.replace(lines[parentIdx].trim(), "^(?:-\\s+)?([^:\\s]+)\\s*:.*$", "${1}") : "",
+                          cel.bind(grandAncestors, parentIdx > 0 ? ancestors.filter(p, p < parentIdx && indents[p] < indents[parentIdx]) : [],
+                          cel.bind(grandIdx, size(grandAncestors) > 0 ? grandAncestors[size(grandAncestors) - 1] : -1,
+                          cel.bind(grandKey, grandIdx >= 0 ? regex.replace(lines[grandIdx].trim(), "^(?:-\\s+)?([^:\\s]+)\\s*:.*$", "${1}") : "",
+                          cel.bind(hashIdx, l.indexOf(" #"),
+                          cel.bind(codePart, skip ? "" : (hashIdx >= 0 ? l.substring(0, hashIdx) : l),
+                          cel.bind(commentPart, hashIdx >= 0 ? l.substring(hashIdx) : "",
+                          cel.bind(inSetupGoWith, !skip && parentKey == "with" && setupGoSpans.exists(sp, idx >= sp.start && idx < sp.end),
+                          cel.bind(gvHits, inSetupGoWith && codePart.matches("^\\s*(?:-\\s+)?go-version\\s*:.*")
+                            ? regex.findAll("go-version\\s*:\\s*(?:'[^']*'|\"[^\"]*\"|[^\\s#]+)", codePart)
+                            : [],
+                          cel.bind(gvRawCand, size(gvHits) > 0
+                            ? regex.replace(gvHits[0], "^go-version\\s*:\\s*", "").trim().replace("'", "").replace("\"", "")
+                            : "",
+                          cel.bind(gvRaw, (gvRawCand != "" && (gvRawCand in setupGoVals)) ? gvRawCand : "",
+                          cel.bind(gvDynamic, gvRaw.contains("${{"),
+                          cel.bind(gvExact, !gvDynamic && gvRaw.matches("^[0-9]+\\.[0-9]+(?:\\.[0-9]+)?$"),
+                          cel.bind(gvWildcard, !gvDynamic && gvRaw.matches("^[0-9]+\\.[0-9]+\\.x$"),
+                          cel.bind(gvWildBase, gvWildcard ? gvRaw.substring(0, size(gvRaw) - 2) : "",
+                          cel.bind(gvExactDrift, gvExact && ((_.compareLevel == "minor" ? gvRaw.split(".")[0] + "." + gvRaw.split(".")[1] : gvRaw) != _.expectedComparable),
+                          cel.bind(gvWildDrift, gvWildcard && _.compareLevel == "minor" && gvWildBase != _.expectedComparable,
+                          cel.bind(gvUnsupported, gvRaw != "" && !gvDynamic && !gvExact && !(gvWildcard && _.compareLevel == "minor"),
+                          cel.bind(inEnvMap, !skip && parentKey == "env",
+                          cel.bind(envHits, inEnvMap && codePart.matches("^\\s*(?:-\\s+)?GO_VERSION\\s*:.*")
+                            ? regex.findAll("GO_VERSION\\s*:\\s*['\"]?[0-9]+\\.[0-9]+(?:\\.[0-9]+)?", codePart)
+                            : [],
+                          cel.bind(envRawCand, size(envHits) > 0
+                            ? regex.replace(envHits[0], "^GO_VERSION\\s*:\\s*['\"]?", "")
+                            : "",
+                          cel.bind(envRaw, (envRawCand != "" && (envRawCand in envVals)) ? envRawCand : "",
+                          cel.bind(envDrift, envRaw != "" && ((_.compareLevel == "minor" ? envRaw.split(".")[0] + "." + envRaw.split(".")[1] : envRaw) != _.expectedComparable),
+                          cel.bind(inJobContainer, !skip && (
+                            (codePart.matches("^\\s*(?:-\\s+)?container\\s*:.*") && grandKey == "jobs") ||
+                            (codePart.matches("^\\s*(?:-\\s+)?image\\s*:.*") && (parentKey == "container" || grandKey == "services"))
+                          ),
+                          cel.bind(imgRefs, inJobContainer
+                            ? regex.findAll("(?:^|[\\s'\"])(?:(?:[A-Za-z0-9._-]+/)*library/)?golang:[0-9]+\\.[0-9]+(?:\\.[0-9]+)?[^\\s'\"]*", codePart)
+                                .map(m, regex.replace(m, "^[\\s'\"]+", ""))
+                            : [],
+                          cel.bind(imgDigestDrifted, imgRefs
+                            .filter(r, r.contains("@sha256:") && size(parsedImgs.filter(p, p.contains(r))) > 0)
+                            .map(r, regex.replace(regex.findAll("(?:^|/)golang:[0-9]+\\.[0-9]+(?:\\.[0-9]+)?", r)[0], "^.*golang:", ""))
+                            .filter(v, (_.compareLevel == "minor" ? v.split(".")[0] + "." + v.split(".")[1] : v) != _.expectedComparable)
+                            .map(v, v + " (digest-pinned image; update manually)"),
+                          cel.bind(imgVers, imgRefs
+                            .filter(r, !r.contains("@sha256:") && size(parsedImgs.filter(p, p.contains(r))) > 0)
+                            .map(r, regex.replace(regex.findAll("(?:^|/)golang:[0-9]+\\.[0-9]+(?:\\.[0-9]+)?", r)[0], "^.*golang:", ""))
+                            .filter(v, (_.compareLevel == "minor" ? v.split(".")[0] + "." + v.split(".")[1] : v) != _.expectedComparable),
+                          {
+                            "line": l,
+                            "skip": skip,
+                            "codePart": codePart,
+                            "commentPart": commentPart,
+                            "gvDrifted": gvExactDrift ? gvRaw : (gvWildDrift ? gvRaw : ""),
+                            "gvWildDrift": gvWildDrift,
+                            "gvUnsupported": gvUnsupported ? gvRaw + " (unsupported go-version selector; update manually)" : "",
+                            "envDrifted": envDrift ? envRaw : "",
+                            "imgDrifted": imgVers,
+                            "imgUnsupported": imgDigestDrifted
+                          }))))))))))))))))))))))))))))))))))
+                        ),
+                        cel.bind(unsupportedList, (
+                          lineInfos.filter(x, x.gvUnsupported != "").map(x, x.gvUnsupported) +
+                          lineInfos.map(x, x.imgUnsupported).flatten()
+                        ).distinct(),
+                        cel.bind(foundList, (
+                          lineInfos.filter(x, x.gvDrifted != "").map(x, x.gvDrifted) +
+                          lineInfos.filter(x, x.envDrifted != "").map(x, x.envDrifted) +
+                          lineInfos.map(x, x.imgDrifted).flatten() +
+                          unsupportedList
+                        ).distinct(),
+                        cel.bind(hasAutoFix, size(lineInfos.filter(x, x.gvDrifted != "" || x.envDrifted != "" || size(x.imgDrifted) > 0)) > 0,
+                        cel.bind(drifted, size(foundList) > 0,
+                        cel.bind(updated, hasAutoFix
+                          ? lineInfos.map(x,
+                              x.skip
+                                ? x.line
+                                : cel.bind(c1, x.gvDrifted != ""
+                                    ? (x.gvWildDrift
+                                        ? regex.replace(x.codePart, "(go-version\\s*:\\s*['\"]?)" + regex.replace(x.gvDrifted, "\\.", "\\.") + "(['\"]?$|['\"]?\\s)", "${1}" + _.expectedComparable + ".x${2}")
+                                        : regex.replace(x.codePart, "(go-version\\s*:\\s*['\"]?)" + regex.replace(x.gvDrifted, "\\.", "\\.") + "(['\"]?$|['\"]?\\s)", "${1}" + _.expectedComparable + "${2}"))
+                                    : x.codePart,
+                                  cel.bind(c2, x.envDrifted != ""
+                                    ? regex.replace(c1, "(GO_VERSION\\s*:\\s*['\"]?)" + regex.replace(x.envDrifted, "\\.", "\\.") + "(['\"]?$|['\"]?\\s)", "${1}" + _.expectedComparable + "${2}")
+                                    : c1,
+                                  cel.bind(c3, size(x.imgDrifted) > 0
+                                    ? regex.replace(c2, "(:\\s*['\"]?(?:(?:[A-Za-z0-9._-]+/)*library/)?golang:)(?:" + x.imgDrifted.map(v, regex.replace(v, "\\.", "\\.")).join("|") + ")($|[^0-9.@])", "${1}" + _.expectedComparable + "${2}")
+                                    : c2,
+                                  c3 + x.commentPart)))
+                            ).join("\n")
+                          : "",
+                        {
+                          "checked": true,
+                          "drifted": drifted,
+                          "file": relPath,
+                          "found": foundList,
+                          "unsupported": unsupportedList,
+                          "expected": _.expectedComparable,
+                          "updatedContent": updated
+                        })))))))))))))))))))))))
+                      )
+
+    allChecks:
+      description: Combined file scan records across go.mod, Dockerfile, .devcontainer, and workflows
+      internal: true
+      type: array
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: '([_.goModFindings, _.dockerfileFindings, _.devcontainerFindings] + _.workflowFindings).filter(item, item.checked)'
+
+    driftItems:
+      description: Subset of scanned repository files whose Go version differs from canonicalVersion
+      type: array
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: '_.allChecks.filter(item, item.drifted).map(item, {"file": item.file, "found": item.found, "expected": item.expected})'
+
+    remediatedFiles:
+      description: File write entries produced for drifted files during -a fix
+      internal: true
+      type: array
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: '_.allChecks.filter(item, item.drifted && item.updatedContent != "").map(item, {"path": item.file, "content": item.updatedContent})'
+
+    remediatedModes:
+      description: Read existing file modes for drifted files so -a fix preserves permissions
+      internal: true
+      type: array
+      resolve:
+        with:
+          - provider: directory
+            forEach:
+              item: target
+              in:
+                rslvr: remediatedFiles
+            inputs:
+              operation: list
+              path:
+                expr: 'filepath.dir(filepath.join(__cwd, target.path))'
+              recursive: false
+              filesOnly: true
+
+    remediatedTargets:
+      description: File write entries paired with existing file permissions for -a fix
+      internal: true
+      type: array
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                lists.range(size(_.remediatedFiles)).map(i,
+                  cel.bind(item, _.remediatedFiles[i],
+                  cel.bind(matches, _.remediatedModes[i].entries
+                    .filter(e, filepath.normalize(e.absolutePath) == filepath.normalize(filepath.join(__cwd, item.path)))
+                    .map(e, string(e.mode))
+                    .filter(m, m.matches("^0[0-7]{3}$")),
+                  {"path": item.path, "content": item.content, "mode": size(matches) > 0 ? matches[0] : "0644"}))
+                )
+
+    manualRemediationFiles:
+      description: Drifted files whose selectors or digest-pinned images require manual remediation
+      internal: true
+      type: array
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: '_.allChecks.filter(item, size(item.unsupported) > 0).map(item, item.file)'
+
+    driftSummary:
+      description: Structured repository version drift audit summary
+      type: object
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                {
+                  "canonicalVersion": _.effectiveVersion,
+                  "expectedComparable": _.expectedComparable,
+                  "compareLevel": _.compareLevel,
+                  "scannedCount": size(_.allChecks),
+                  "driftCount": size(_.driftItems),
+                  "driftItems": _.driftItems
+                }
+
+    driftValidation:
+      description: Aggregated drift validation gate for the default audit workflow
+      internal: true
+      type: object
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                {
+                  "failOnDrift": _.failOnDrift,
+                  "canonicalVersion": _.effectiveVersion,
+                  "expectedComparable": _.expectedComparable,
+                  "items": _.driftItems
+                }
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '__self.failOnDrift && size(__self.items) > 0'
+              message:
+                expr: >-
+                  "Version drift detected (expected Go " + __self.expectedComparable + "):\n"
+                  + __self.items.map(d, "  - " + d.file + ": found " + d.found.join(", ") + " (expected " + d.expected + ")").join("\n")
+                  + "\nRun 'scafctl run solution repo-drift-audit -a fix' to update drifted files."
+
+  workflow:
+    actions:
+      audit:
+        description: Report aggregated repository toolchain version drift audit results
+        provider: message
+        inputs:
+          type:
+            expr: '_.driftValidation.failOnDrift || size(_.driftSummary.driftItems) == 0 ? "success" : "warning"'
+          message:
+            expr: >-
+              _.driftSummary.canonicalVersion == ""
+                ? "No Go toolchain version detected in " + _.goModFile + " (scanned " + string(_.driftSummary.scannedCount) + " file(s))"
+                : (size(_.driftSummary.driftItems) == 0
+                    ? "No version drift detected across " + string(_.driftSummary.scannedCount) + " file(s) (Go " + _.driftSummary.expectedComparable + ")"
+                    : "Version drift detected in " + string(size(_.driftSummary.driftItems)) + " file(s) against Go " + _.driftSummary.expectedComparable + ": "
+                      + _.driftSummary.driftItems.map(d, d.file + " (" + d.found.join(", ") + ")").join("; "))
+
+      apply-fixes:
+        description: Rewrite drifted files to match the canonical Go version
+        explicit: true
+        internal: true
+        forEach:
+          item: entry
+          in:
+            rslvr: remediatedTargets
+        provider: file
+        inputs:
+          operation: write
+          onConflict: overwrite
+          backup:
+            rslvr: backup
+          permissions:
+            expr: "entry.mode"
+          path:
+            expr: "filepath.join(__cwd, entry.path)"
+          content:
+            expr: "entry.content"
+
+      fix:
+        alias: f
+        description: Align drifted Dockerfile, .devcontainer, and workflow Go version pins with canonicalVersion
+        explicit: true
+        dependsOn:
+          - apply-fixes
+        provider: message
+        inputs:
+          type:
+            expr: 'size(_.manualRemediationFiles) > 0 ? "warning" : "success"'
+          message:
+            expr: >-
+              (size(_.remediatedFiles) == 0
+                ? "No auto-fixable drifted files to update (Go " + _.driftSummary.expectedComparable + ")"
+                : "Updated " + string(size(_.remediatedFiles)) + " file(s) to Go " + _.driftSummary.expectedComparable + ": "
+                  + _.remediatedFiles.map(f, f.path).join(", "))
+              + (size(_.manualRemediationFiles) > 0
+                  ? "; manual remediation required for unsupported selector(s) in: " + _.manualRemediationFiles.join(", ")
+                  : "")
+
+  testing:
+    cases:
+      clean-repo-passes:
+        description: Aligned go.mod, Dockerfile, .devcontainer, and workflow files pass audit cleanly
+        command: [run, solution]
+        init:
+          - command: |
+              mkdir -p .devcontainer .github/workflows
+              printf 'module example.com/demo\n\ngo 1.24.2\n' > go.mod
+              printf 'FROM golang:1.24-alpine\nWORKDIR /app\n' > Dockerfile
+              printf '// Team Go devcontainer\n{\n  "name": "go",\n  "features": {\n    "ghcr.io/devcontainers/features/go:1": {\n      "version": "1.24"\n    }\n  }\n}\n' > .devcontainer/devcontainer.json
+              printf 'name: CI\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-go@v5\n        with:\n          go-version: "1.24"\n' > .github/workflows/ci.yml
+              printf 'name: Release\non: [push]\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-go@v5\n        with:\n          go-version-file: go.mod\n' > .github/workflows/release.yml
+        assertions:
+          - expression: __exitCode == 0
+          - contains: "No version drift detected"
+
+      aggregates-drift-across-all-surfaces:
+        description: Reports drifted Dockerfile, .devcontainer, and workflow files in one aggregated pass
+        command: [run, solution]
+        expectFailure: true
+        init:
+          - command: |
+              mkdir -p .devcontainer .github/workflows
+              printf 'module example.com/demo\n\ngo 1.24.2\n' > go.mod
+              printf 'FROM golang:1.22-alpine\n' > Dockerfile
+              printf '// Devcontainer config\n{"image": "mcr.microsoft.com/devcontainers/go:1-1.23-bookworm"}\n' > .devcontainer/devcontainer.json
+              printf 'jobs:\n  build:\n    steps:\n      - uses: actions/setup-go@v5\n        with:\n          go-version: "1.23"\n' > .github/workflows/ci.yml
+        assertions:
+          - contains: "Dockerfile"
+            target: stderr
+          - contains: ".devcontainer/devcontainer.json"
+            target: stderr
+          - contains: ".github/workflows/ci.yml"
+            target: stderr
+          - contains: "-a fix"
+            target: stderr
+
+      patch-granularity-catches-patch-mismatch:
+        description: Patch comparison detects patch-level version drift when minor matches
+        command: [run, solution]
+        args: ["compareLevel=patch"]
+        expectFailure: true
+        init:
+          - command: |
+              printf 'module example.com/demo\n\ngo 1.24.2\n' > go.mod
+              printf 'FROM golang:1.24.1-alpine\n' > Dockerfile
+        assertions:
+          - contains: "1.24.1"
+            target: stderr
+          - contains: "1.24.2"
+            target: stderr
+
+      fix-action-aligns-files-and-preserves-jsonc-comments:
+        description: Fix action updates drifted files while preserving JSONC comments and container image suffixes
+        command: [run, solution]
+        args: ["-a", "fix"]
+        init:
+          - command: |
+              mkdir -p .devcontainer .github/workflows
+              printf 'module example.com/demo\n\ngo 1.24.2\n' > go.mod
+              printf 'FROM golang:1.23-alpine\n' > Dockerfile
+              printf '// preserve this comment\n{\n  "features": {\n    "ghcr.io/devcontainers/features/go:1": {\n      "version": "1.23"\n    }\n  }\n}\n' > .devcontainer/devcontainer.json
+              printf 'jobs:\n  test:\n    steps:\n      - uses: actions/setup-go@v5\n        with:\n          go-version: "1.23"\n' > .github/workflows/ci.yml
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__files["Dockerfile"].content.contains("golang:1.24-alpine")'
+          - expression: '__files[".devcontainer/devcontainer.json"].content.contains("// preserve this comment")'
+          - expression: '__files[".devcontainer/devcontainer.json"].content.contains("\"1.24\"")'
+          - expression: '__files[".github/workflows/ci.yml"].content.contains("1.24")'
+
+      fix-with-target-version-updates-go-mod:
+        description: Fix action updates go.mod and Dockerfile when an explicit targetVersion is provided
+        command: [run, solution]
+        args: ["-a", "fix", "targetVersion=1.25"]
+        init:
+          - command: |
+              printf 'module example.com/demo\n\ngo 1.23.0\n' > go.mod
+              printf 'FROM golang:1.23-alpine\n' > Dockerfile
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__files["go.mod"].content.contains("go 1.25")'
+          - expression: '__files["Dockerfile"].content.contains("golang:1.25-alpine")'
+
+      fix-dry-run-does-not-modify-files:
+        description: Fix action under --dry-run previews updates without modifying disk
+        command: [run, solution]
+        args: ["-a", "fix", "--dry-run"]
+        init:
+          - command: |
+              printf 'module example.com/demo\n\ngo 1.24\n' > go.mod
+              printf 'FROM golang:1.23-alpine\n' > Dockerfile
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '!("Dockerfile" in __files)'
+
+      fix-preserves-comments-and-sibling-features:
+        description: Fix action preserves Dockerfile/workflow/JSONC comments, aligned pins, and sibling Go-prefixed features
+        command: [run, solution]
+        args: ["-a", "fix"]
+        init:
+          - command: |
+              mkdir -p .devcontainer .github/workflows
+              printf 'module example.com/demo\n\ngo 1.24.2\n' > go.mod
+              printf '# FROM golang:1.21-alpine\nFROM golang:1.24.2-alpine AS builder\nFROM golang:1.23-alpine # keep golang:1.20\n' > Dockerfile
+          - command: |
+              printf '{\n  /* commented feature: "ghcr.io/devcontainers/features/go:1": { "version": "1.21" } */\n  // "image": "mcr.microsoft.com/devcontainers/go:1-1.21-bookworm",\n  "image": "mcr.microsoft.com/devcontainers/go:1-1.23-bookworm", // inline 1.21\n  "features": {\n    "ghcr.io/devcontainers-contrib/features/golangci-lint:1": {\n      "version": "1.64.0"\n    },\n    "ghcr.io/devcontainers/features/go:1": {\n      "version": "1.23"\n    },\n    "ghcr.io/devcontainers/features/node:1": {\n      "version": "20.11.0"\n    }\n  }\n}\n' > .devcontainer/devcontainer.json
+              printf '# go-version: "1.21"\njobs:\n  test:\n    steps:\n      - uses: actions/setup-go@v5\n        with:\n          go-version: "1.24.2"\n      - uses: actions/setup-go@v5\n        with:\n          go-version: "1.23" # keep 1.20\n' > .github/workflows/ci.yml
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__files["Dockerfile"].content.contains("# FROM golang:1.21-alpine")'
+          - expression: '__files["Dockerfile"].content.contains("FROM golang:1.24.2-alpine AS builder")'
+          - expression: '__files["Dockerfile"].content.contains("FROM golang:1.24-alpine # keep golang:1.20")'
+          - expression: '__files[".devcontainer/devcontainer.json"].content.contains("/* commented feature: \"ghcr.io/devcontainers/features/go:1\": { \"version\": \"1.21\" } */")'
+          - expression: '__files[".devcontainer/devcontainer.json"].content.contains("// \"image\": \"mcr.microsoft.com/devcontainers/go:1-1.21-bookworm\",")'
+          - expression: '__files[".devcontainer/devcontainer.json"].content.contains("devcontainers/go:1-1.24-bookworm\", // inline 1.21")'
+          - expression: '__files[".devcontainer/devcontainer.json"].content.contains("\"ghcr.io/devcontainers-contrib/features/golangci-lint:1\": {\n      \"version\": \"1.64.0\"\n    }")'
+          - expression: '__files[".devcontainer/devcontainer.json"].content.contains("\"ghcr.io/devcontainers/features/go:1\": {\n      \"version\": \"1.24\"\n    }")'
+          - expression: '__files[".devcontainer/devcontainer.json"].content.contains("\"20.11.0\"")'
+          - expression: '__files[".github/workflows/ci.yml"].content.contains("# go-version: \"1.21\"")'
+          - expression: '__files[".github/workflows/ci.yml"].content.contains("go-version: \"1.24.2\"")'
+          - expression: '__files[".github/workflows/ci.yml"].content.contains("go-version: \"1.24\" # keep 1.20")'
+
+      unsupported-workflow-selectors-report-manual-remediation:
+        description: Wildcard selectors in patch mode, mixed fixable+unsupported files, digest images, and run scripts behave safely
+        command: [run, solution]
+        args: ["-a", "fix", "compareLevel=patch"]
+        init:
+          - command: |
+              mkdir -p .github/workflows
+              printf 'module example.com/demo\n\ngo 1.24.2\n' > go.mod
+              printf 'FROM golang:1.23-alpine@sha256:abcdef0123456789\n' > Dockerfile
+          - command: |
+              printf 'jobs:\n  wild:\n    steps:\n      - uses: actions/setup-go@v5\n        with:\n          go-version: "1.23.x"\n  exact:\n    steps:\n      - uses: actions/setup-go@v5\n        with:\n          go-version: "1.23"\n  shell:\n    steps:\n      - run: |\n          echo "go-version: 1.22"\n' > .github/workflows/ci.yml
+        assertions:
+          - expression: __exitCode == 0
+          - contains: "manual remediation required"
+          - expression: '!("Dockerfile" in __files)'
+          - expression: '__files[".github/workflows/ci.yml"].content.contains("go-version: \"1.24.2\"")'
+          - expression: '__files[".github/workflows/ci.yml"].content.contains("go-version: \"1.23.x\"")'
+          - expression: '__files[".github/workflows/ci.yml"].content.contains("echo \"go-version: 1.22\"")'
+
+      compact-jsonc-preserves-same-line-sibling-and-inline-comment:
+        description: Compact single-line JSONC edits both image and feature right-to-left while preserving sibling features and inline comments
+        command: [run, solution]
+        args: ["-a", "fix"]
+        init:
+          - command: |
+              mkdir -p .devcontainer
+              printf 'module example.com/demo\n\ngo 1.24.2\n' > go.mod
+              printf '{"image":"golang:1.9-alpine","features":{"ghcr.io/devcontainers/features/node:1":{"version":"1.9"},"ghcr.io/devcontainers/features/go:1":{"version":"1.9"}}} // keep 1.9\n' > .devcontainer/devcontainer.json
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__files[".devcontainer/devcontainer.json"].content.contains("\"image\":\"golang:1.24-alpine\"")'
+          - expression: '__files[".devcontainer/devcontainer.json"].content.contains("features/node:1\":{\"version\":\"1.9\"}")'
+          - expression: '__files[".devcontainer/devcontainer.json"].content.contains("features/go:1\":{\"version\":\"1.24\"}")'
+          - expression: '__files[".devcontainer/devcontainer.json"].content.contains("// keep 1.9")'
+
+      ignores-dockerfile-commands-and-unrelated-workflow-inputs:
+        description: Ignores RUN echo pins, custom-golang repos, nested JSONC lookalikes, and unrelated workflow inputs while catching step env after - run
+        command: [run, solution]
+        args: ["-a", "fix"]
+        init:
+          - command: |
+              mkdir -p .devcontainer .github/workflows
+              printf 'module example.com/demo\n\ngo 1.24.2\n' > go.mod
+              printf 'FROM golang:1.23-alpine\nFROM example.com/team/custom-golang:1.23 AS custom\nENV NOTE="GO_VERSION=1.23"\nRUN echo "golang:1.23-alpine GO_VERSION=1.23"\nRUN echo "use <<EOF here"\nRUN echo ok && \\\n  FROM golang:1.23-alpine && \\\n  ENV GO_VERSION=1.23 && \\\n  cat <<EOF\nFROM golang:1.23-alpine\nEOF\nFROM golang:1.23-alpine AS final\n' > Dockerfile
+          - command: |
+              printf '{\n  "customizations": { "nested": { "image": "golang:1.9-alpine", "features": { "ghcr.io/devcontainers/features/go:1": { "version": "1.9" } }, "build": { "args": { "GO_VERSION": "1.9" } } } },\n  "containerEnv": { "GO_VERSION": "1.23" },\n  "features": { "ghcr.io/devcontainers/features/go:1": { "version": "1.23" } },\n  "build": { "args": { "GO_VERSION": "1.23" } }\n}\n' > .devcontainer/devcontainer.json
+              printf 'jobs:\n  test:\n    container: example.com/team/custom-golang:1.23\n    steps:\n      - run: |\n          echo hi\n        env:\n          GO_VERSION: "1.23"\n      - uses: actions/setup-go@v5\n        with:\n          go-version: "1.23"\n      - uses: example/other-action@v1\n        with:\n          go-version: "1.23"\n          GO_VERSION: "1.23"\n          image: "golang:1.23-alpine"\n' > .github/workflows/ci.yml
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__files["Dockerfile"].content.contains("FROM golang:1.24-alpine\n")'
+          - expression: '__files["Dockerfile"].content.contains("FROM example.com/team/custom-golang:1.23 AS custom")'
+          - expression: '__files["Dockerfile"].content.contains("ENV NOTE=\"GO_VERSION=1.23\"")'
+          - expression: '__files["Dockerfile"].content.contains("RUN echo \"golang:1.23-alpine GO_VERSION=1.23\"")'
+          - expression: '__files["Dockerfile"].content.contains("RUN echo \"use <<EOF here\"")'
+          - expression: '__files["Dockerfile"].content.contains("RUN echo ok && \\\n  FROM golang:1.23-alpine && \\\n  ENV GO_VERSION=1.23 && \\\n  cat <<EOF\nFROM golang:1.23-alpine\nEOF")'
+          - expression: '__files["Dockerfile"].content.contains("FROM golang:1.24-alpine AS final")'
+          - expression: '__files[".devcontainer/devcontainer.json"].content.contains("\"nested\": { \"image\": \"golang:1.9-alpine\", \"features\": { \"ghcr.io/devcontainers/features/go:1\": { \"version\": \"1.9\" } }, \"build\": { \"args\": { \"GO_VERSION\": \"1.9\" } } }")'
+          - expression: '__files[".devcontainer/devcontainer.json"].content.contains("\"containerEnv\": { \"GO_VERSION\": \"1.23\" }")'
+          - expression: '__files[".devcontainer/devcontainer.json"].content.contains("\"features\": { \"ghcr.io/devcontainers/features/go:1\": { \"version\": \"1.24\" } }")'
+          - expression: '__files[".devcontainer/devcontainer.json"].content.contains("\"build\": { \"args\": { \"GO_VERSION\": \"1.24\" } }")'
+          - expression: '__files[".github/workflows/ci.yml"].content.contains("container: example.com/team/custom-golang:1.23")'
+          - expression: '__files[".github/workflows/ci.yml"].content.contains("env:\n          GO_VERSION: \"1.24\"")'
+          - expression: '__files[".github/workflows/ci.yml"].content.contains("- uses: actions/setup-go@v5\n        with:\n          go-version: \"1.24\"")'
+          - expression: '__files[".github/workflows/ci.yml"].content.contains("- uses: example/other-action@v1\n        with:\n          go-version: \"1.23\"\n          GO_VERSION: \"1.23\"\n          image: \"golang:1.23-alpine\"")'
+
+      large-aligned-dockerfile-within-cel-budget:
+        description: Audits a 1,000-line aligned Dockerfile without exceeding the CEL evaluation cost budget
+        command: [run, solution]
+        init:
+          - command: |
+              printf 'module example.com/large\n\ngo 1.24.2\n' > go.mod
+              printf 'FROM golang:1.24-alpine AS builder\n' > Dockerfile
+              i=1
+              while [ "$i" -le 1000 ]; do
+                printf 'RUN echo line-%d\n' "$i" >> Dockerfile
+                i=$((i + 1))
+              done
+        assertions:
+          - expression: __exitCode == 0
+          - contains: "No version drift detected"
