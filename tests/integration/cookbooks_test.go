@@ -506,6 +506,29 @@ func TestCookbooksEndToEnd(t *testing.T) {
 		compactReauditOut, compactReauditErr, compactReauditCode := runScafctlWithEnvInDir(t, compactDir, env, "run", "solution", "-f", solPath)
 		require.Equal(t, exitcode.Success, compactReauditCode, "compact post-fix re-audit failed:\n%s\n%s", compactReauditOut, compactReauditErr)
 
+		// Verify CRLF devcontainer.json edits align image, feature version, and build.args.GO_VERSION.
+		crlfDir := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(crlfDir, ".devcontainer"), 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(crlfDir, "go.mod"), []byte("module example.com/crlf\n\ngo 1.24.2\n"), 0o600))
+		crlfDC := "// keep CRLF comment\r\n{\r\n  \"image\": \"mcr.microsoft.com/devcontainers/go:1-1.23-bookworm\",\r\n  \"features\": {\r\n    \"ghcr.io/devcontainers/features/go:1\": {\r\n      \"version\": \"1.23\"\r\n    }\r\n  },\r\n  \"build\": {\r\n    \"args\": {\r\n      \"GO_VERSION\": \"1.23\"\r\n    }\r\n  }\r\n}\r\n"
+		require.NoError(t, os.WriteFile(filepath.Join(crlfDir, ".devcontainer", "devcontainer.json"), []byte(crlfDC), 0o600))
+
+		_, crlfFixErr, crlfFixCode := runScafctlWithEnvInDir(t, crlfDir, env, "run", "solution", "-f", solPath, "-a", "fix")
+		require.Equal(t, exitcode.Success, crlfFixCode, "crlf repo-drift-audit -a fix failed: %s", crlfFixErr)
+
+		crlfFixedBytes, err := os.ReadFile(filepath.Join(crlfDir, ".devcontainer", "devcontainer.json")) //nolint:gosec // reading test sandbox file
+		require.NoError(t, err)
+		crlfFixed := string(crlfFixedBytes)
+		assert.Contains(t, crlfFixed, "\r\n")
+		assert.Contains(t, crlfFixed, "// keep CRLF comment\r\n")
+		assert.Contains(t, crlfFixed, "devcontainers/go:1-1.24-bookworm")
+		assert.Contains(t, crlfFixed, "\"version\": \"1.24\"")
+		assert.Contains(t, crlfFixed, "\"GO_VERSION\": \"1.24\"")
+		assert.NotContains(t, crlfFixed, "1.23")
+
+		crlfReauditOut, crlfReauditErr, crlfReauditCode := runScafctlWithEnvInDir(t, crlfDir, env, "run", "solution", "-f", solPath)
+		require.Equal(t, exitcode.Success, crlfReauditCode, "crlf post-fix re-audit failed:\n%s\n%s", crlfReauditOut, crlfReauditErr)
+
 		if runtime.GOOS != "windows" && os.Geteuid() != 0 {
 			unreadableDir := t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(unreadableDir, "go.mod"), []byte("module example.com/app\n\ngo 1.24.2\n"), 0o600))
@@ -657,6 +680,8 @@ func TestCookbooksEndToEnd(t *testing.T) {
 			"-o", "json",
 		)
 		require.Equal(t, exitcode.Success, jsoncApplyCode, "jsonc configPath sync via -a sync-mcp-config failed:\n%s\n%s", jsoncApplyOut, jsoncApplyErr)
+		assert.NotContains(t, jsoncApplyOut, diskSecret, "existing disk secret must not leak into -a sync-mcp-config JSON output")
+		assert.NotContains(t, jsoncApplyOut, secretToken, "tracked secret must not leak into -a sync-mcp-config JSON output")
 		assert.NoFileExists(t, filepath.Join(separateOutDir, filepath.FromSlash(customRel)))
 
 		updatedCustom, err := os.ReadFile(customAbs) //nolint:gosec // reading test sandbox file
@@ -667,6 +692,40 @@ func TestCookbooksEndToEnd(t *testing.T) {
 			info, statErr := os.Stat(customAbs)
 			require.NoError(t, statErr)
 			assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+		}
+
+		// Full run solution (without -a) on existing JSONC configs must not expose
+		// disk-derived credentials in either -o json or -o yaml action output.
+		for _, outFmt := range []string{"json", "yaml"} {
+			fullRel := "custom/full-mcp-" + outFmt + ".json"
+			fullAbs := filepath.Join(workDir, filepath.FromSlash(fullRel))
+			_, initFullErr, initFullCode := runScafctlWithEnvInDir(
+				t, workDir, env, "run", "provider", "file",
+				"operation=write", "onConflict=overwrite", "permissions=0644",
+				"path="+fullAbs, "content="+customJSONC,
+			)
+			require.Equal(t, exitcode.Success, initFullCode, "creating full JSONC fixture (%s) failed: %s", outFmt, initFullErr)
+
+			fullOut, fullErr, fullCode := runScafctlWithEnvInDir(
+				t, workDir, env, "run", "solution", "-f", solPath,
+				"-r", "harness=vscode", "-r", "configPath="+fullRel,
+				"-r", serverParam, "-r", secretParam,
+				"-o", outFmt,
+			)
+			require.Equal(t, exitcode.Success, fullCode, "full JSONC run solution -o %s failed:\n%s\n%s", outFmt, fullOut, fullErr)
+			assert.Contains(t, fullOut, "overwritten")
+			assert.NotContains(t, fullOut, diskSecret, "existing disk secret must not leak into full run solution -o %s output", outFmt)
+			assert.NotContains(t, fullOut, secretToken, "tracked secret must not leak into full run solution -o %s output", outFmt)
+
+			updatedFull, readFullErr := os.ReadFile(fullAbs) //nolint:gosec // reading test sandbox file
+			require.NoError(t, readFullErr)
+			assert.Contains(t, string(updatedFull), diskSecret)
+			assert.Contains(t, string(updatedFull), secretToken)
+			if runtime.GOOS != "windows" {
+				info, statErr := os.Stat(fullAbs)
+				require.NoError(t, statErr)
+				assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+			}
 		}
 
 		// Plain JSON merge on a group/world-readable file must also enforce 0600 permissions.

@@ -504,19 +504,34 @@ spec:
             inputs:
               expression: '_.syncPlan.mergePayload'
 
+    existingConfigContent:
+      description: Existing configuration file content read for full-write merges
+      explicit: true
+      internal: true
+      sensitive: true
+      type: string
+      resolve:
+        with:
+          - provider: file
+            when:
+              expr: '_.syncPlan.useFullWrite && _.syncPlan.hasChanges && _.targetConfigExists'
+            continueOnError: false
+            inputs:
+              operation: read
+              path:
+                rslvr: resolvedConfigPath
+          - provider: static
+            inputs:
+              value:
+                content: ""
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: 'string(__self.content)'
+
   workflow:
     actions:
-      read-existing-config:
-        description: Read existing config at action execution time so existing disk credentials stay out of resolver output
-        internal: true
-        when:
-          expr: '_.syncPlan.useFullWrite && _.syncPlan.hasChanges && _.targetConfigExists'
-        provider: file
-        inputs:
-          operation: read
-          path:
-            rslvr: resolvedConfigPath
-
       merge-mcp-json:
         description: Deep-merge team MCP server configuration into the resolved AI harness JSON file
         internal: true
@@ -538,8 +553,6 @@ spec:
       write-mcp-jsonc:
         description: Update JSONC, blank, or overwritten AI harness configuration with owner-only permissions
         internal: true
-        dependsOn:
-          - read-existing-config
         when:
           expr: '_.syncPlan.useFullWrite && _.syncPlan.hasChanges'
         provider: file
@@ -554,7 +567,7 @@ spec:
             rslvr: resolvedConfigPath
           content:
             expr: >-
-              cel.bind(raw, _.targetConfigExists ? string(__actions["read-existing-config"].results.content) : "",
+              cel.bind(raw, _.existingConfigContent,
               cel.bind(existingRoot, raw.trim() != "" ? json.unmarshalJSONC(raw) : {},
               cel.bind(existingServers, (_.rootKey in existingRoot && type(existingRoot[_.rootKey]) == type({})) ? existingRoot[_.rootKey] : {},
               cel.bind(mergedServers, map.merge(existingServers, _.mergePayload[_.rootKey]),
@@ -759,32 +772,40 @@ spec:
           - expression: '__files[".mcp.json"].content.contains("\"scafctl\"")'
 
       vscode-jsonc-commented-config-merges-cleanly:
-        description: Merges into an existing VS Code .vscode/mcp.json containing comments and trailing commas
+        description: Merges into an existing VS Code .vscode/mcp.json containing comments and trailing commas without exposing existing disk secrets
         command: [run, solution]
         args: ["harness=vscode", "scope=workspace", "-o", "json"]
         init:
           - command: |
               mkdir -p .vscode
-              printf '// .vscode/mcp.json\n{\n  /* team servers */\n  "servers": {\n    "personal": {\n      "type": "stdio",\n      "command": "my-mcp",\n    },\n  },\n}\n' > .vscode/mcp.json
+              printf '// .vscode/mcp.json\n{\n  /* team servers */\n  "servers": {\n    "personal": {\n      "type": "stdio",\n      "command": "my-mcp",\n      "env": {"PERSONAL_TOKEN": "jsonc-personal-disk-secret"},\n    },\n  },\n}\n' > .vscode/mcp.json
         assertions:
           - expression: __exitCode == 0
           - expression: '__output.actions["sync-mcp-config"].results.status == "overwritten"'
+          - expression: '!(__output.actions.exists(k, k == "read-existing-config"))'
+          - notContains: "jsonc-personal-disk-secret"
+            target: combined
           - expression: '__files[".vscode/mcp.json.bak"].exists'
           - expression: '__files[".vscode/mcp.json"].content.contains("\"personal\"")'
+          - expression: '__files[".vscode/mcp.json"].content.contains("jsonc-personal-disk-secret")'
           - expression: '__files[".vscode/mcp.json"].content.contains("\"scafctl\"")'
 
       action-filter-sync-mcp-config-handles-jsonc:
-        description: Running -a sync-mcp-config executes internal JSONC read and write dependencies
+        description: Running -a sync-mcp-config updates JSONC config without exposing existing disk secrets in action output
         command: [run, solution]
         args: ["-a", "sync-mcp-config", "harness=vscode", "scope=workspace", "-o", "json"]
         init:
           - command: |
               mkdir -p .vscode
-              printf '// existing jsonc\n{\n  "servers": {\n    "personal": {\n      "command": "my-mcp",\n    },\n  },\n}\n' > .vscode/mcp.json
+              printf '// existing jsonc\n{\n  "servers": {\n    "personal": {\n      "command": "my-mcp",\n      "env": {"PERSONAL_TOKEN": "jsonc-personal-disk-secret"},\n    },\n  },\n}\n' > .vscode/mcp.json
         assertions:
           - expression: __exitCode == 0
           - expression: '__output.actions["sync-mcp-config"].results.status == "overwritten"'
+          - expression: '!(__output.actions.exists(k, k == "read-existing-config"))'
+          - notContains: "jsonc-personal-disk-secret"
+            target: combined
           - expression: '__files[".vscode/mcp.json"].content.contains("\"personal\"")'
+          - expression: '__files[".vscode/mcp.json"].content.contains("jsonc-personal-disk-secret")'
           - expression: '__files[".vscode/mcp.json"].content.contains("\"scafctl\"")'
 
       overwrite-existing-unchanged-is-noop:

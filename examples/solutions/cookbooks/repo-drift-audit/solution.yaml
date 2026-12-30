@@ -473,11 +473,13 @@ spec:
               expression: >-
                 !_.devcontainerExists || _.effectiveVersion == "" || string(_.devcontainerRaw.content).trim() == ""
                   ? {"checked": _.devcontainerExists, "drifted": false, "file": _.devcontainerPath, "found": [], "unsupported": [], "expected": _.expectedComparable, "updatedContent": ""}
-                  : cel.bind(raw, string(_.devcontainerRaw.content),
+                  : cel.bind(raw0, string(_.devcontainerRaw.content),
+                    cel.bind(lineSep, raw0.contains("\r\n") ? "\r\n" : "\n",
+                    cel.bind(raw, raw0.replace("\r\n", "\n").replace("\r", "\n"),
                     cel.bind(dc, json.unmarshalJSONC(raw),
                     cel.bind(cleanText, json.stripComments(raw),
-                    cel.bind(origLines, raw.replace("\r\n", "\n").split("\n"),
-                    cel.bind(cleanLines, cleanText.replace("\r\n", "\n").split("\n"),
+                    cel.bind(origLines, raw.split("\n"),
+                    cel.bind(cleanLines, cleanText.split("\n"),
                     cel.bind(imgStr, (type(dc) == type({}) && has(dc.image) && type(dc.image) == string) ? dc.image : "",
                     cel.bind(imgIsDigest, imgStr.contains("@sha256:"),
                     cel.bind(imgVersRaw, imgStr != ""
@@ -524,7 +526,7 @@ spec:
                       .map(fc, regex.findAll('"(?:[^"\\\\/]+/)*go(?:[:@][^"]*)?"\\s*:\\s*\\{[^{}]*\\}', fc.blk)
                           .filter(blk, blk.indexOf('"version"') >= 0)
                           .map(blk, cel.bind(pos, fc.off + fc.blk.indexOf(blk) + blk.indexOf('"version"'),
-                            cel.bind(prefix, cleanText.substring(0, pos).replace("\r\n", "\n"),
+                            cel.bind(prefix, cleanText.substring(0, pos),
                             cel.bind(lineIdx, size(prefix.split("\n")) - 1,
                             cel.bind(lastNL, prefix.lastIndexOf("\n"),
                             {"line": lineIdx, "col": lastNL >= 0 ? pos - lastNL - 1 : pos}))))))
@@ -540,7 +542,7 @@ spec:
                           .map(m, cel.bind(sub, regex.findAll('^"build"\\s*:\\s*\\{(?:[^{}]|\\{[^{}]*\\})*"args"\\s*:\\s*\\{[^{}]*"GO_VERSION"\\s*:', cleanText.substring(m.pos)),
                             size(sub) > 0 ? m.pos + sub[0].lastIndexOf('"GO_VERSION"') : -1))
                           .filter(pos, pos >= 0)
-                          .map(pos, cel.bind(prefix, cleanText.substring(0, pos).replace("\r\n", "\n"),
+                          .map(pos, cel.bind(prefix, cleanText.substring(0, pos),
                             cel.bind(lineIdx, size(prefix.split("\n")) - 1,
                             cel.bind(lastNL, prefix.lastIndexOf("\n"),
                             {"line": lineIdx, "col": lastNL >= 0 ? pos - lastNL - 1 : pos}))))
@@ -553,7 +555,7 @@ spec:
                             cel.bind(depth, size(regex.findAll("\\{", noStr)) - size(regex.findAll("\\}", noStr)),
                             {"pos": pos, "valid": depth == 1 && cleanText.substring(pos + 7).matches("^\\s*:.*")}))))
                           .filter(m, m.valid)
-                          .map(m, cel.bind(prefix, cleanText.substring(0, m.pos).replace("\r\n", "\n"),
+                          .map(m, cel.bind(prefix, cleanText.substring(0, m.pos),
                             cel.bind(lineIdx, size(prefix.split("\n")) - 1,
                             cel.bind(lastNL, prefix.lastIndexOf("\n"),
                             {"line": lineIdx, "col": lastNL >= 0 ? m.pos - lastNL - 1 : m.pos}))))
@@ -594,7 +596,7 @@ spec:
                                        : regex.replace(seg, '^("version"\\s*:\\s*")(?:' + driftedPat + ')(")', "${1}" + _.expectedComparable + "${2}"))))))
                                ).join("") +
                                tailComment))))))))))))
-                        ).join("\n")
+                        ).join(lineSep)
                       : "",
                     {
                       "checked": true,
@@ -604,7 +606,7 @@ spec:
                       "unsupported": unsupportedVers,
                       "expected": _.expectedComparable,
                       "updatedContent": updated
-                    }))))))))))))))))))))))))))
+                    }))))))))))))))))))))))))))))
 
     workflowFindings:
       description: Drift check and remediation payloads for GitHub Actions workflow files
@@ -1172,3 +1174,21 @@ spec:
         assertions:
           - expression: __exitCode == 0
           - contains: "No version drift detected"
+
+      fix-crlf-devcontainer-aligns-all-fields:
+        description: Fix action aligns image, feature version, and build arg GO_VERSION in CRLF devcontainer.json while preserving CRLF line endings and comments
+        command: [run, solution]
+        args: ["-a", "fix"]
+        init:
+          - command: |
+              mkdir -p .devcontainer
+              printf 'module example.com/crlf\n\ngo 1.24.2\n' > go.mod
+              printf '// keep CRLF comment\r\n{\r\n  "image": "mcr.microsoft.com/devcontainers/go:1-1.23-bookworm",\r\n  "features": {\r\n    "ghcr.io/devcontainers/features/go:1": {\r\n      "version": "1.23"\r\n    }\r\n  },\r\n  "build": {\r\n    "args": {\r\n      "GO_VERSION": "1.23"\r\n    }\r\n  }\r\n}\r\n' > .devcontainer/devcontainer.json
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__files[".devcontainer/devcontainer.json"].content.contains("\r\n")'
+          - expression: '__files[".devcontainer/devcontainer.json"].content.contains("// keep CRLF comment\r\n")'
+          - expression: '__files[".devcontainer/devcontainer.json"].content.contains("devcontainers/go:1-1.24-bookworm")'
+          - expression: '__files[".devcontainer/devcontainer.json"].content.contains("\"version\": \"1.24\"")'
+          - expression: '__files[".devcontainer/devcontainer.json"].content.contains("\"GO_VERSION\": \"1.24\"")'
+          - expression: '!__files[".devcontainer/devcontainer.json"].content.contains("1.23")'
