@@ -525,7 +525,7 @@ func DiffVendored(a, b *BundleManifest) *VendoredDiff {
 		}
 	}
 
-	nameSet := make(map[string]struct{}, len(remA)+len(remB))
+	nameSet := make(map[string]struct{})
 	for n := range remA {
 		nameSet[n] = struct{}{}
 	}
@@ -637,7 +637,7 @@ func DiffPlugins(a, b *BundleManifest) *PluginsDiff {
 		}
 	}
 
-	keysSet := make(map[string]struct{}, len(remA)+len(remB))
+	keysSet := make(map[string]struct{})
 	for k := range remA {
 		keysSet[k] = struct{}{}
 	}

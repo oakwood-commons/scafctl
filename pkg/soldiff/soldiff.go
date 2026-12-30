@@ -636,7 +636,7 @@ func compareDeepValue(prefix string, a, b any, changes *[]Change) {
 		if len(mA) == 0 && len(mB) == 0 {
 			return
 		}
-		keySet := make(map[string]struct{}, len(mA)+len(mB))
+		keySet := make(map[string]struct{})
 		for k := range mA {
 			keySet[k] = struct{}{}
 		}
@@ -917,10 +917,6 @@ func normalizeJSONTree(v any) any {
 			if u, err := strconv.ParseUint(s, 10, 64); err == nil {
 				return u
 			}
-			return val
-		}
-		if f, err := strconv.ParseFloat(s, 64); err == nil {
-			return f
 		}
 		return val
 	default:

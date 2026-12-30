@@ -5,6 +5,7 @@ package soldiff
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"testing"
 	"time"
@@ -1503,5 +1504,65 @@ func TestCompare_WorkflowSettingsTestConfigNilEntriesAndNumericEquality(t *testi
 		assert.Equal(t, "changed", ch.Type)
 		assert.Equal(t, []any{int64(9007199254740992)}, ch.OldValue)
 		assert.Equal(t, []any{int64(9007199254740993)}, ch.NewValue)
+	})
+
+	t.Run("Compare preserves exact decimal json.Number precision in resultSchema", func(t *testing.T) {
+		t.Parallel()
+		a := makeSolution("app", "", nil)
+		a.Spec.Workflow = &action.Workflow{
+			Actions: map[string]*action.Action{
+				"act": {
+					Provider: "shell",
+					ResultSchema: &jsonschema.Schema{
+						Type: "number",
+						Enum: []any{json.Number("9007199254740992.0")},
+					},
+				},
+			},
+		}
+		b := makeSolution("app", "", nil)
+		b.Spec.Workflow = &action.Workflow{
+			Actions: map[string]*action.Action{
+				"act": {
+					Provider: "shell",
+					ResultSchema: &jsonschema.Schema{
+						Type: "number",
+						Enum: []any{json.Number("9007199254740993.0")},
+					},
+				},
+			},
+		}
+
+		r := Compare(a, b)
+		by := changesByField(r)
+		ch, ok := by["spec.workflow.actions.act.resultSchema.enum"]
+		require.True(t, ok, "expected change on resultSchema.enum, got %+v", r.Changes)
+		assert.Equal(t, "changed", ch.Type)
+
+		c := makeSolution("app", "", nil)
+		c.Spec.Workflow = &action.Workflow{
+			Actions: map[string]*action.Action{
+				"act": {
+					Provider: "shell",
+					ResultSchema: &jsonschema.Schema{
+						Type: "number",
+						Enum: []any{json.Number("1.50")},
+					},
+				},
+			},
+		}
+		d := makeSolution("app", "", nil)
+		d.Spec.Workflow = &action.Workflow{
+			Actions: map[string]*action.Action{
+				"act": {
+					Provider: "shell",
+					ResultSchema: &jsonschema.Schema{
+						Type: "number",
+						Enum: []any{float64(1.5)},
+					},
+				},
+			},
+		}
+		assert.Empty(t, Compare(c, d).Changes)
 	})
 }
