@@ -2494,3 +2494,20 @@ func TestVersionPool_EnsureAndAcquire_PinnedV1AndUnpinnedV2Latest(t *testing.T) 
 	acqRollback.Release()
 	assert.Equal(t, int32(0), atomic.LoadInt32(&entryV2.refCount))
 }
+
+func TestVersionPool_EnsureAndAcquire_SkipsBuiltinProvider(t *testing.T) {
+	t.Parallel()
+
+	reg := &fakeProviderRegistry{}
+	vp := NewVersionPool(context.Background(), nil, reg, WithVersionPoolIdleTimeout(0))
+	t.Cleanup(vp.Shutdown)
+
+	acq, err := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
+		{Name: "sleep", Kind: solution.PluginKindProvider, Version: "latest"},
+		{Name: "my-secret", Kind: solution.PluginKindProvider, Source: &solution.PluginSource{Artifact: "secret"}},
+	})
+	require.NoError(t, err)
+	require.Len(t, acq.Deps, 2)
+	assert.Zero(t, vp.Stats().Total)
+	acq.Release()
+}

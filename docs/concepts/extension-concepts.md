@@ -26,7 +26,7 @@ This page defines the core terminology and links to the detailed development gui
 
 | | **Builtin** | **Plugin** |
 |---|---|---|
-| **Provider** | Compiled into scafctl; 11 built-in providers (http, cel, static, parameter...) | Standalone gRPC binary; auto-fetched from OCI catalogs (13 official: cosign, exec, git, github, hcl, kubeconfig, env...) |
+| **Provider** | Compiled into scafctl; 16 built-in providers (http, cel, static, parameter, directory, env, metadata, secret, sleep...) | Standalone gRPC binary; auto-fetched from OCI catalogs (8 official: cosign, exec, git, github, hcl, identity, kubeconfig, oci) |
 | **Auth Handler** | Only the generic OAuth2 handler, which backs user-defined `customOAuth2` configs (no first-party handlers are compiled in) | Standalone gRPC binary; auto-fetched from OCI catalogs (4 official: entra, gcp, github, openshift) |
 
 ## When to Choose Builtin vs Plugin

@@ -28,17 +28,12 @@ var EnvVarNameRegex = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 // pkg/provider/official.DefaultProviders() by unit tests.
 var knownNonExecOfficialProviders = map[string]bool{
 	"cosign":     true,
-	"directory":  true,
-	"env":        true,
 	"git":        true,
 	"github":     true,
 	"hcl":        true,
 	"identity":   true,
 	"kubeconfig": true,
-	"metadata":   true,
 	"oci":        true,
-	"secret":     true,
-	"sleep":      true,
 }
 
 // ValidateEnvVarName checks that name is a valid environment variable identifier.

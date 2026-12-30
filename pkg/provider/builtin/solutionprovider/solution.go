@@ -951,9 +951,7 @@ func (s *childSensitiveLogSink) WithValues(keysAndValues ...any) logr.LogSink {
 			cpNames = make([]string, len(s.pendingNames))
 			copy(cpNames, s.pendingNames)
 		}
-		combined := make([]any, 0, len(s.pendingKVs)+len(keysAndValues))
-		combined = append(combined, s.pendingKVs...)
-		combined = append(combined, keysAndValues...)
+		combined := slices.Concat(s.pendingKVs, keysAndValues)
 		return &childSensitiveLogSink{
 			sink:               s.sink,
 			sensitiveResolvers: s.sensitiveResolvers,
@@ -2488,6 +2486,14 @@ func (p *SolutionProvider) resolveChildProvidersWithPolicy(
 			explicitBundleDeps[localName] = checkDep
 		}
 	}
+	for localName, dep := range explicitBundleDeps {
+		if !workReg.Has(localName) &&
+			provider.IsBuiltinProviderDependency(string(dep.PluginKind()), dep.ArtifactName(), dep.CatalogName(), dep.HasBuilt(), dep.HasRegistry()) {
+			if builtInP, ok := lookupChildAliasTarget(dep.ArtifactName(), workReg, policy); ok {
+				_ = workReg.Register(AliasProvider(builtInP, localName))
+			}
+		}
+	}
 	if policy.CheckProvider != nil {
 		for _, refName := range sol.ReferencedProviderNames() {
 			if _, isExplicit := explicitBundleDeps[refName]; isExplicit {
@@ -2551,6 +2557,14 @@ func (p *SolutionProvider) resolveChildProvidersWithPolicy(
 				continue
 			}
 			if dep, isExplicit := explicitBundleDeps[name]; isExplicit {
+				if provider.IsBuiltinProviderDependency(string(dep.PluginKind()), dep.ArtifactName(), dep.CatalogName(), dep.HasBuilt(), dep.HasRegistry()) {
+					if !workReg.Has(name) && dep.ArtifactName() != "" {
+						if builtInP, ok := lookupChildAliasTarget(dep.ArtifactName(), workReg, policy); ok {
+							_ = workReg.Register(AliasProvider(builtInP, name))
+						}
+					}
+					continue
+				}
 				if bindCatalog {
 					dep = bindOfficialCatalogIfEmpty(dep)
 				}
@@ -2753,7 +2767,8 @@ func (p *SolutionProvider) resolveChildProvidersWithPolicy(
 				return nil, nil, fmt.Errorf("child solution provider %q resolved artifact %q instead of declared %q", refName, provArt, artName)
 			}
 		}
-		if wantVer := strings.TrimSpace(dep.Version); wantVer != "" && !strings.EqualFold(wantVer, "latest") {
+		if wantVer := strings.TrimSpace(dep.Version); wantVer != "" && !strings.EqualFold(wantVer, "latest") &&
+			!provider.IsBuiltinProviderDependency(string(dep.PluginKind()), dep.ArtifactName(), dep.CatalogName(), dep.HasBuilt(), dep.HasRegistry()) {
 			artName := dep.ArtifactName()
 			if artName == "" {
 				artName = refName
@@ -2830,6 +2845,8 @@ func (p *SolutionProvider) executeCheckedChildDeps(
 				for _, dep := range checkedDeps {
 					if dep.LocalName() == provName && dep.ArtifactName() != "" && dep.ArtifactName() != provName {
 						if prov, ok := pluginPool.RegisteredProvider(dep.ArtifactName()); ok {
+							_ = workReg.Register(AliasProvider(prov, provName))
+						} else if prov, ok := lookupChildAliasTarget(dep.ArtifactName(), workReg, policy); ok {
 							_ = workReg.Register(AliasProvider(prov, provName))
 						}
 						break
@@ -2914,7 +2931,7 @@ func (p *SolutionProvider) executeCheckedChildDeps(
 	}
 	for _, dep := range checkedDeps {
 		if dep.LocalName() != "" && dep.ArtifactName() != "" && dep.LocalName() != dep.ArtifactName() && !workReg.Has(dep.LocalName()) {
-			if prov, ok := workReg.Get(dep.ArtifactName()); ok {
+			if prov, ok := lookupChildAliasTarget(dep.ArtifactName(), workReg, policy); ok {
 				_ = workReg.Register(AliasProvider(prov, dep.LocalName()))
 			}
 		}
@@ -2967,6 +2984,32 @@ func lookupChildExternal(
 	if fallback != nil {
 		if p, ok := fallback.Get(provName); ok {
 			return p, true
+		}
+	}
+	return nil, false
+}
+
+func lookupChildAliasTarget(artName string, workReg *provider.Registry, policy *ChildRuntimePolicy) (provider.Provider, bool) {
+	if workReg != nil {
+		if prov, ok := workReg.Get(artName); ok {
+			return prov, true
+		}
+	}
+	if policy != nil {
+		if policy.CompositeRegistry != nil {
+			if prov, ok := policy.CompositeRegistry.GetBase(artName); ok {
+				return prov, true
+			}
+		}
+		if policy.PoolRegistry != nil {
+			if prov, ok := policy.PoolRegistry.Get(artName); ok {
+				return prov, true
+			}
+		}
+		if policy.FallbackRegistry != nil {
+			if prov, ok := policy.FallbackRegistry.Get(artName); ok {
+				return prov, true
+			}
 		}
 	}
 	return nil, false
@@ -3036,6 +3079,9 @@ func resolveExplicitChildDepState(
 	checkDep := dep
 	artName := dep.ArtifactName()
 	localName := dep.LocalName()
+	if provider.IsBuiltinProviderDependency(string(dep.PluginKind()), artName, dep.CatalogName(), dep.HasBuilt(), dep.HasRegistry()) {
+		return checkDep, true
+	}
 	catIdx := catalogindex.FromContext(ctx)
 	if catIdx == nil {
 		if appCfg := config.FromContext(ctx); appCfg != nil {
@@ -3064,7 +3110,8 @@ func resolveExplicitChildDepState(
 			!strings.EqualFold(wantCat, loadedCat) {
 			return false
 		}
-		if wantVer := strings.TrimSpace(dep.Version); wantVer != "" && !strings.EqualFold(wantVer, "latest") {
+		if wantVer := strings.TrimSpace(dep.Version); wantVer != "" && !strings.EqualFold(wantVer, "latest") &&
+			!provider.IsBuiltinProviderDependency(string(dep.PluginKind()), dep.ArtifactName(), dep.CatalogName(), dep.HasBuilt(), dep.HasRegistry()) {
 			if loadedVer == "" || !plugin.VersionSatisfies(ctx, loadedVer, wantVer) {
 				return false
 			}
@@ -3090,7 +3137,8 @@ func resolveExplicitChildDepState(
 				provArtName = underlying
 			}
 		}
-		if provider.IsBuiltinProvider(provArtName) {
+		_, loadedSrc := provider.InfoFromInstance(lookupKey, prov)
+		if loadedSrc == provider.SourceBuiltin {
 			return false
 		}
 		if artName != "" && provArtName != artName {
@@ -3151,7 +3199,7 @@ func resolveExplicitChildDepState(
 			if matchProviderInstance(prov, localName) {
 				return checkDep, true
 			}
-			if prov.Descriptor() != nil && !provider.IsBuiltinProvider(prov.Descriptor().Name) {
+			if prov.Descriptor() != nil {
 				workReg.Unregister(localName)
 			}
 		}

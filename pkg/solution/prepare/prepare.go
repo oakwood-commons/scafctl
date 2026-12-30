@@ -437,6 +437,9 @@ func finishPrepare(
 			execBaseReg = runtimePolicy.FilterRegistry(reg)
 			resultRegistry = execBaseReg
 		}
+		if len(deps) > 0 {
+			resultRegistry = buildPoolOverlayRegistry(execBaseReg, deps, cfg.pluginPool, runtimePolicy)
+		}
 
 		// Auth handler plugins are not pool-managed. Register any declared in
 		// the bundle into the shared auth registry, but do NOT kill them per
@@ -1012,9 +1015,15 @@ func writeMetricsWithTTY(out io.Writer, noColor, quiet, isTTY bool) {
 // and the flat-pool branch of finishPrepare be deleted.
 func providerPoolDeps(ctx context.Context, sol *solution.Solution, reg *provider.Registry, cfg *prepareConfig) ([]solution.PluginDependency, error) {
 	declared := make(map[string]struct{})
+	explicitExternal := make(map[string]struct{})
 	for _, p := range sol.Bundle.Plugins {
 		if p.Kind == solution.PluginKindProvider {
-			declared[p.LocalName()] = struct{}{}
+			localName := p.LocalName()
+			declared[localName] = struct{}{}
+			if p.HasBuilt() || p.HasRegistry() ||
+				(p.CatalogName() != "" && !strings.EqualFold(p.CatalogName(), official.CatalogName) && !strings.EqualFold(p.CatalogName(), provider.SourceBuiltin)) {
+				explicitExternal[localName] = struct{}{}
+			}
 		}
 	}
 	// One official view drives both the host predicate and classification, so
@@ -1025,6 +1034,10 @@ func providerPoolDeps(ctx context.Context, sol *solution.Solution, reg *provider
 	// solution). reg.Has alone cannot tell pool-loaded plugins from host
 	// providers, so the predicate narrows it.
 	isHostProvided := func(name string) bool {
+		// Explicitly sourced entries retain external routing over host builtins.
+		if _, ok := explicitExternal[name]; ok {
+			return false
+		}
 		// Builtins are always host provided.
 		if provider.IsBuiltinProvider(name) {
 			return true
@@ -1061,6 +1074,87 @@ func providerPoolDeps(ctx context.Context, sol *solution.Solution, reg *provider
 		deps[i] = d.PluginDependency
 	}
 	return deps, nil
+}
+
+func buildPoolOverlayRegistry(
+	execBaseReg *provider.Registry,
+	deps []solution.PluginDependency,
+	pool *plugin.Pool,
+	runtimePolicy *solutionprovider.RuntimeProviderPolicy,
+) providerLookup {
+	overrides := make(map[string]provider.Provider)
+	for _, dep := range deps {
+		if provider.IsBuiltinProviderDependency(string(dep.PluginKind()), dep.ArtifactName(), dep.CatalogName(), dep.HasBuilt(), dep.HasRegistry()) {
+			if dep.LocalName() != "" && dep.LocalName() != dep.ArtifactName() {
+				if baseProv, ok := execBaseReg.Get(dep.ArtifactName()); ok {
+					if runtimePolicy == nil || !runtimePolicy.HasRestrictions() || runtimePolicy.CheckProviderInstance(baseProv) == nil {
+						overrides[dep.LocalName()] = solutionprovider.AliasProvider(baseProv, dep.LocalName())
+					}
+				}
+			}
+			continue
+		}
+		if !dep.HasBuilt() && !dep.HasRegistry() &&
+			(dep.CatalogName() == "" || strings.EqualFold(dep.CatalogName(), official.CatalogName) || strings.EqualFold(dep.CatalogName(), provider.SourceBuiltin)) {
+			continue
+		}
+		if pool != nil {
+			if ovProv, ok := pool.ProviderForDependency(dep); ok {
+				if runtimePolicy == nil || !runtimePolicy.HasRestrictions() || runtimePolicy.CheckProviderInstance(ovProv) == nil {
+					overrides[dep.LocalName()] = solutionprovider.AliasProvider(ovProv, dep.LocalName())
+				}
+			}
+		}
+	}
+	if len(overrides) > 0 {
+		return &poolOverlayLookup{base: execBaseReg, overrides: overrides}
+	}
+	return execBaseReg
+}
+
+type poolOverlayLookup struct {
+	base      *provider.Registry
+	overrides map[string]provider.Provider
+}
+
+func (l *poolOverlayLookup) Get(name string) (provider.Provider, bool) {
+	if p, ok := l.overrides[name]; ok {
+		return p, true
+	}
+	return l.base.Get(name)
+}
+
+func (l *poolOverlayLookup) Has(name string) bool {
+	if _, ok := l.overrides[name]; ok {
+		return true
+	}
+	return l.base.Has(name)
+}
+
+func (l *poolOverlayLookup) DescriptorLookup() provider.DescriptorLookup {
+	baseLookup := l.base.DescriptorLookup()
+	return func(name string) *provider.Descriptor {
+		if p, ok := l.overrides[name]; ok {
+			return p.Descriptor()
+		}
+		return baseLookup(name)
+	}
+}
+
+func (l *poolOverlayLookup) GetWithInfo(name string) (provider.Provider, string, string, bool) {
+	if p, ok := l.overrides[name]; ok {
+		v, s := provider.InfoFromInstance(name, p)
+		return p, v, s, true
+	}
+	return provider.ResolveProvider(l.base, name)
+}
+
+func (l *poolOverlayLookup) ProviderInfo(name string) (string, string, bool) {
+	if p, ok := l.overrides[name]; ok {
+		v, s := provider.InfoFromInstance(name, p)
+		return v, s, true
+	}
+	return provider.ResolveProviderInfo(l.base, name)
 }
 
 func enforceSolutionProviderPolicy(

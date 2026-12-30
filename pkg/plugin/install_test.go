@@ -343,3 +343,135 @@ func TestBuildRemotePolicyCatalogFetchers(t *testing.T) {
 		assert.Contains(t, err.Error(), "third-party auth handlers are disabled")
 	})
 }
+
+func TestPlanOfficialPlugins(t *testing.T) {
+	t.Parallel()
+
+	plans, err := PlanOfficialPlugins(t.Context(), "", "")
+	require.NoError(t, err)
+	assert.Len(t, plans, 12, "default official set should plan 8 providers + 4 auth handlers")
+
+	provPlans, err := PlanOfficialPlugins(t.Context(), "provider", ">=0.2.0")
+	require.NoError(t, err)
+	assert.Len(t, provPlans, 8)
+	for _, p := range provPlans {
+		assert.Equal(t, StandaloneInstallSingle, p.Mode)
+		assert.Equal(t, solution.PluginKindProvider, p.Dependency.Kind)
+		assert.Equal(t, ">=0.2.0", p.Dependency.Version)
+	}
+
+	authPlans, err := PlanOfficialPlugins(t.Context(), "auth-handler", "")
+	require.NoError(t, err)
+	assert.Len(t, authPlans, 4)
+	for _, p := range authPlans {
+		assert.Equal(t, StandaloneInstallSingle, p.Mode)
+		assert.Equal(t, solution.PluginKindAuthHandler, p.Dependency.Kind)
+	}
+
+	// Custom embedder registries are honored.
+	customCtx := official.WithRegistry(
+		authofficial.WithRegistry(t.Context(), authofficial.NewRegistryFrom([]authofficial.AuthHandler{
+			{Name: "custom-idp", DefaultVersion: "^2.0.0"},
+		})),
+		official.NewRegistryFrom([]official.Provider{
+			{Name: "custom-prov", DefaultVersion: "^1.0.0"},
+		}),
+	)
+	embedPlans, err := PlanOfficialPlugins(customCtx, "", "")
+	require.NoError(t, err)
+	require.Len(t, embedPlans, 2)
+	assert.Equal(t, "custom-prov", embedPlans[0].Dependency.Name)
+	assert.Equal(t, "custom-idp", embedPlans[1].Dependency.Name)
+
+	// Validation and disablement errors.
+	_, err = PlanOfficialPlugins(t.Context(), "invalid", "")
+	require.Error(t, err)
+	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+
+	_, err = PlanOfficialPlugins(t.Context(), "", "../bad")
+	require.Error(t, err)
+	assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+
+	provOff := config.WithConfig(t.Context(), &config.Config{
+		Settings: config.Settings{DisableOfficialProviders: true},
+	})
+	_, err = PlanOfficialPlugins(provOff, "provider", "")
+	require.Error(t, err)
+	assert.Equal(t, exitcode.ConfigError, exitcode.GetCode(err))
+
+	// When only providers are disabled and kind == "", auth handlers are still planned.
+	onlyAuth, err := PlanOfficialPlugins(provOff, "", "")
+	require.NoError(t, err)
+	assert.Len(t, onlyAuth, 4)
+
+	bothOff := config.WithConfig(t.Context(), &config.Config{
+		Settings: config.Settings{
+			DisableOfficialProviders:    true,
+			DisableOfficialAuthHandlers: true,
+		},
+	})
+	_, err = PlanOfficialPlugins(bothOff, "", "")
+	require.Error(t, err)
+	assert.Equal(t, exitcode.ConfigError, exitcode.GetCode(err))
+}
+
+func TestInstallStandalonePlans_SkipsBuiltinProviders(t *testing.T) {
+	t.Parallel()
+
+	stubCat := &stubInstallCatalogFetcher{
+		artifacts: map[string][]byte{
+			"provider/exec": []byte("exec-bin"),
+		},
+	}
+	fetcher := NewFetcher(FetcherConfig{
+		CatalogFetcher: stubCat,
+		Cache:          NewCache(t.TempDir()),
+		Platform:       CurrentPlatform(),
+		Logger:         logr.Discard(),
+	})
+
+	plans, err := PlanStandalonePlugins(t.Context(), []string{"exec", "env", "metadata"}, "", "")
+	require.NoError(t, err)
+
+	installed, err := InstallStandalonePlans(t.Context(), plans, StandaloneInstallConfig{
+		DefaultFetcher: fetcher,
+		IfMissing:      true,
+	})
+	require.NoError(t, err)
+	defer ReleaseStandaloneFetchedPlugins(installed)
+	require.Len(t, installed, 1)
+	assert.Equal(t, "exec", installed[0].Result.Name)
+}
+
+func TestInstallSolutionPlugins_SkipsAliasedBuiltinAndKeepsIndexAlignment(t *testing.T) {
+	t.Parallel()
+
+	stubCat := &stubInstallCatalogFetcher{
+		artifacts: map[string][]byte{
+			"provider/exec": []byte("exec-bin"),
+		},
+	}
+	fetcher := NewFetcher(FetcherConfig{
+		CatalogFetcher: stubCat,
+		Cache:          NewCache(t.TempDir()),
+		Platform:       CurrentPlatform(),
+		Logger:         logr.Discard(),
+	})
+
+	deps := []solution.PluginDependency{
+		{Name: "env", Kind: solution.PluginKindProvider, Version: "latest"},
+		{Name: "my-env", Kind: solution.PluginKindProvider, Source: &solution.PluginSource{Artifact: "env"}},
+		{Name: "exec", Kind: solution.PluginKindProvider, Version: "latest"},
+	}
+
+	installed, err := InstallSolutionPlugins(t.Context(), SolutionInstallConfig{
+		Fetcher:      fetcher,
+		Dependencies: deps,
+		IfMissing:    true,
+	})
+	require.NoError(t, err)
+	defer ReleaseStandaloneFetchedPlugins(installed)
+	require.Len(t, installed, 1)
+	assert.Equal(t, "exec", installed[0].Result.Name)
+	assert.NotNil(t, installed[0].Fetcher)
+}

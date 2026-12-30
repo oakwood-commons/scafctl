@@ -6,14 +6,18 @@ package action
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/oakwood-commons/scafctl/pkg/celexp"
+	"github.com/oakwood-commons/scafctl/pkg/duration"
 	"github.com/oakwood-commons/scafctl/pkg/fingerprint"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
@@ -22,6 +26,9 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/state"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"gopkg.in/yaml.v3"
 )
 
@@ -696,4 +703,264 @@ actions:
 	aliasedEnv := loopGraph.Actions["aliased_loop[0]"].MaterializedInputs["env"].(map[string]any)
 	assert.Equal(t, redact.RedactedPlaceholder, aliasedEnv["PIN_STR"])
 	assert.Equal(t, "host=[REDACTED]", loopGraph.Actions["tracked_loop[0]"].ForEachMetadata.Item)
+}
+
+func TestExecutor_DisplayValues_ShortSensitiveResolverStreams(t *testing.T) {
+	t.Parallel()
+
+	streamReg := newExecMockRegistry()
+	streamReg.register(&execMockProvider{
+		name: "stream-debug",
+		execute: func(ctx context.Context, input any) (*provider.Output, error) {
+			in, _ := input.(map[string]any)
+			streams, ok := provider.IOStreamsFromContext(ctx)
+			if ok && streams != nil && streams.Out != nil {
+				_, _ = fmt.Fprintf(streams.Out, "%v\n", in["name"])
+			}
+			if ok && streams != nil && streams.ErrOut != nil {
+				_, _ = fmt.Fprintf(streams.ErrOut, "err=%v\n", in["name"])
+			}
+			return &provider.Output{Data: map[string]any{"msg": in["name"]}, Streamed: true}, nil
+		},
+	})
+	streamReg.register(&execMockProvider{
+		name: "buffered-shell",
+		execute: func(_ context.Context, input any) (*provider.Output, error) {
+			in, _ := input.(map[string]any)
+			return &provider.Output{
+				Data: map[string]any{
+					"stdout": fmt.Sprintf("pin=%v\n", in["name"]),
+					"stderr": fmt.Sprintf("err=%v\n", in["name"]),
+				},
+			}, nil
+		},
+	})
+
+	t.Run("masks exact short sensitive resolver values in live and buffered action streams", func(t *testing.T) {
+		t.Parallel()
+
+		var outBuf, errBuf bytes.Buffer
+		ctx := redact.WithSuppressGitHubActionsMasks(context.Background())
+		exec := NewExecutor(
+			WithRegistry(streamReg),
+			WithResolverData(map[string]any{"pin": "123", "numPin": 456}),
+			WithSensitiveResolvers(map[string]bool{"pin": true, "numPin": true}),
+			WithIOStreams(&provider.IOStreams{Out: &outBuf, ErrOut: &errBuf}),
+		)
+
+		var wf Workflow
+		require.NoError(t, yaml.Unmarshal([]byte(`
+actions:
+  live:
+    provider: stream-debug
+    inputs:
+      name:
+        expr: "_.pin + ':' + string(_.numPin)"
+  buffered:
+    provider: buffered-shell
+    dependsOn:
+      - live
+    inputs:
+      name:
+        rslvr: pin
+`), &wf))
+
+		res, err := exec.Execute(ctx, &wf)
+		require.NoError(t, err)
+		assert.Equal(t, ExecutionSucceeded, res.FinalStatus)
+
+		assert.NotContains(t, outBuf.String(), "123")
+		assert.NotContains(t, outBuf.String(), "456")
+		assert.NotContains(t, errBuf.String(), "123")
+		assert.NotContains(t, errBuf.String(), "456")
+		assert.Contains(t, outBuf.String(), "[REDACTED]:[REDACTED]")
+		assert.Contains(t, outBuf.String(), "pin=[REDACTED]")
+		assert.Contains(t, errBuf.String(), "err=[REDACTED]")
+	})
+
+	t.Run("explicit empty WithDisplayValues honors reveal mode", func(t *testing.T) {
+		t.Parallel()
+
+		var outBuf, errBuf bytes.Buffer
+		ctx := WithDisplayValues(redact.WithSuppressGitHubActionsMasks(context.Background()), nil)
+		exec := NewExecutor(
+			WithRegistry(streamReg),
+			WithResolverData(map[string]any{"pin": "123"}),
+			WithSensitiveResolvers(map[string]bool{"pin": true}),
+			WithIOStreams(&provider.IOStreams{Out: &outBuf, ErrOut: &errBuf}),
+		)
+
+		var wf Workflow
+		require.NoError(t, yaml.Unmarshal([]byte(`
+actions:
+  live:
+    provider: stream-debug
+    inputs:
+      name:
+        rslvr: pin
+`), &wf))
+
+		res, err := exec.Execute(ctx, &wf)
+		require.NoError(t, err)
+		assert.Equal(t, ExecutionSucceeded, res.FinalStatus)
+		assert.Equal(t, "123\n", outBuf.String())
+		assert.Equal(t, "err=123\n", errBuf.String())
+	})
+
+	t.Run("extracts DisplayValueSource leaves in fallback and explicit WithDisplayValues", func(t *testing.T) {
+		t.Parallel()
+
+		sourceWrapper := structDisplayValueSource{vals: []any{map[string]any{"pin": "123"}, "789"}}
+		for _, useExplicit := range []bool{false, true} {
+			var outBuf, errBuf bytes.Buffer
+			ctx := redact.WithSuppressGitHubActionsMasks(context.Background())
+			if useExplicit {
+				ctx = WithDisplayValues(ctx, []any{[]any{sourceWrapper}})
+			}
+			exec := NewExecutor(
+				WithRegistry(streamReg),
+				WithResolverData(map[string]any{"iterResults": []any{sourceWrapper}}),
+				WithSensitiveResolvers(map[string]bool{"iterResults": true}),
+				WithIOStreams(&provider.IOStreams{Out: &outBuf, ErrOut: &errBuf}),
+			)
+
+			var wf Workflow
+			require.NoError(t, yaml.Unmarshal([]byte(`
+actions:
+  live:
+    provider: stream-debug
+    inputs:
+      name: "123:789"
+  buffered:
+    provider: buffered-shell
+    dependsOn:
+      - live
+    inputs:
+      name: "123"
+`), &wf))
+
+			res, err := exec.Execute(ctx, &wf)
+			require.NoError(t, err)
+			assert.Equal(t, ExecutionSucceeded, res.FinalStatus)
+			assert.NotContains(t, outBuf.String(), "123")
+			assert.NotContains(t, outBuf.String(), "789")
+			assert.NotContains(t, errBuf.String(), "123")
+			assert.Contains(t, outBuf.String(), "[REDACTED]:[REDACTED]")
+			assert.Contains(t, outBuf.String(), "pin=[REDACTED]")
+		}
+	})
+}
+
+type structDisplayValueSource struct {
+	vals []any
+}
+
+func (s structDisplayValueSource) DisplayValues() []any {
+	return s.vals
+}
+
+func TestActionCredentials_RetryUntilAndErrorConditionShortSecretRedaction(t *testing.T) {
+	spanRecorder := tracetest.NewSpanRecorder()
+	prevTP := otel.GetTracerProvider()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spanRecorder))
+	otel.SetTracerProvider(tp)
+	defer func() {
+		_ = tp.Shutdown(context.Background())
+		otel.SetTracerProvider(prevTP)
+	}()
+
+	errReg := newExecMockRegistry()
+	var attemptsMu sync.Mutex
+	attemptCounts := make(map[string]int)
+	errReg.register(&execMockProvider{
+		name: "pin-failer",
+		execute: func(_ context.Context, input any) (*provider.Output, error) {
+			in, _ := input.(map[string]any)
+			name, _ := in["name"].(string)
+			attemptsMu.Lock()
+			attemptCounts[name]++
+			attempt := attemptCounts[name]
+			attemptsMu.Unlock()
+			return nil, fmt.Errorf("open %s failed attempt %d", name, attempt)
+		},
+	})
+
+	ctx := redact.WithSuppressGitHubActionsMasks(context.Background())
+
+	// Failing retry.until retains exact short-PIN masks for errors and telemetry spans.
+	oneMilli := duration.New(time.Millisecond)
+	untilExpr := celexp.Expression(`false`)
+	retryUntilExec := NewExecutor(
+		WithRegistry(errReg),
+		WithResolverData(map[string]any{"pin": "123"}),
+		WithSensitiveResolvers(map[string]bool{"pin": true}),
+	)
+	resUntil, errUntil := retryUntilExec.Execute(ctx, &Workflow{
+		Actions: map[string]*Action{
+			"untilAction": {
+				Provider: "pin-failer",
+				Inputs:   map[string]*spec.ValueRef{"name": {Literal: "until-123"}},
+				Retry: &RetryConfig{
+					MaxAttempts:  2,
+					Backoff:      BackoffFixed,
+					InitialDelay: &oneMilli,
+					Until:        &untilExpr,
+				},
+			},
+		},
+	})
+	require.Error(t, errUntil)
+	assert.NotContains(t, errUntil.Error(), "123")
+	assert.Contains(t, errUntil.Error(), redact.RedactedPlaceholder)
+	assert.NotContains(t, resUntil.Actions["untilAction"].Error, "123")
+	for _, sp := range spanRecorder.Ended() {
+		assert.NotContains(t, sp.Status().Description, "123")
+		for _, attr := range sp.Attributes() {
+			assert.NotContains(t, fmt.Sprint(attr.Value.AsInterface()), "123")
+		}
+		for _, ev := range sp.Events() {
+			for _, attr := range ev.Attributes {
+				assert.NotContains(t, fmt.Sprint(attr.Value.AsInterface()), "123")
+			}
+		}
+	}
+
+	// retryIf and continueOnError inspect the raw error text containing the short PIN
+	// while persisted ActionResult errors stay masked.
+	condReg := newExecMockRegistry()
+	var condCount int
+	condReg.register(&execMockProvider{
+		name: "pin-cond",
+		execute: func(_ context.Context, _ any) (*provider.Output, error) {
+			condCount++
+			return nil, errors.New("missing resource 123")
+		},
+	})
+
+	retryIfExpr := celexp.Expression(`__error.message.contains(_.pin)`)
+	contExpr := celexp.Expression(`__error.message.contains(_.pin)`)
+	condExec := NewExecutor(
+		WithRegistry(condReg),
+		WithResolverData(map[string]any{"pin": "123"}),
+		WithSensitiveResolvers(map[string]bool{"pin": true}),
+	)
+	resCond, errCond := condExec.Execute(ctx, &Workflow{
+		Actions: map[string]*Action{
+			"recoverable": {
+				Provider:        "pin-cond",
+				ContinueOnError: &spec.Condition{Expr: &contExpr},
+				Retry: &RetryConfig{
+					MaxAttempts:  2,
+					Backoff:      BackoffFixed,
+					InitialDelay: &oneMilli,
+					RetryIf:      &retryIfExpr,
+				},
+			},
+		},
+	})
+	require.NoError(t, errCond)
+	assert.Equal(t, 2, condCount)
+	assert.Equal(t, ExecutionPartialSuccess, resCond.FinalStatus)
+	assert.NotContains(t, resCond.Actions["recoverable"].Error, "123")
+	assert.Contains(t, resCond.Actions["recoverable"].Error, redact.RedactedPlaceholder)
 }

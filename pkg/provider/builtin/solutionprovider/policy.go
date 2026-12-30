@@ -140,6 +140,13 @@ func AttachAPIChildRuntimePolicy(ctx context.Context, opts APIChildPolicyOptions
 		PoolRegistry:              opts.ProviderRegistry,
 		CompositeRegistry:         opts.CompositeRegistry,
 		CheckDependency: func(dep solution.PluginDependency, alreadyCached bool) error {
+			if provider.IsBuiltinProviderDependency(string(dep.PluginKind()), dep.ArtifactName(), dep.CatalogName(), dep.HasBuilt(), dep.HasRegistry()) {
+				if opts.DenyPolicy != nil && (IsProviderDenied(opts.DenyPolicy, dep.ArtifactName(), provider.SourceBuiltin) ||
+					(dep.LocalName() != "" && dep.LocalName() != dep.ArtifactName() && IsProviderDenied(opts.DenyPolicy, dep.LocalName(), provider.SourceBuiltin))) {
+					return fmt.Errorf("plugin %q: %w", dep.DisplayName(), plugin.ErrPluginDenied)
+				}
+				return nil
+			}
 			cat := dep.CatalogName()
 			if cat == "" {
 				cat = official.CatalogName
@@ -471,6 +478,15 @@ func (p *RuntimeProviderPolicy) CheckPluginDependency(dep solution.PluginDepende
 	if disp == "" {
 		disp = artName
 	}
+	if provider.IsBuiltinProviderDependency(string(dep.PluginKind()), artName, dep.CatalogName(), dep.HasBuilt(), dep.HasRegistry()) {
+		if localName != "" && localName != artName && p.denyPolicy.IsDenied("", localName) {
+			return fmt.Errorf(
+				"%w: %w: provider %q is denied by provider policy (%s)",
+				ErrProviderPolicy, plugin.ErrPluginDenied, localName, p.cfg.EffectiveDeniedSource(),
+			)
+		}
+		return p.CheckProvider(artName, provider.SourceBuiltin)
+	}
 	cat := dep.CatalogName()
 	effCat := cat
 	switch {
@@ -572,6 +588,15 @@ func (p *RuntimeProviderPolicy) CheckFetchedPlugin(dep solution.PluginDependency
 			Defaults: dep.Defaults,
 			Source:   dep.Source,
 		}
+	}
+	if res.Catalog == provider.SourceBuiltin && !verified.HasBuilt() && !verified.HasRegistry() && provider.IsBuiltinProvider(verified.ArtifactName()) {
+		if ln := verified.LocalName(); ln != "" && ln != verified.ArtifactName() && p.denyPolicy.IsDenied("", ln) {
+			return fmt.Errorf(
+				"%w: %w: provider %q is denied by provider policy (%s)",
+				ErrProviderPolicy, plugin.ErrPluginDenied, ln, p.cfg.EffectiveDeniedSource(),
+			)
+		}
+		return p.CheckProvider(verified.ArtifactName(), provider.SourceBuiltin)
 	}
 	wantCat := verified.CatalogName()
 	if wantCat != "" && res.Catalog != "" && !strings.EqualFold(wantCat, res.Catalog) {

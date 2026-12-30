@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -705,8 +706,20 @@ func (o *ProviderOptions) Run(ctx context.Context) error {
 		"dryRun", result.DryRun,
 		"hasWarnings", len(result.Output.Warnings) > 0)
 
-	// Scrub tracked scrt:/tkn: credentials from output data before rendering
-	result.Output.Data = tracker.RedactAny(result.Output.Data)
+	// Scrub tracked credentials and explicitly sensitive outputs before rendering
+	result.Output.Data = provider.ScrubPublicOutput(result.Output.Data, result.Sensitive, result.SensitiveValues, tracker)
+	if len(result.SensitiveValues) > 0 {
+		if len(result.Output.Warnings) > 0 {
+			if scrubbed, ok := redact.DisplayAny(result.Output.Warnings, result.SensitiveValues, tracker).([]string); ok {
+				result.Output.Warnings = scrubbed
+			}
+		}
+		if len(result.Output.Metadata) > 0 {
+			if scrubbed, ok := redact.DisplayAny(result.Output.Metadata, result.SensitiveValues, tracker).(map[string]any); ok {
+				result.Output.Metadata = scrubbed
+			}
+		}
+	}
 
 	// Build output
 	output := o.buildOutput(result, elapsed, resolvedVersion, resolvedSource)
@@ -775,9 +788,7 @@ func (o *ProviderOptions) parseProviderInputs(ctx context.Context, desc *provide
 		return nil, exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
-	allParams := make([]string, 0, len(o.InputParams)+len(extraParsed))
-	allParams = append(allParams, o.InputParams...)
-	allParams = append(allParams, extraParsed...)
+	allParams := slices.Concat(o.InputParams, extraParsed)
 
 	var stdinReader io.Reader
 	if o.IOStreams != nil {

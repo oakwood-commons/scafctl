@@ -856,6 +856,9 @@ func (vp *VersionPool) ensureOne(ctx context.Context, dep solution.PluginDepende
 	if vp.closed.Load() {
 		return nil, false, ErrPoolClosed
 	}
+	if isBuiltinProviderDep(dep) {
+		return nil, false, nil
+	}
 	if dep.CatalogName() == "" {
 		return nil, false, fmt.Errorf("plugin %q: %w", dep.ArtifactName(), ErrUnresolvedDependency)
 	}

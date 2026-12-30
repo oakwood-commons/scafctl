@@ -6000,6 +6000,12 @@ require an explicit --kind provider or --kind auth-handler flag.
 Examples:
 
 ```text
+# Install all official external providers and auth handlers
+scafctl plugins install --official
+
+# Pre-fetch missing official plugins for offline use
+scafctl plugins install --official --if-missing
+
 # Install an auth-handler plugin (auto-detected)
 scafctl plugins install entra
 
@@ -6010,13 +6016,13 @@ scafctl plugins install github
 scafctl plugins install github@0.5.0 --kind provider
 
 # Install multiple plugins
-scafctl plugins install entra exec env
+scafctl plugins install entra exec hcl
 
 # Install a pre-release version matching a constraint
 scafctl plugins install exec --version ">=0.3.0" --pre-release
 
 # Install multiple plugins only if missing from local cache (no network when warm)
-scafctl plugins install --if-missing entra exec env
+scafctl plugins install --if-missing entra exec hcl
 
 # Bypass the local cache and re-fetch from the catalog
 scafctl plugins install entra --no-cache
@@ -6046,6 +6052,7 @@ scafctl plugins install [plugin-name ...] [flags]
 | `--interactive` | `-i` | `bool` | `false` | No | Launch interactive viewer to explore results (requires terminal) |
 | `--kind` | -- | `string` | -- | No | Plugin kind: provider or auth-handler (auto-detected when omitted) |
 | `--no-cache` | -- | `bool` | `false` | No | Bypass the plugin cache and fetch directly from the catalog |
+| `--official` | -- | `bool` | `false` | No | Pre-fetch all official external providers and auth handlers |
 | `--output` | `-o` | `string` | `auto` | No | Output format: auto, table, list, card, tree, graph, mermaid, text, json, yaml, csv, toml, quiet, test |
 | `--platform` | -- | `string` | -- | No | Target platform (default: current, e.g., linux/amd64) |
 | `--pre-release` | -- | `bool` | `false` | No | Include pre-release versions when resolving unpinned or range constraints |

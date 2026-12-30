@@ -649,6 +649,34 @@ func TestExecutionRegistry_ProviderInfo(t *testing.T) {
 		assert.Equal(t, "1.4.2", ver)
 		assert.Equal(t, "official", src)
 	})
+
+	t.Run("builtin alias resolves from base tier by artifact name", func(t *testing.T) {
+		t.Parallel()
+		baseReg := provider.NewRegistry()
+		require.NoError(t, baseReg.Register(&fakeProvider{name: "env", version: "1.0.0", tag: "builtin"}))
+		comp := provider.NewCompositeRegistryFromBase(baseReg)
+
+		aliasDep := solution.PluginDependency{
+			Name:    "my-env",
+			Kind:    solution.PluginKindProvider,
+			Version: ">= 0.1.0",
+			Source:  &solution.PluginSource{Artifact: "env"},
+		}
+		execReg := NewExecutionRegistry(comp, map[string]solution.PluginDependency{
+			"my-env": aliasDep,
+		})
+
+		assert.True(t, execReg.Has("my-env"))
+		gotProv, ver, src, found := execReg.GetWithInfo("my-env")
+		require.True(t, found)
+		require.NotNil(t, gotProv)
+		assert.Equal(t, "1.0.0", ver)
+		assert.Equal(t, provider.SourceBuiltin, src)
+		desc := execReg.DescriptorLookup()("my-env")
+		require.NotNil(t, desc)
+		assert.Equal(t, "env", desc.Name)
+		assert.Len(t, execReg.List(), 1)
+	})
 }
 
 type boundFakeBaseProvider struct {

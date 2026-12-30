@@ -98,6 +98,18 @@ func TestEffective(t *testing.T) {
 			reg:  reg,
 		},
 		{
+			name: "explicitly sourced builtin keeps external registry declaration",
+			sol:  solWith([]string{"cel"}, providerDep("cel", "^1.0.0", corp)),
+			reg:  reg,
+			want: []Dep{{PluginDependency: providerDep("cel", "^1.0.0", corp)}},
+		},
+		{
+			name: "explicitly built builtin keeps local build declaration",
+			sol:  solWith([]string{"cel"}, providerDep("cel", "latest", built)),
+			reg:  reg,
+			want: []Dep{{PluginDependency: providerDep("cel", "latest", built)}},
+		},
+		{
 			name: "undeclared official short name is implicit",
 			sol:  solWith([]string{"exec"}),
 			reg:  reg,
@@ -151,12 +163,12 @@ func TestEffective(t *testing.T) {
 		},
 		{
 			name: "declared entries come first then implicit sorted",
-			sol:  solWith([]string{"sleep", "env", "aws"}, providerDep("aws", "^1.0.0", corp)),
+			sol:  solWith([]string{"oci", "hcl", "aws"}, providerDep("aws", "^1.0.0", corp)),
 			reg:  reg,
 			want: []Dep{
 				{PluginDependency: providerDep("aws", "^1.0.0", corp)},
-				implicit("env", "latest"),
-				implicit("sleep", "latest"),
+				implicit("hcl", "latest"),
+				implicit("oci", "latest"),
 			},
 		},
 		{
@@ -254,14 +266,14 @@ func TestEffective(t *testing.T) {
 		},
 		{
 			name: "multiple failures are joined and valid deps returned",
-			sol: solWith([]string{"aws", "exec", "gcp", "sleep"},
+			sol: solWith([]string{"aws", "exec", "gcp", "oci"},
 				chainDep("gcp"),
-				providerDep("sleep", "latest", nil)),
+				providerDep("oci", "latest", nil)),
 			reg:      reg,
 			disabled: true,
 			want: []Dep{
 				{PluginDependency: chainDep("gcp")},
-				{PluginDependency: providerDep("sleep", "latest", nil)},
+				{PluginDependency: providerDep("oci", "latest", nil)},
 			},
 			wantErr: []error{ErrUndeclaredProvider, ErrOfficialCatalogDisabled},
 		},
@@ -460,7 +472,7 @@ func TestClassifier_Classify(t *testing.T) {
 	t.Parallel()
 	reg := official.NewRegistry()
 	sol := solWith(nil, providerDep("git", "latest", nil), providerDep("aws", "latest", nil),
-		solution.PluginDependency{Name: "env", Kind: solution.PluginKindAuthHandler, Version: "latest"})
+		solution.PluginDependency{Name: "oci", Kind: solution.PluginKindAuthHandler, Version: "latest"})
 
 	tests := []struct {
 		name         string
@@ -475,7 +487,7 @@ func TestClassifier_Classify(t *testing.T) {
 		{name: "declared official", off: official.NewView(reg, nil), lookup: "git", strict: true, want: KindDeclared, wantOfficial: "git"},
 		{name: "declared official with providers disabled", off: view(reg, true, true), lookup: "git", want: KindDeclared, wantOfficial: "git"},
 		{name: "declared non-official", off: official.NewView(reg, nil), lookup: "aws", want: KindDeclared},
-		{name: "auth handler entry is not a provider declaration", off: official.NewView(reg, nil), lookup: "env", want: KindImplicit, wantOfficial: "env"},
+		{name: "auth handler entry is not a provider declaration", off: official.NewView(reg, nil), lookup: "oci", want: KindImplicit, wantOfficial: "oci"},
 		{name: "no official names makes names unknown", off: official.None(), lookup: "exec", want: KindUnknown},
 		{name: "zero view is the default list", off: official.View{}, lookup: "exec", want: KindImplicit, wantOfficial: "exec"},
 		{name: "non-official is unknown", off: official.NewView(reg, nil), lookup: "gcp", want: KindUnknown},

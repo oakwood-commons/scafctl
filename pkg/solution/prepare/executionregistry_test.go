@@ -231,3 +231,66 @@ func TestBuildExecutionRegistryAPIRoutesOnPinnedDeps(t *testing.T) {
 	cleanup()
 	require.Equal(t, 1, released)
 }
+
+func TestBuildExecutionRegistryAPI_LegacyBuiltinAliasAndExplicitSource(t *testing.T) {
+	t.Parallel()
+
+	t.Run("legacy builtin declaration without source is ignored under strict lock mode", func(t *testing.T) {
+		t.Parallel()
+		shared := provider.NewCompositeRegistry()
+		require.NoError(t, shared.RegisterBase(&provider.MockProvider{Name: "env"}))
+
+		legacyEnv := solution.PluginDependency{
+			Name:    "env",
+			Kind:    solution.PluginKindProvider,
+			Version: ">= 0.1.0",
+		}
+		sol := solReferencing([]string{"env"}, legacyEnv)
+
+		reg, cleanup, err := BuildExecutionRegistryAPI(
+			context.Background(), sol, shared, fakeAliasResolver{}, nil, nil, nil, LockModeStrict, nil,
+		)
+		require.NoError(t, err)
+		defer cleanup()
+
+		require.True(t, reg.Has("env"))
+		got, _, src, found := reg.GetWithInfo("env")
+		require.True(t, found)
+		require.NotNil(t, got)
+		require.Equal(t, provider.SourceBuiltin, src)
+	})
+
+	t.Run("explicitly sourced builtin routes to external tier instead of base", func(t *testing.T) {
+		t.Parallel()
+		shared := provider.NewCompositeRegistry()
+		require.NoError(t, shared.RegisterBase(&provider.MockProvider{Name: "env"}))
+		require.NoError(t, shared.RegisterExternal(
+			&provider.MockProvider{Name: "env"},
+			provider.WithCatalogName("local"),
+			provider.WithRegistrationVersion(semver.MustParse("2.0.0")),
+		))
+
+		builtEnv := solution.PluginDependency{
+			Name:    "env",
+			Kind:    solution.PluginKindProvider,
+			Version: "2.0.0",
+			Source:  &solution.PluginSource{Built: true},
+		}
+		sol := solReferencing([]string{"env"}, builtEnv)
+
+		acquire := func(_ context.Context, deps []solution.PluginDependency) (*plugin.Acquisition, error) {
+			return plugin.NewAcquisition(deps, nil), nil
+		}
+
+		reg, cleanup, err := BuildExecutionRegistryAPI(
+			context.Background(), sol, shared, fakeAliasResolver{}, nil, nil, acquire, LockModeBestEffort, nil,
+		)
+		require.NoError(t, err)
+		defer cleanup()
+
+		ver, src, found := reg.ProviderInfo("env")
+		require.True(t, found)
+		require.Equal(t, "2.0.0", ver)
+		require.Equal(t, "local", src)
+	})
+}

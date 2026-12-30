@@ -17,6 +17,12 @@ import (
 	"unicode/utf8"
 )
 
+// DisplayValueSource can be implemented by wrapper types (such as iteration
+// results) to expose inner values for secret scanning and display tracking.
+type DisplayValueSource interface {
+	DisplayValues() []any
+}
+
 // ScalarSet indexes string and numeric scalar leaves extracted from sensitive
 // or credential-backed values so short strings (< MinSecretLength bytes) and
 // numbers can be matched accurately in structured outputs and CLI arguments
@@ -137,6 +143,10 @@ func (s *ScalarSet) addValue(v any, depth int) {
 		}
 	case map[string]any:
 		for _, item := range val {
+			s.addValue(item, depth+1)
+		}
+	case DisplayValueSource:
+		for _, item := range val.DisplayValues() {
 			s.addValue(item, depth+1)
 		}
 	default:

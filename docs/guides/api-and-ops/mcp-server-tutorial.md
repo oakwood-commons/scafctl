@@ -350,19 +350,19 @@ Here are the available solution providers:
 | state       | builtin  | data        | from               |
 | static      | builtin  | data        | from, action       |
 | validation  | builtin  | validation  | validation         |
-| directory   | official |             |                    |
-| env         | official |             |                    |
+| directory   | builtin  | filesystem  | from, action       |
+| env         | builtin  | system      | from               |
 | exec        | official |             |                    |
 | git         | official |             |                    |
 | github      | official |             |                    |
 | hcl         | official |             |                    |
 | identity    | official |             |                    |
 | kubeconfig  | official |             |                    |
-| metadata    | official |             |                    |
-| secret      | official |             |                    |
-| sleep       | official |             |                    |
+| metadata    | builtin  | core        | from               |
+| secret      | builtin  | security    | from               |
+| sleep       | builtin  | control     | from, transform, validation, authentication, action |
 
-22 providers available (11 built-in, 11 official). Use `get_provider_schema`
+24 providers available (16 built-in, 8 official). Use `get_provider_schema`
 with a specific provider name to see its full input schema and examples.
 Official providers are auto-fetched from the OCI catalog on first use.
 ~~~

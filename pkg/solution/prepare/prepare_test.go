@@ -2175,3 +2175,29 @@ func TestExtractBundle(t *testing.T) {
 		assert.Empty(t, entries, "partially-created bundle dir must be removed on error")
 	})
 }
+
+func TestBuildPoolOverlayRegistry_BuiltinAlias(t *testing.T) {
+	reg := provider.NewRegistry()
+	require.NoError(t, reg.Register(&mockProvider{name: "env"}))
+
+	pool := plugin.NewPool(context.Background(), nil, reg, logr.Discard())
+	defer pool.Shutdown()
+
+	deps := []solution.PluginDependency{
+		{
+			Name:    "my-env",
+			Kind:    solution.PluginKindProvider,
+			Version: "^1.0.0",
+			Source: &solution.PluginSource{
+				Artifact: "env",
+			},
+		},
+	}
+
+	overlay := buildPoolOverlayRegistry(reg, deps, pool, nil)
+	aliased, ok := overlay.Get("my-env")
+	require.True(t, ok, "built-in alias must be resolved in per-request pool overlay")
+	require.NotNil(t, aliased.Descriptor())
+	assert.Equal(t, "my-env", aliased.Descriptor().Name)
+	assert.True(t, overlay.Has("my-env"))
+}

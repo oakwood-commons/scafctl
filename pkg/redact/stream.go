@@ -40,6 +40,14 @@ func NewStreamWriter(w io.Writer, tracker *Tracker) *StreamWriter {
 // numeric scalars and strings shorter than MinSecretLength).
 // If w is nil, NewStreamWriterWithValues returns nil.
 func NewStreamWriterWithValues(w io.Writer, tracker *Tracker, sensitiveValues []any) *StreamWriter {
+	return NewStreamWriterWithMasksAndValues(w, tracker, false, sensitiveValues)
+}
+
+// NewStreamWriterWithMasksAndValues wraps w with chunk-boundary-safe secret
+// redaction combining dynamic tracker secrets, optional GitHub Actions
+// ::add-mask:: directives, and exact sensitive values.
+// If w is nil, NewStreamWriterWithMasksAndValues returns nil.
+func NewStreamWriterWithMasksAndValues(w io.Writer, tracker *Tracker, emitMasks bool, sensitiveValues []any) *StreamWriter {
 	if w == nil {
 		return nil
 	}
@@ -61,6 +69,7 @@ func NewStreamWriterWithValues(w io.Writer, tracker *Tracker, sensitiveValues []
 		shortTokens:    shortTokens,
 		maxShortLen:    maxShortLen,
 		hasShortMulti:  hasShortMulti,
+		emitMasks:      emitMasks,
 		atLineStart:    true,
 	}
 }

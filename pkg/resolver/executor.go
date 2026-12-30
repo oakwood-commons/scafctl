@@ -787,6 +787,26 @@ func (e *Executor) executeResolver(ctx context.Context, r *Resolver, phaseNum in
 		}
 	}
 
+	credState := &resolverCredState{}
+	rawSeedDeps := deps
+	if rawSeedDeps == nil {
+		rawSeedDeps = extractDependencies(r, nil)
+	}
+	if len(rawSeedDeps) > 0 {
+		sensSet, _ := ctx.Value(sensitiveResolversKey{}).(map[string]bool)
+		var depSensVals []any
+		for _, depName := range rawSeedDeps {
+			if depRes, ok := resolverCtx.GetResult(depName); ok && depRes != nil && depRes.Value != nil {
+				if depRes.CredentialBacked || sensSet[depName] {
+					depSensVals = append(depSensVals, depRes.Value)
+				}
+			}
+		}
+		if len(depSensVals) > 0 {
+			credState.seedSensitiveDependencyValues(depSensVals)
+		}
+	}
+
 	// Ensure result is stored even on early return
 	defer func() {
 		result.EndTime = time.Now()
@@ -835,12 +855,15 @@ func (e *Executor) executeResolver(ctx context.Context, r *Resolver, phaseNum in
 			resolverCtx.data.Delete("__failed_attempts")
 		}
 		if !r.Sensitive && result.Value != nil {
-			if scrubbedVal, scrubbed := scrubUnmarkedValue(runTracker, result.Value, false, recordUnmarkedWarning); scrubbed {
+			if scrubbedVal, scrubbed := scrubResolverUnmarkedValue(runTracker, result.Value, credState, false, recordUnmarkedWarning); scrubbed {
 				result.Value = scrubbedVal
 				result.CredentialBacked = true
 			}
 		}
 		if result.Error != nil {
+			if _, accumVals := credState.sensitiveOutputSnapshot(); len(accumVals) > 0 {
+				result.Error = redact.DisplayError(result.Error, accumVals, runTracker)
+			}
 			result.Error = runTracker.RedactError(result.Error)
 		}
 
@@ -893,7 +916,6 @@ func (e *Executor) executeResolver(ctx context.Context, r *Resolver, phaseNum in
 
 	runTracker := redact.FromContext(resolverContext)
 	resTracker := redact.NewChildTracker(runTracker)
-	credState := &resolverCredState{}
 	resolverContext = context.WithValue(redact.WithTracker(resolverContext, resTracker), resolverCredStateKey{}, credState)
 
 	// Check if this resolver has a mocked value (injected via WithMockedResolvers).
@@ -1044,7 +1066,7 @@ func (e *Executor) executeResolver(ctx context.Context, r *Resolver, phaseNum in
 				result.CredentialBacked = hadCred || runTracker.ContainsTracked(value)
 				result.Value = value
 			} else {
-				result.Value, result.CredentialBacked = scrubUnmarkedValue(runTracker, value, credState.valueShaperUsedCred.Load(), recordUnmarkedWarning)
+				result.Value, result.CredentialBacked = scrubResolverUnmarkedValue(runTracker, value, credState, credState.valueShaperUsedCred.Load(), recordUnmarkedWarning)
 			}
 			result.Status = ExecutionStatusFailed
 			result.Error = &ExecutionError{
@@ -1075,7 +1097,7 @@ func (e *Executor) executeResolver(ctx context.Context, r *Resolver, phaseNum in
 			runTracker.TrackValue(value)
 		}
 	} else {
-		value, result.CredentialBacked = scrubUnmarkedValue(runTracker, value, credState.valueShaperUsedCred.Load(), recordUnmarkedWarning)
+		value, result.CredentialBacked = scrubResolverUnmarkedValue(runTracker, value, credState, credState.valueShaperUsedCred.Load(), recordUnmarkedWarning)
 	}
 
 	// Type coercion on the final value (after resolve + optional transform)
@@ -1157,7 +1179,7 @@ func (e *Executor) executeResolver(ctx context.Context, r *Resolver, phaseNum in
 		if result.CredentialBacked {
 			runTracker.TrackValue(value)
 		}
-	} else if scrubbedVal, scrubbed := scrubUnmarkedValue(runTracker, value, false, recordUnmarkedWarning); scrubbed {
+	} else if scrubbedVal, scrubbed := scrubResolverUnmarkedValue(runTracker, value, credState, false, recordUnmarkedWarning); scrubbed {
 		value = scrubbedVal
 		result.CredentialBacked = true
 	}
@@ -1397,18 +1419,19 @@ func (e *Executor) executeResolvePhase(ctx context.Context, phase *ResolvePhase)
 			e.recordStepCredentialUsage(ctx, stepTracker, source.CallRef, source.Provider, source.Inputs, source.ForEach, err == nil)
 			providerCallCount += calls
 			if err != nil {
+				shouldFail, decideErr := e.effectiveShouldFail(ctx, source.ContinueOnError, err, source.OnError == ErrorBehaviorFail)
+				scrubbedErr := scrubResolverError(ctx, err)
 				lgr.V(1).Info("forEach source failed",
 					"source", i+1,
 					logKeyProvider, source.Provider,
-					"error", err)
-				shouldFail, decideErr := e.effectiveShouldFail(ctx, source.ContinueOnError, err, source.OnError == ErrorBehaviorFail)
+					"error", scrubbedErr)
 				if decideErr != nil {
-					return nil, providerCallCount, fmt.Errorf("source %d (%s) forEach: %w", i+1, source.Provider, decideErr)
+					return nil, providerCallCount, fmt.Errorf("source %d (%s) forEach: %w", i+1, source.Provider, scrubResolverError(ctx, decideErr))
 				}
 				if shouldFail {
-					return nil, providerCallCount, fmt.Errorf("source %d (%s) forEach failed: %w", i+1, source.Provider, err)
+					return nil, providerCallCount, fmt.Errorf("source %d (%s) forEach failed: %w", i+1, source.Provider, scrubbedErr)
 				}
-				lastErr = err
+				lastErr = scrubbedErr
 				continue
 			}
 			return result, providerCallCount, nil
@@ -1425,29 +1448,28 @@ func (e *Executor) executeResolvePhase(ctx context.Context, phase *ResolvePhase)
 		attemptDuration := time.Since(attemptStart)
 
 		if err != nil {
-			err = redact.FromContext(ctx).RedactError(err)
+			// Evaluate continueOnError against the unredacted step error first so
+			// expressions checking dependency values can recover; logs, telemetry,
+			// and attempt records always receive the scrubbed error.
+			shouldFail, decideErr := e.effectiveShouldFail(ctx, source.ContinueOnError, err, source.OnError == ErrorBehaviorFail)
+			scrubbedErr := scrubResolverError(ctx, err)
 			lgr.V(1).Info("provider failed",
 				"source", i+1,
 				logKeyProvider, source.Provider,
-				"error", err,
+				"error", scrubbedErr,
 				"onError", source.OnError,
 				"duration", attemptDuration)
 
 			// Track failed attempt
-			e.trackFailedAttempt(resolverCtx, source.Provider, "resolve", err, attemptDuration, string(source.OnError), i)
+			e.trackFailedAttempt(resolverCtx, source.Provider, "resolve", scrubbedErr, attemptDuration, string(source.OnError), i)
 
-			lastErr = err
+			lastErr = scrubbedErr
 
-			// Handle error behavior: resolve phase defaults to continue (fallback
-			// chain). continueOnError, when set, refines this: recover (try the next
-			// source) only when the condition is truthy for the thrown error; otherwise
-			// fail the resolver.
-			shouldFail, decideErr := e.effectiveShouldFail(ctx, source.ContinueOnError, err, source.OnError == ErrorBehaviorFail)
 			if decideErr != nil {
-				return nil, providerCallCount, fmt.Errorf("source %d (%s): %w", i+1, source.Provider, decideErr)
+				return nil, providerCallCount, fmt.Errorf("source %d (%s): %w", i+1, source.Provider, scrubResolverError(ctx, decideErr))
 			}
 			if shouldFail {
-				return nil, providerCallCount, fmt.Errorf("source %d (%s) failed: %w", i+1, source.Provider, err)
+				return nil, providerCallCount, fmt.Errorf("source %d (%s) failed: %w", i+1, source.Provider, scrubbedErr)
 			}
 
 			continue // Try next source
@@ -1516,17 +1538,18 @@ func (e *Executor) executeTransformPhase(ctx context.Context, phase *TransformPh
 			providerCallCount += calls
 			if err != nil {
 				shouldFail, decideErr := e.effectiveShouldFail(ctx, transform.ContinueOnError, err, transform.OnError != ErrorBehaviorContinue)
+				scrubbedErr := scrubResolverError(ctx, err)
 				if decideErr != nil {
-					return currentValue, providerCallCount, fmt.Errorf("step %d (%s) forEach: %w", i+1, transform.Provider, decideErr)
+					return currentValue, providerCallCount, fmt.Errorf("step %d (%s) forEach: %w", i+1, transform.Provider, scrubResolverError(ctx, decideErr))
 				}
 				if !shouldFail {
 					lgr.V(1).Info("forEach transform failed, continuing",
 						logKeyStep, i+1,
 						logKeyProvider, transform.Provider,
-						"error", err)
+						"error", scrubbedErr)
 					continue
 				}
-				return currentValue, providerCallCount, err
+				return currentValue, providerCallCount, scrubbedErr
 			}
 			currentValue = transformed
 			continue
@@ -1564,29 +1587,26 @@ func (e *Executor) executeTransformPhase(ctx context.Context, phase *TransformPh
 		attemptDuration := time.Since(attemptStart)
 
 		if err != nil {
-			err = redact.FromContext(ctx).RedactError(err)
+			shouldFail, decideErr := e.effectiveShouldFail(ctx, transform.ContinueOnError, err, transform.OnError != ErrorBehaviorContinue)
+			scrubbedErr := scrubResolverError(ctx, err)
 			lgr.V(1).Info("transform provider failed",
 				logKeyStep, i+1,
 				logKeyProvider, transform.Provider,
-				"error", err,
+				"error", scrubbedErr,
 				"onError", transform.OnError,
 				"duration", attemptDuration)
 
 			// Track failed attempt
-			e.trackFailedAttempt(resolverCtx, transform.Provider, "transform", err, attemptDuration, string(transform.OnError), i)
+			e.trackFailedAttempt(resolverCtx, transform.Provider, "transform", scrubbedErr, attemptDuration, string(transform.OnError), i)
 
-			// Handle error behavior. Transform defaults to fail; continueOnError, when
-			// set, refines this: recover (skip this step, keep the current value) only
-			// when the condition is truthy for the thrown error; otherwise fail.
-			shouldFail, decideErr := e.effectiveShouldFail(ctx, transform.ContinueOnError, err, transform.OnError != ErrorBehaviorContinue)
 			if decideErr != nil {
-				return currentValue, providerCallCount, fmt.Errorf("step %d (%s): %w", i+1, transform.Provider, decideErr)
+				return currentValue, providerCallCount, fmt.Errorf("step %d (%s): %w", i+1, transform.Provider, scrubResolverError(ctx, decideErr))
 			}
 			if !shouldFail {
 				continue // Skip this transform, keep current value
 			}
 
-			return currentValue, providerCallCount, fmt.Errorf("step %d (%s) failed: %w", i+1, transform.Provider, err)
+			return currentValue, providerCallCount, fmt.Errorf("step %d (%s) failed: %w", i+1, transform.Provider, scrubbedErr)
 		}
 
 		// Update current value for next transform
@@ -1709,7 +1729,7 @@ func (e *Executor) executeForEachTransform(ctx context.Context, transform *Provi
 				lgr.V(1).Info("forEach iteration failed",
 					logKeyStep, stepIndex+1,
 					"index", i,
-					"error", err)
+					"error", scrubResolverError(ctx, err))
 			} else {
 				results[i] = result
 			}
@@ -1870,7 +1890,7 @@ func (e *Executor) executeForEachSource(ctx context.Context, source *ProviderSou
 				lgr.V(1).Info("forEach iteration failed",
 					"source", sourceIndex+1,
 					"index", i,
-					"error", err)
+					"error", scrubResolverError(ctx, err))
 			} else {
 				results[i] = result
 			}
@@ -2171,11 +2191,12 @@ func (e *Executor) evaluateValidationRule(ctx context.Context, ruleIndex int, se
 		}
 	}
 
-	// Redact message if sensitive, or scrub tracked credentials otherwise
+	// Redact message if sensitive, or scrub tracked/seeded credentials otherwise
+	err = scrubResolverError(ctx, err)
 	if sensitive {
 		message = "[REDACTED]"
 	} else {
-		message = redact.FromContext(ctx).RedactString(message)
+		message = scrubResolverError(ctx, errors.New(message)).Error()
 	}
 
 	return 1, &ValidationFailure{
@@ -2260,11 +2281,22 @@ func invokeResolverProvider(ctx context.Context, prov provider.Provider, inputs 
 		tracker = redact.NewTracker()
 		ctx = redact.WithTracker(ctx, tracker)
 	}
-	execCtx, flushStreams := provider.WrapRedactingIOStreams(ctx, tracker, prov)
+	var accumVals []any
+	if cs, _ := ctx.Value(resolverCredStateKey{}).(*resolverCredState); cs != nil {
+		_, accumVals = cs.sensitiveOutputSnapshot()
+	}
+	execCtx, flushStreams := provider.WrapRedactingIOStreamsWithValues(ctx, tracker, prov, accumVals)
+	execCtx, sensState := provider.WithSensitiveOutputRecorder(execCtx)
 
 	startTime := time.Now()
 	output, err := prov.Execute(execCtx, inputs)
 	flushStreams()
+	sens, sensVals := sensState.Snapshot()
+	if sens {
+		if cs, _ := ctx.Value(resolverCredStateKey{}).(*resolverCredState); cs != nil {
+			cs.recordSensitiveOutput(sensVals)
+		}
+	}
 	executionDuration := time.Since(startTime)
 	if desc := prov.Descriptor(); desc != nil && desc.Name != "" {
 		provVersion := provider.ResolvedVersionFromContext(ctx)
@@ -2273,8 +2305,11 @@ func invokeResolverProvider(ctx context.Context, prov provider.Provider, inputs 
 		}
 		provider.GlobalMetrics.RecordWithVersion(ctx, desc.Name, provVersion, executionDuration, err == nil && output != nil)
 	}
+	// Preserve raw step errors so internal continueOnError conditions can inspect
+	// them; callers scrub errors via scrubResolverError before logging,
+	// recording attempts, or returning publicly.
 	if err != nil {
-		return nil, tracker.RedactError(err)
+		return nil, err
 	}
 	if output == nil {
 		return nil, fmt.Errorf("provider returned nil output")
@@ -2283,6 +2318,19 @@ func invokeResolverProvider(ctx context.Context, prov provider.Provider, inputs 
 	scrubbed.Warnings = tracker.RedactSlice(scrubbed.Warnings)
 	scrubbed.Metadata = tracker.RedactMap(scrubbed.Metadata)
 	return &scrubbed, nil
+}
+
+func scrubResolverError(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	tracker := redact.FromContext(ctx)
+	if cs, _ := ctx.Value(resolverCredStateKey{}).(*resolverCredState); cs != nil {
+		if _, accumVals := cs.sensitiveOutputSnapshot(); len(accumVals) > 0 {
+			err = redact.DisplayError(err, accumVals, tracker)
+		}
+	}
+	return tracker.RedactError(err)
 }
 
 // trackFailedAttempt records a failed provider attempt in the current resolver's execution result
@@ -2475,8 +2523,102 @@ type resolvedProviderSnapshot struct {
 }
 
 type resolverCredState struct {
-	hadCredential, valueShaperUsedCred atomic.Bool
-	lastResolveProvider                atomic.Pointer[resolvedProviderSnapshot]
+	hadCredential, valueShaperUsedCred, outputSensitive atomic.Bool
+	lastResolveProvider                                 atomic.Pointer[resolvedProviderSnapshot]
+	sensMu                                              sync.Mutex
+	depSensitiveValues                                  []any
+	sensitiveValues                                     []any
+}
+
+func appendUniqueSensitiveValues(dst, incoming []any) []any {
+	if len(incoming) == 0 {
+		return dst
+	}
+	seenComp := make(map[any]struct{}, len(dst))
+	for _, existing := range dst {
+		if existing == nil {
+			continue
+		}
+		if rv := reflect.ValueOf(existing); rv.IsValid() && rv.Comparable() {
+			seenComp[existing] = struct{}{}
+		}
+	}
+	for _, val := range incoming {
+		if val == nil {
+			continue
+		}
+		if rv := reflect.ValueOf(val); rv.IsValid() && rv.Comparable() {
+			if _, ok := seenComp[val]; ok {
+				continue
+			}
+			seenComp[val] = struct{}{}
+			dst = append(dst, val)
+			continue
+		}
+		dup := false
+		for _, existing := range dst {
+			if reflect.DeepEqual(existing, val) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			dst = append(dst, val)
+		}
+	}
+	return dst
+}
+
+func (cs *resolverCredState) seedSensitiveDependencyValues(values []any) {
+	if cs == nil || len(values) == 0 {
+		return
+	}
+	cs.sensMu.Lock()
+	defer cs.sensMu.Unlock()
+	cs.depSensitiveValues = appendUniqueSensitiveValues(cs.depSensitiveValues, values)
+}
+
+func (cs *resolverCredState) recordSensitiveOutput(values []any) {
+	if cs == nil {
+		return
+	}
+	cs.hadCredential.Store(true)
+	cs.outputSensitive.Store(true)
+	if len(values) == 0 {
+		return
+	}
+	cs.sensMu.Lock()
+	defer cs.sensMu.Unlock()
+	cs.sensitiveValues = appendUniqueSensitiveValues(cs.sensitiveValues, values)
+}
+
+func (cs *resolverCredState) sensitiveOutputSnapshot() (bool, []any) {
+	if cs == nil {
+		return false, nil
+	}
+	cs.sensMu.Lock()
+	defer cs.sensMu.Unlock()
+	out := appendUniqueSensitiveValues(nil, cs.depSensitiveValues)
+	out = appendUniqueSensitiveValues(out, cs.sensitiveValues)
+	return cs.outputSensitive.Load(), out
+}
+
+func (cs *resolverCredState) recordedSensitiveSnapshot() (bool, []any) {
+	if cs == nil {
+		return false, nil
+	}
+	cs.sensMu.Lock()
+	defer cs.sensMu.Unlock()
+	return cs.outputSensitive.Load(), append([]any(nil), cs.sensitiveValues...)
+}
+
+func (cs *resolverCredState) depSensitiveSnapshot() []any {
+	if cs == nil {
+		return nil
+	}
+	cs.sensMu.Lock()
+	defer cs.sensMu.Unlock()
+	return append([]any(nil), cs.depSensitiveValues...)
 }
 
 func (cs *resolverCredState) recordExecutedProvider(name, version, source string) {
@@ -2641,6 +2783,22 @@ func (e *Executor) recordStepCredentialUsage(ctx context.Context, stepTracker *r
 	}
 }
 
+func scrubResolverUnmarkedValue(runTracker *redact.Tracker, value any, credState *resolverCredState, valueShaperUsedCred bool, warn func(*redact.Tracker)) (any, bool) {
+	outputSensitive, sensVals := credState.sensitiveOutputSnapshot()
+	if scrubbedFE, hasFE := redactForEachResultsWithValues(runTracker, sensVals, value); hasFE {
+		warn(runTracker)
+		return scrubbedFE, true
+	}
+	if len(sensVals) > 0 && value != nil {
+		masked := redact.DisplayAny(value, sensVals, runTracker)
+		if !redact.ValueEqual(masked, value) {
+			warn(runTracker)
+			return masked, true
+		}
+	}
+	return scrubUnmarkedValue(runTracker, value, valueShaperUsedCred || outputSensitive, warn)
+}
+
 func scrubUnmarkedValue(runTracker *redact.Tracker, value any, valueShaperUsedCred bool, warn func(*redact.Tracker)) (any, bool) {
 	scrubbedFE, hasTrackedFE := redactForEachResults(runTracker, value)
 	containsTracked := hasTrackedFE || runTracker.ContainsTracked(value)
@@ -2660,8 +2818,26 @@ func scrubUnmarkedValue(runTracker *redact.Tracker, value any, valueShaperUsedCr
 }
 
 func redactForEachResults(t *redact.Tracker, value any) (any, bool) {
+	return redactForEachResultsWithValues(t, nil, value)
+}
+
+func maskForEachValue(v any, sensVals []any, t *redact.Tracker) (any, bool) {
+	if v == nil {
+		return nil, false
+	}
+	masked := redact.DisplayAny(v, sensVals, t)
+	if reflect.DeepEqual(masked, v) || redact.ValueEqual(masked, v) {
+		return v, false
+	}
+	return masked, true
+}
+
+func redactForEachResultsWithValues(t *redact.Tracker, sensVals []any, value any) (any, bool) {
 	arr, ok := value.([]any)
-	if !ok || len(arr) == 0 || t == nil || t.Count() == 0 {
+	if !ok || len(arr) == 0 {
+		return value, false
+	}
+	if len(sensVals) == 0 && (t == nil || t.Count() == 0) {
 		return value, false
 	}
 	if _, isFE := arr[0].(ForEachIterationResult); !isFE {
@@ -2672,18 +2848,46 @@ func redactForEachResults(t *redact.Tracker, value any) (any, bool) {
 	for i, elem := range arr {
 		it, ok := elem.(ForEachIterationResult)
 		if !ok {
-			out[i] = t.RedactAny(elem)
-			found = found || t.ContainsTracked(elem)
+			if len(sensVals) > 0 {
+				maskedElem, changed := maskForEachValue(elem, sensVals, t)
+				out[i] = maskedElem
+				found = found || changed
+			} else {
+				out[i] = t.RedactAny(elem)
+				found = found || t.ContainsTracked(elem)
+			}
 			continue
 		}
-		if t.ContainsTracked(it.Error) || t.ContainsTracked(it.Data) || t.ContainsTracked(it.Item) {
+		if len(sensVals) == 0 {
+			if t.ContainsTracked(it.Error) || t.ContainsTracked(it.Data) || t.ContainsTracked(it.Item) {
+				found = true
+			}
+			out[i] = ForEachIterationResult{
+				Index: it.Index,
+				Data:  t.RedactAny(it.Data),
+				Error: t.RedactString(it.Error),
+				Item:  t.RedactAny(it.Item),
+			}
+			continue
+		}
+		maskedData, dataChanged := maskForEachValue(it.Data, sensVals, t)
+		maskedItem, itemChanged := maskForEachValue(it.Item, sensVals, t)
+		maskedErr := it.Error
+		errChanged := false
+		if it.Error != "" {
+			if s, ok := redact.DisplayAny(it.Error, sensVals, t).(string); ok && s != it.Error {
+				maskedErr = s
+				errChanged = true
+			}
+		}
+		if dataChanged || itemChanged || errChanged {
 			found = true
 		}
 		out[i] = ForEachIterationResult{
 			Index: it.Index,
-			Data:  t.RedactAny(it.Data),
-			Error: t.RedactString(it.Error),
-			Item:  t.RedactAny(it.Item),
+			Data:  maskedData,
+			Error: maskedErr,
+			Item:  maskedItem,
 		}
 	}
 	if !found {

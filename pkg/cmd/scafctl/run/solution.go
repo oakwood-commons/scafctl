@@ -615,9 +615,7 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 		return o.exitWithCode(ctx, fmt.Errorf("failed to parse positional parameters: %w", err), exitcode.ValidationFailed)
 	}
 
-	allParams := make([]string, 0, len(o.ResolverParams)+len(extraParsed))
-	allParams = append(allParams, o.ResolverParams...)
-	allParams = append(allParams, extraParsed...)
+	allParams := slices.Concat(o.ResolverParams, extraParsed)
 
 	// Parse resolver parameters (pass stdin for @- support)
 	var stdinReader io.Reader
@@ -967,6 +965,7 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 		defer liveRenderer.Stop()
 	}
 	actionCtx = action.WithDisplayTracker(actionCtx, displayTracker)
+	actionCtx = action.WithDisplayValues(actionCtx, o.humanDisplaySensitiveValues())
 
 	// Build execution metadata before constructing the action executor so it can be
 	// injected as __execution into action when conditions and provider inputs,
@@ -1404,7 +1403,7 @@ func buildDryRunPlanAction(act dryrun.WhatIfAction, displayPhase int) map[string
 		m["when"] = act.When
 	}
 
-	deps := make([]any, 0, len(act.Dependencies)+len(act.CrossSectionRefs))
+	deps := make([]any, 0, len(act.Dependencies))
 	for _, d := range act.Dependencies {
 		deps = append(deps, d)
 	}
@@ -2406,8 +2405,6 @@ func (o *SolutionOptions) redactActionTestData(ctx context.Context, data map[str
 // redactTreeDisplayData returns a display-only copy of data with tracked
 // credentials and sensitive resolver outputs masked by redact.RedactedPlaceholder.
 func (o *SolutionOptions) redactTreeDisplayData(ctx context.Context, data any) any {
-	combined := make([]any, 0, len(o.sensitiveValues)+len(o.credentialValues))
-	combined = append(combined, o.sensitiveValues...)
-	combined = append(combined, o.credentialValues...)
+	combined := slices.Concat(o.sensitiveValues, o.credentialValues)
 	return execute.RedactDisplayValue(data, combined, redact.FromContext(ctx))
 }

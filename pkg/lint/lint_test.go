@@ -2341,6 +2341,34 @@ func TestLintBundlePlugins_AuthHandlerNotWarned(t *testing.T) {
 	assert.Empty(t, findings, "auth handler with builtin name should not trigger warning")
 }
 
+func TestLintBundlePlugins_RepatriatedLocalBuiltinsAreInfo(t *testing.T) {
+	sol := &solution.Solution{
+		APIVersion: "scafctl.io/v1",
+		Kind:       "Solution",
+		Metadata:   solution.Metadata{Name: "test"},
+		Spec:       solution.Spec{Resolvers: map[string]*resolver.Resolver{"a": {Type: "string", Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "static"}}}}}},
+		Bundle: solution.Bundle{
+			Plugins: []solution.PluginDependency{
+				{Name: "env", Kind: solution.PluginKindProvider, Version: "latest"},
+				{Name: "metadata", Kind: solution.PluginKindProvider, Version: "latest"},
+				{Name: "directory", Kind: solution.PluginKindProvider, Version: "latest"},
+				{Name: "secret", Kind: solution.PluginKindProvider, Version: "latest"},
+				{Name: "sleep", Kind: solution.PluginKindProvider, Version: "latest"},
+			},
+		},
+	}
+	reg := provider.NewRegistry()
+	_ = reg.Register(newFakeProvider("static", nil))
+
+	result := Solution(sol, "test.yaml", reg)
+	findings := filterFindingsByRule(result, "builtin-in-bundle-plugins")
+	require.Len(t, findings, 5)
+	for _, f := range findings {
+		assert.Equal(t, SeverityInfo, f.Severity)
+	}
+	assert.Equal(t, 0, result.WarnCount)
+}
+
 func TestLintState_ProviderWithoutCapabilityState(t *testing.T) {
 	sol := &solution.Solution{
 		APIVersion: "scafctl.io/v1",

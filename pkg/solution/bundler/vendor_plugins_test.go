@@ -857,10 +857,10 @@ func TestVendorAllPlugins_ShortNameChainResolutionAndScoping(t *testing.T) {
 	t.Parallel()
 
 	// Chain order: local (miss) -> corp (miss) -> official (multi-platform hit) -> mirror (also has exec, must not be touched).
-	local := notFoundInCatalog(catalog.LocalCatalogName, "directory")
-	corp := notFoundInCatalog("corp", "directory")
-	official := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "directory", "0.3.0")
-	mirror := newFakeRemoteSource("mirror", "ghcr.io/mirror", "directory", "0.3.0")
+	local := notFoundInCatalog(catalog.LocalCatalogName, "hcl")
+	corp := notFoundInCatalog("corp", "hcl")
+	official := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "hcl", "0.3.0")
+	mirror := newFakeRemoteSource("mirror", "ghcr.io/mirror", "hcl", "0.3.0")
 	mirror.digestByPlat = map[string]string{
 		"linux/amd64":  "sha256:wrong-mirror-linux",
 		"darwin/arm64": "sha256:wrong-mirror-darwin",
@@ -868,7 +868,7 @@ func TestVendorAllPlugins_ShortNameChainResolutionAndScoping(t *testing.T) {
 
 	var verifiedRefs []string
 	dep := solution.PluginDependency{
-		Name:    "directory",
+		Name:    "hcl",
 		Kind:    solution.PluginKindProvider,
 		Version: "^0.1.0",
 	}
@@ -883,7 +883,7 @@ func TestVendorAllPlugins_ShortNameChainResolutionAndScoping(t *testing.T) {
 		Platform:      "linux/amd64",
 		VerifySignature: func(_ context.Context, kind catalog.ArtifactKind, name, imageRef string) (*LockPluginSignature, error) {
 			assert.Equal(t, catalog.ArtifactKindProvider, kind)
-			assert.Equal(t, "directory", name)
+			assert.Equal(t, "hcl", name)
 			verifiedRefs = append(verifiedRefs, imageRef)
 			return &LockPluginSignature{Issuer: "https://token.actions.githubusercontent.com", Identity: "official-ci"}, nil
 		},
@@ -903,9 +903,9 @@ func TestVendorAllPlugins_ShortNameChainResolutionAndScoping(t *testing.T) {
 	assert.Zero(t, mirror.platCalls)
 	assert.Zero(t, mirror.digestCalls)
 
-	assert.Equal(t, []string{"ghcr.io/oakwood-commons/providers/directory@sha256:manifest-official"}, verifiedRefs)
+	assert.Equal(t, []string{"ghcr.io/oakwood-commons/providers/hcl@sha256:manifest-official"}, verifiedRefs)
 	assert.Equal(t, LockPlugin{
-		Name:       "directory",
+		Name:       "hcl",
 		Kind:       "provider",
 		Version:    "0.3.0",
 		Constraint: "^0.1.0",
@@ -1528,7 +1528,7 @@ func TestVendorAllPlugins_LiveAndCachedRemoteImageRef(t *testing.T) {
 	t.Parallel()
 
 	reg := newMinimalOCIRegistry()
-	idxDigest := reg.seedMultiPlatformProvider(t, "scafctl", "directory", "0.2.0", map[string][]byte{
+	idxDigest := reg.seedMultiPlatformProvider(t, "scafctl", "hcl", "0.2.0", map[string][]byte{
 		"linux/amd64":  []byte("dir-linux"),
 		"darwin/arm64": []byte("dir-darwin"),
 	})
@@ -1548,8 +1548,8 @@ func TestVendorAllPlugins_LiveAndCachedRemoteImageRef(t *testing.T) {
 	pf, err := catalog.BuildPluginFetcher(cfg, nil, logr.Discard(), catalog.WithLocalCatalog(local))
 	require.NoError(t, err)
 
-	dep := solution.PluginDependency{Name: "directory", Kind: solution.PluginKindProvider, Version: "0.2.0"}
-	wantImageRef := host + "/scafctl/providers/directory@" + idxDigest
+	dep := solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider, Version: "0.2.0"}
+	wantImageRef := host + "/scafctl/providers/hcl@" + idxDigest
 
 	// 1. Live remote lookup: must pass non-empty ImageRef to VerifySignature.
 	var liveRef string
@@ -1559,7 +1559,7 @@ func TestVendorAllPlugins_LiveAndCachedRemoteImageRef(t *testing.T) {
 		Platform:        "linux/amd64",
 		VerifySignature: func(_ context.Context, kind catalog.ArtifactKind, name, imageRef string) (*LockPluginSignature, error) {
 			assert.Equal(t, catalog.ArtifactKindProvider, kind)
-			assert.Equal(t, "directory", name)
+			assert.Equal(t, "hcl", name)
 			liveRef = imageRef
 			return &LockPluginSignature{Issuer: "https://issuer.example", Identity: "live"}, nil
 		},
@@ -1577,7 +1577,7 @@ func TestVendorAllPlugins_LiveAndCachedRemoteImageRef(t *testing.T) {
 	require.NoError(t, err)
 	_, err = remoteCat.CopyToLocal(t.Context(), catalog.Reference{
 		Kind:    catalog.ArtifactKindProvider,
-		Name:    "directory",
+		Name:    "hcl",
 		Version: semver.MustParse("0.2.0"),
 	}, local, catalog.CopyOptions{})
 	require.NoError(t, err)
@@ -1590,7 +1590,7 @@ func TestVendorAllPlugins_LiveAndCachedRemoteImageRef(t *testing.T) {
 		Platform:        "linux/amd64",
 		VerifySignature: func(_ context.Context, kind catalog.ArtifactKind, name, imageRef string) (*LockPluginSignature, error) {
 			assert.Equal(t, catalog.ArtifactKindProvider, kind)
-			assert.Equal(t, "directory", name)
+			assert.Equal(t, "hcl", name)
 			cachedRef = imageRef
 			return &LockPluginSignature{Issuer: "https://issuer.example", Identity: "cached"}, nil
 		},
@@ -1605,7 +1605,7 @@ func TestVendorAllPlugins_LiveAndCachedRemoteImageRef(t *testing.T) {
 	// 3. Replaying that signed lock entry under a tightened policy must reverify
 	//    against the cached OCI ImageRef and fail closed when the signer is rejected.
 	existingLock := &LockFile{Plugins: cachedRes.ResolvedPlugins}
-	constraintDep := solution.PluginDependency{Name: "directory", Kind: solution.PluginKindProvider, Version: "^0.2.0"}
+	constraintDep := solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider, Version: "^0.2.0"}
 	var replayRef string
 	_, err = VendorAllPlugins(testContext(), []solution.PluginDependency{constraintDep}, existingLock, VendorAllPluginsOptions{
 		CatalogResolver: catalogindex.FromCatalogs(pf.Catalogs()),
@@ -1613,7 +1613,7 @@ func TestVendorAllPlugins_LiveAndCachedRemoteImageRef(t *testing.T) {
 		Platform:        "linux/amd64",
 		VerifySignature: func(_ context.Context, kind catalog.ArtifactKind, name, imageRef string) (*LockPluginSignature, error) {
 			assert.Equal(t, catalog.ArtifactKindProvider, kind)
-			assert.Equal(t, "directory", name)
+			assert.Equal(t, "hcl", name)
 			replayRef = imageRef
 			return nil, errors.New("signer rejected by tightened policy")
 		},
@@ -1769,6 +1769,39 @@ func TestVendorAllPlugins_BuildPlatformNotPublished(t *testing.T) {
 			assert.Contains(t, err.Error(), `no content digest resolved for build platform "windows/amd64"`)
 		})
 	}
+}
+
+func TestVendorAllPlugins_SkipsBuiltinAndRespectsExplicitSource(t *testing.T) {
+	t.Parallel()
+
+	local := newFakeLocal()
+	remote := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "exec", "1.2.3")
+
+	res, err := VendorAllPlugins(testContext(), []solution.PluginDependency{
+		{Name: "env", Kind: solution.PluginKindProvider, Version: "latest"},
+		{Name: "my-env", Kind: solution.PluginKindProvider, Source: &solution.PluginSource{Artifact: "env"}},
+		{Name: "exec", Kind: solution.PluginKindProvider, Version: "^1.0.0"},
+	}, nil, VendorAllPluginsOptions{
+		CatalogResolver: newTestAliasResolver("official", "oci://ghcr.io/oakwood-commons"),
+		PluginFetcher:   mustPluginFetcher(t, local, remote),
+		Platform:        "linux/amd64",
+	})
+	require.NoError(t, err)
+	require.Len(t, res.ResolvedPlugins, 1)
+	assert.Equal(t, "exec", res.ResolvedPlugins[0].Name)
+	assert.Equal(t, "1.2.3", res.ResolvedPlugins[0].Version)
+
+	// Explicitly sourced built-in (Built: true) is NOT skipped as an unsourced built-in.
+	builtRes, err := VendorAllPlugins(testContext(), []solution.PluginDependency{
+		{Name: "env", Kind: solution.PluginKindProvider, Version: "^1.0.0", Source: &solution.PluginSource{Built: true}},
+	}, nil, VendorAllPluginsOptions{
+		PluginFetcher: mustPluginFetcher(t, local, remote),
+		Platform:      "linux/amd64",
+	})
+	require.NoError(t, err)
+	require.Len(t, builtRes.ResolvedPlugins, 1)
+	assert.Equal(t, "env", builtRes.ResolvedPlugins[0].Name)
+	assert.True(t, builtRes.ResolvedPlugins[0].IsBuilt())
 }
 
 func TestLockSourceFor(t *testing.T) {

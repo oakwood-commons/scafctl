@@ -268,8 +268,8 @@ func TestHandleListOfficialProviders(t *testing.T) {
 			names[i] = item.Name
 		}
 		assert.Equal(t, "cosign", names[0])
-		assert.Contains(t, names, "oci")
-		assert.Equal(t, "sleep", names[len(names)-1])
+		assert.Contains(t, names, "github")
+		assert.Equal(t, "oci", names[len(names)-1])
 
 		// Verify structure
 		for _, item := range items {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"slices"
 	"text/template"
 
 	sdkprovider "github.com/oakwood-commons/scafctl-plugin-sdk/provider"
@@ -409,20 +410,84 @@ func IsFallbackIOStreams(ctx context.Context) bool {
 	return v
 }
 
+const (
+	streamSensitiveValuesKey scafctlContextKey = "scafctl.provider.streamSensitiveValues"
+	errorSensitiveValuesKey  scafctlContextKey = "scafctl.provider.errorSensitiveValues"
+)
+
+// WithStreamSensitiveValues attaches exact sensitive values (including short
+// scalars below redact.MinSecretLength) to ctx so WrapRedactingIOStreams and
+// WrapDirectiveAlignedRedactingIOStreams mask them on live and fallback writes.
+func WithStreamSensitiveValues(ctx context.Context, values []any) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(values) == 0 {
+		return ctx
+	}
+	cp := append([]any(nil), values...)
+	return context.WithValue(ctx, streamSensitiveValuesKey, cp)
+}
+
+// StreamSensitiveValuesFromContext returns exact sensitive values attached to
+// ctx for stream redaction, if any.
+func StreamSensitiveValuesFromContext(ctx context.Context) []any {
+	if ctx == nil {
+		return nil
+	}
+	vals, _ := ctx.Value(streamSensitiveValuesKey).([]any)
+	return vals
+}
+
+// WithErrorSensitiveValues attaches exact sensitive values (including short
+// scalars below redact.MinSecretLength) to ctx so provider error messages and
+// telemetry spans remain redacted even when stream masking is suppressed.
+func WithErrorSensitiveValues(ctx context.Context, values []any) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(values) == 0 {
+		return ctx
+	}
+	cp := append([]any(nil), values...)
+	return context.WithValue(ctx, errorSensitiveValuesKey, cp)
+}
+
+// ErrorSensitiveValuesFromContext returns exact sensitive values attached to
+// ctx for provider error and telemetry redaction, if any.
+func ErrorSensitiveValuesFromContext(ctx context.Context) []any {
+	if ctx == nil {
+		return nil
+	}
+	vals, _ := ctx.Value(errorSensitiveValuesKey).([]any)
+	return vals
+}
+
 // WrapRedactingIOStreams ensures that whenever credentials are tracked in
 // tracker (or prov implements DynamicCredentialStreamingProvider), ctx carries
 // non-nil Out and ErrOut StreamWriters backed by tracker. It returns the
 // derived context and an idempotent flush function.
 func WrapRedactingIOStreams(ctx context.Context, tracker *redact.Tracker, prov any) (context.Context, func()) {
+	return WrapRedactingIOStreamsWithValues(ctx, tracker, prov, nil)
+}
+
+// WrapRedactingIOStreamsWithValues behaves like WrapRedactingIOStreams while also
+// masking exact sensitiveValues (including short secrets below MinSecretLength)
+// across provider stdout and stderr streams.
+func WrapRedactingIOStreamsWithValues(ctx context.Context, tracker *redact.Tracker, prov any, sensitiveValues []any) (context.Context, func()) {
 	noop := func() {}
-	if tracker == nil {
+	if ctxVals := StreamSensitiveValuesFromContext(ctx); len(ctxVals) > 0 {
+		sensitiveValues = slices.Concat(ctxVals, sensitiveValues)
+	}
+	if tracker == nil && len(sensitiveValues) == 0 {
 		return ctx, noop
 	}
 	forceWrap := false
 	if dyn, ok := prov.(DynamicCredentialStreamingProvider); ok && dyn.UsesDynamicHostCredentials() {
 		forceWrap = true
 	}
-	if !forceWrap && tracker.Count() == 0 {
+	hasValues := len(sensitiveValues) > 0
+	if !forceWrap && !hasValues && (tracker == nil || tracker.Count() == 0) {
 		return ctx, noop
 	}
 
@@ -435,9 +500,13 @@ func WrapRedactingIOStreams(ctx context.Context, tracker *redact.Tracker, prov a
 			target = fbOut
 		}
 		if existing, ok := target.(*redact.StreamWriter); ok {
-			return existing
+			if !hasValues {
+				return existing
+			}
+			outSW = redact.NewStreamWriterWithValues(existing, tracker, sensitiveValues)
+			return outSW
 		}
-		outSW = redact.NewStreamWriterWithMasks(target, tracker, emitMasks)
+		outSW = redact.NewStreamWriterWithMasksAndValues(target, tracker, emitMasks, sensitiveValues)
 		return outSW
 	}
 	wrapErr := func(target io.Writer) io.Writer {
@@ -445,9 +514,13 @@ func WrapRedactingIOStreams(ctx context.Context, tracker *redact.Tracker, prov a
 			target = fbErr
 		}
 		if existing, ok := target.(*redact.StreamWriter); ok {
-			return existing
+			if !hasValues {
+				return existing
+			}
+			errSW = redact.NewStreamWriterWithValues(existing, tracker, sensitiveValues)
+			return errSW
 		}
-		errSW = redact.NewStreamWriter(target, tracker)
+		errSW = redact.NewStreamWriterWithValues(target, tracker, sensitiveValues)
 		return errSW
 	}
 

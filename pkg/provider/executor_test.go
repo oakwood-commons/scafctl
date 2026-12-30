@@ -14,6 +14,9 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 // mockExecutableProvider is a provider that can be executed for testing.
@@ -1148,4 +1151,111 @@ func TestCapturedStreamSink_AndMergeIntoData(t *testing.T) {
 	existing := map[string]any{"stdout": []string{"structured"}, "stderr": "kept\n"}
 	assert.Equal(t, existing, logs.MergeIntoData(existing))
 	assert.Equal(t, "scalar", logs.MergeIntoData("scalar"))
+}
+
+func TestExecutor_Execute_MasksInheritedStreamSensitiveValuesInErrorAndTelemetry(t *testing.T) {
+	spanRecorder := tracetest.NewSpanRecorder()
+	prevTP := otel.GetTracerProvider()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spanRecorder))
+	otel.SetTracerProvider(tp)
+	defer func() {
+		_ = tp.Shutdown(context.Background())
+		otel.SetTracerProvider(prevTP)
+	}()
+
+	executor := NewExecutor()
+	p := &mockExecutableProvider{
+		descriptor: &Descriptor{
+			Name:         "file-missing-err",
+			APIVersion:   "v1",
+			Version:      semver.MustParse("1.0.0"),
+			Description:  "Mock failing file provider",
+			Schema:       schemahelper.ObjectSchema(nil, map[string]*jsonschema.Schema{"path": schemahelper.StringProp("Path")}),
+			Capabilities: []Capability{CapabilityAction},
+			OutputSchemas: map[Capability]*jsonschema.Schema{
+				CapabilityAction: schemahelper.ObjectSchema([]string{"success"}, map[string]*jsonschema.Schema{
+					"success": schemahelper.BoolProp("Success"),
+				}),
+			},
+		},
+		executeFunc: func(_ context.Context, input any) (*Output, error) {
+			in, _ := input.(map[string]any)
+			return nil, fmt.Errorf("open %s: no such file or directory", in["path"])
+		},
+	}
+
+	ctx := WithStreamSensitiveValues(
+		redact.WithSuppressGitHubActionsMasks(WithExecutionMode(context.Background(), CapabilityAction)),
+		[]any{"123"},
+	)
+
+	_, err := executor.Execute(ctx, p, map[string]any{"path": "/var/data/123.txt"})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "123")
+	assert.Contains(t, err.Error(), redact.RedactedPlaceholder)
+
+	for _, sp := range spanRecorder.Ended() {
+		assert.NotContains(t, sp.Status().Description, "123")
+		for _, attr := range sp.Attributes() {
+			assert.NotContains(t, fmt.Sprint(attr.Value.AsInterface()), "123")
+		}
+		for _, ev := range sp.Events() {
+			for _, attr := range ev.Attributes {
+				assert.NotContains(t, fmt.Sprint(attr.Value.AsInterface()), "123")
+			}
+		}
+	}
+}
+
+func TestExecutor_Execute_MasksInheritedSensitiveValuesInValidationAndDecodeErrors(t *testing.T) {
+	spanRecorder := tracetest.NewSpanRecorder()
+	prevTP := otel.GetTracerProvider()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spanRecorder))
+	otel.SetTracerProvider(tp)
+	defer func() {
+		_ = tp.Shutdown(context.Background())
+		otel.SetTracerProvider(prevTP)
+	}()
+
+	executor := NewExecutor()
+	p := &mockExecutableProvider{
+		descriptor: &Descriptor{
+			Name:        "enum-check",
+			APIVersion:  "v1",
+			Version:     semver.MustParse("1.0.0"),
+			Description: "Enum schema check",
+			Schema: schemahelper.ObjectSchema([]string{"operation"}, map[string]*jsonschema.Schema{
+				"operation": schemahelper.StringProp("Operation", schemahelper.WithEnum("read", "write")),
+			}),
+			Capabilities: []Capability{CapabilityAction},
+			OutputSchemas: map[Capability]*jsonschema.Schema{
+				CapabilityAction: schemahelper.ObjectSchema([]string{"success"}, map[string]*jsonschema.Schema{
+					"success": schemahelper.BoolProp("Success"),
+				}),
+			},
+		},
+	}
+
+	ctx := WithErrorSensitiveValues(
+		redact.WithSuppressGitHubActionsMasks(WithExecutionMode(context.Background(), CapabilityAction)),
+		[]any{"123"},
+	)
+
+	_, err := executor.Execute(ctx, p, map[string]any{"operation": "123"})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "123")
+	assert.Contains(t, err.Error(), redact.RedactedPlaceholder)
+	assert.Contains(t, redact.UnredactedErrorMessage(err), "123")
+
+	for _, sp := range spanRecorder.Ended() {
+		assert.NotContains(t, sp.Status().Description, "123")
+		for _, attr := range sp.Attributes() {
+			assert.NotContains(t, fmt.Sprint(attr.Value.AsInterface()), "123")
+		}
+		for _, ev := range sp.Events() {
+			for _, attr := range ev.Attributes {
+				assert.NotContains(t, fmt.Sprint(attr.Value.AsInterface()), "123")
+			}
+		}
+	}
 }

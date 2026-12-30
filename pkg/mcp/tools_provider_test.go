@@ -2133,7 +2133,8 @@ func TestHandleListProviders_DedupSourceAndCapabilityFilter(t *testing.T) {
 		assert.Equal(t, 1, counts["exec"], "unloaded official provider exec should match action capability")
 		assert.Equal(t, "official", sources["exec"])
 		assert.Equal(t, 1, counts["git"], "unloaded official provider git should match action capability")
-		assert.Zero(t, counts["env"], "official provider env does not support action")
+		assert.Zero(t, counts["env"], "built-in provider env does not support action")
+		assert.Zero(t, counts["identity"], "official provider identity does not support action")
 		assert.Zero(t, counts["hcl"], "official provider hcl does not support action")
 	})
 

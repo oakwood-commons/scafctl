@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
+	"github.com/oakwood-commons/scafctl/pkg/redact"
 )
 
 // Error type constants for categorization.
@@ -57,8 +58,9 @@ type ErrorContext struct {
 // NewErrorContext creates an ErrorContext from an error and attempt info.
 // It inspects the error to determine the type, status code, and exit code.
 func NewErrorContext(err error, attempt, maxAttempts int) *ErrorContext {
+	rawMsg := redact.UnredactedErrorMessage(err)
 	ctx := &ErrorContext{
-		Message:     err.Error(),
+		Message:     rawMsg,
 		Type:        ErrorTypeUnknown,
 		Attempt:     attempt,
 		MaxAttempts: maxAttempts,
@@ -82,7 +84,7 @@ func NewErrorContext(err error, attempt, maxAttempts int) *ErrorContext {
 	// Detect timeout errors before generic exit-code fallback so plugin-wrapped
 	// timeouts (which carry a non-zero transport exit code) stay classified as timeout.
 	if errors.Is(err, context.DeadlineExceeded) ||
-		strings.Contains(strings.ToLower(err.Error()), "timeout") ||
+		strings.Contains(strings.ToLower(rawMsg), "timeout") ||
 		strings.Contains(strings.ToLower(err.Error()), "deadline exceeded") {
 		ctx.Type = ErrorTypeTimeout
 		return ctx

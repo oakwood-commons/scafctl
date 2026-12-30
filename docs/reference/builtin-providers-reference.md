@@ -9,9 +9,9 @@ weight: 20
 
 Auto-generated offline schemas for all compiled-in providers (`pkg/provider/builtin`) alongside the official plugin provider and auth handler catalog manifests (`pkg/provider/official`, `pkg/auth/official`).
 
-For narrative guides, usage patterns, and detailed examples for the 13 official plugin providers, see [Provider Reference](provider-reference.md). For quick output field lookups, see [Provider Output Shapes](provider-output-shapes.md).
+For narrative guides, usage patterns, and detailed examples for the 8 official plugin providers, see [Provider Reference](provider-reference.md). For quick output field lookups, see [Provider Output Shapes](provider-output-shapes.md).
 
-## Built-In Providers (11)
+## Built-In Providers (16)
 
 Built-in providers are compiled into the `scafctl` binary and require zero network calls or plugin downloads.
 
@@ -19,35 +19,35 @@ Built-in providers are compiled into the `scafctl` binary and require zero netwo
 |----------|---------|----------|--------------|-------------|
 | [`cel`](#cel) | `1.0.0` | data | `transform`, `action` | Transform and evaluate data using CEL (Common Expression Language) expressions with resolver data from context |
 | [`debug`](#debug) | `1.0.0` | -- | `from`, `transform`, `validation`, `authentication`, `action` | Provides debugging capabilities for inspecting resolver data during workflow execution. Outputs formatted data to stdout, stderr, or file. Supports optional CEL expressions to filter or transform data before output. |
+| [`directory`](#directory) | `1.0.0` | filesystem | `from`, `action` | Provider for directory operations: listing contents with filtering, creating, removing, copying, and moving directories |
+| [`env`](#env) | `1.0.0` | system | `from` | Provider for reading and setting environment variables |
 | [`file`](#file) | `1.0.0` | filesystem | `from`, `action`, `transform`, `state` | Provider for filesystem operations (read, write, merge, exists, delete) |
 | [`go-template`](#go-template) | `2.0.0` | data | `transform`, `action` | Transform and render data using Go text/template syntax with resolver data from context. Supports single template rendering (operation: render) and batch directory tree rendering (operation: render-tree). |
 | [`http`](#http) | `1.0.0` | network | `from`, `action`, `transform`, `state` | Makes HTTP/HTTPS requests to APIs and web services |
 | [`message`](#message) | `2.0.0` | utility | `action` | Outputs styled terminal messages or renders structured data using kvx during solution execution. Text mode supports message types (success, warning, error, info, debug, plain) with custom formatting. Data mode renders arrays and objects as tables, lists, trees, mermaid diagrams, or rich card-list/detail views via kvx DisplaySchema. Respects --quiet and --no-color flags. |
+| [`metadata`](#metadata) | `3.2.0` | Core | `from` | Returns runtime metadata about the scafctl process and the currently-executing solution. Provides the scafctl version, CLI arguments, working directory, entrypoint type (cli/api), command path, solution metadata, and platform information (os, arch), and the user's default shell. Requires no inputs. |
 | [`parameter`](#parameter) | `1.0.0` | system | `from` | Provider for accessing CLI parameters passed via -r/--resolver flags |
+| [`secret`](#secret) | `1.0.0` | security | `from` | Retrieves encrypted secrets from the scafctl secrets store |
+| [`sleep`](#sleep) | `1.0.0` | Utility | `from`, `transform`, `validation`, `authentication`, `action` | Provides sleep/delay functionality for workflow control. Useful for rate limiting, waiting for external systems, or pacing workflow execution. |
 | [`solution`](#solution) | `1.0.0` | composition | `from`, `action` | Executes a sub-solution and returns its results as a structured envelope |
 | [`state`](#state) | `1.0.0` | system | `from` | Reads a previously persisted resolver value from the state snapshot loaded at the start of the run (the prior run's value). |
 | [`static`](#static) | `1.0.0` | Core | `from`, `transform`, `action` | Returns a static value without performing any operations. Useful for constants, defaults, and testing. |
 | [`validation`](#validation) | `1.0.0` | validation | `validation`, `transform` | Provider for validation using regex patterns (match/notMatch) and CEL expressions |
 
-## Official Plugin Providers Catalog (13)
+## Official Plugin Providers Catalog (8)
 
 Official plugin providers are distributed via `ghcr.io/oakwood-commons/providers/<name>` and resolved automatically on first use. Inspect live schemas once cached via `scafctl get provider <name>`.
 
 | Provider | Default Version | Capabilities | Auth Handler | Description |
 |----------|-----------------|--------------|--------------|-------------|
 | [`cosign`](provider-reference.md#cosign) | `latest` | `action` | -- | Sign OCI artifacts using Sigstore/Cosign without external binaries |
-| [`directory`](provider-reference.md#directory) | `latest` | `from`, `action` | -- | List and read files and directories from the local filesystem |
-| [`env`](provider-reference.md#env) | `latest` | `from` | -- | Read environment variables from the host system |
 | [`exec`](provider-reference.md#exec) | `latest` | `action`, `from`, `transform` | -- | Fallback provider to execute external CLI commands without a dedicated provider (prefer http, git, github, directory, file, env, metadata, oci, or cosign first; disabled by default on the API server) |
 | [`git`](provider-reference.md#git) | `latest` | `action`, `from` | -- | Query Git repository information (branches, tags, commits, status) |
 | [`github`](provider-reference.md#github) | `latest` | `from`, `transform`, `action`, `state` | `github` | Interact with the GitHub API (repos, issues, PRs, releases, and more) |
 | [`hcl`](provider-reference.md#hcl) | `latest` | `from`, `transform` | -- | Parse and evaluate HCL/Terraform configuration files |
 | [`identity`](provider-reference.md#identity) | `latest` | `from` | -- | Retrieve authenticated identity claims and token metadata |
 | [`kubeconfig`](provider-reference.md#kubeconfig) | `latest` | `kubeconfig` | -- | Write and manage kubeconfig exec-credential entries and probe cluster auth |
-| [`metadata`](provider-reference.md#metadata) | `latest` | `from` | -- | Access runtime metadata such as OS, architecture, and build info |
 | [`oci`](provider-reference.md#oci) | `latest` | `from`, `action` | -- | Perform daemonless OCI image and artifact operations |
-| [`secret`](provider-reference.md#secret) | `latest` | `from` | -- | Store and retrieve encrypted secrets using the local credential store |
-| [`sleep`](provider-reference.md#sleep) | `latest` | `from`, `transform`, `validation`, `authentication`, `action` | -- | Pause execution for a specified duration |
 
 ## Official Auth Handlers Catalog (4)
 
@@ -240,6 +240,239 @@ inputs:
   format: pretty
   destination: file
   file: "/tmp/debug-output.log"
+```
+
+### `directory`
+
+Provider for directory operations: listing contents with filtering, creating, removing, copying, and moving directories
+
+- **Version:** `1.0.0` (`v1`)
+- **Capabilities:** `from`, `action`
+- **Category:** filesystem
+- **Mutating Operations (disallowed in resolvers):** `copy`, `mkdir`, `move`, `rmdir`
+
+#### Inputs
+
+| Field | Type | Required | Default | Constraints | Description |
+|-------|------|----------|---------|-------------|-------------|
+| `operation` | `string` | Yes | -- | enum: list, mkdir, rmdir, copy, move | Operation to perform |
+| `path` | `string` | Yes | -- | maxLen: 4096 | Target directory path (absolute or relative) |
+| `checksum` | `string` | No | -- | enum: sha256, sha512 | Compute checksum for files (requires includeContent). Supported: sha256, sha512 |
+| `createDirs` | `boolean` | No | `false` | -- | Create parent directories for mkdir (like mkdir -p) |
+| `destination` | `string` | No | -- | maxLen: 4096 | Destination path for copy or move operation |
+| `excludeHidden` | `boolean` | No | `false` | -- | Exclude hidden files and directories (names starting with '.') |
+| `filesOnly` | `boolean` | No | `false` | -- | Exclude directory entries from list output; only file entries are returned |
+| `filterGlob` | `string` | No | -- | maxLen: 500 | Glob pattern to filter entries (e.g., '*.go', '**/*.yaml'). Mutually exclusive with filterRegex |
+| `filterRegex` | `string` | No | -- | maxLen: 500 | Regular expression to filter entry names. Mutually exclusive with filterGlob |
+| `force` | `boolean` | No | `false` | -- | Force removal of non-empty directories for rmdir |
+| `includeContent` | `boolean` | No | `false` | -- | Read and include file contents in output |
+| `maxDepth` | `integer` | No | `10` | range: 1..50 | Maximum recursion depth (1-50) |
+| `maxFileSize` | `integer` | No | `1.048576e+06` | min: 0 | Maximum file size in bytes for content reading; files exceeding this are skipped |
+| `recursive` | `boolean` | No | `false` | -- | Enable recursive directory traversal |
+| `relativeTo` | `string` | No | `auto` | enum: auto, solution, cwd | Base directory anchor for resolving relative path and destination inputs. solution: resolve relative to the solution file's directory (falling back to working directory). cwd: resolve relative to the process working directory. auto (default): uses the output directory as the anchor in action mode when set (with containment validation); otherwise the working directory. |
+
+#### Output Schemas
+
+**Capability `action`:**
+
+| Field | Type | Required | Default | Constraints | Description |
+|-------|------|----------|---------|-------------|-------------|
+| `destination` | `string` | No | -- | -- | Absolute destination path (for copy and move operations) |
+| `operation` | `string` | No | -- | -- | Operation that was performed |
+| `path` | `string` | No | -- | -- | Absolute path of the target directory |
+| `success` | `boolean` | No | -- | -- | Whether the operation succeeded |
+
+**Capability `from`:**
+
+| Field | Type | Required | Default | Constraints | Description |
+|-------|------|----------|---------|-------------|-------------|
+| `basePath` | `string` | No | -- | -- | Absolute path of the listed directory |
+| `dirCount` | `integer` | No | -- | -- | Number of directories |
+| `entries` | `array` | No | -- | -- | List of directory entries |
+| `entries[].absolutePath` | `string` | No | -- | -- | Absolute filesystem path |
+| `entries[].checksum` | `string` | No | -- | -- | File checksum (only when checksum algorithm is specified) |
+| `entries[].checksumAlgorithm` | `string` | No | -- | -- | Checksum algorithm used |
+| `entries[].content` | `string` | No | -- | -- | File content (only when includeContent is true) |
+| `entries[].contentEncoding` | `string` | No | -- | -- | Content encoding: text or base64 |
+| `entries[].extension` | `string` | No | -- | -- | File extension including dot (e.g., '.go') |
+| `entries[].isDir` | `boolean` | No | -- | -- | Whether this entry is a directory |
+| `entries[].mimeType` | `string` | No | -- | -- | MIME type based on file extension |
+| `entries[].modTime` | `string` | No | -- | -- | Last modification time in RFC3339 format |
+| `entries[].mode` | `string` | No | -- | -- | File permission mode (e.g., '0644') |
+| `entries[].name` | `string` | No | -- | -- | File or directory name |
+| `entries[].path` | `string` | No | -- | -- | Relative path from the listed directory |
+| `entries[].size` | `integer` | No | -- | -- | Size in bytes |
+| `entries[].type` | `string` | No | -- | -- | Entry type: file or dir |
+| `fileCount` | `integer` | No | -- | -- | Number of files |
+| `totalCount` | `integer` | No | -- | -- | Total number of entries |
+| `totalSize` | `integer` | No | -- | -- | Total size of all files in bytes |
+
+#### CLI Usage
+
+```shell
+scafctl run provider directory operation=list path=./src
+scafctl run provider directory operation=list path=./src --capability action
+scafctl run provider directory @inputs.yaml
+```
+
+#### Examples
+
+**List directory contents** -- List files and directories in the current directory
+
+```yaml
+name: list-src
+provider: directory
+inputs:
+  operation: list
+  path: ./src
+```
+
+**Recursive listing with glob filter** -- Recursively list all Go files in a directory
+
+```yaml
+name: find-go-files
+provider: directory
+inputs:
+  operation: list
+  path: ./pkg
+  recursive: true
+  filterGlob: "*.go"
+```
+
+**List with file contents** -- List YAML files and include their contents
+
+```yaml
+name: read-configs
+provider: directory
+inputs:
+  operation: list
+  path: ./config
+  recursive: true
+  includeContent: true
+  filterGlob: "*.yaml"
+  maxFileSize: 524288
+```
+
+**Create directory** -- Create a nested directory structure
+
+```yaml
+name: create-output-dir
+provider: directory
+inputs:
+  operation: mkdir
+  path: ./output/reports/2026
+  createDirs: true
+```
+
+**Remove directory** -- Force-remove a directory and all its contents
+
+```yaml
+name: cleanup-temp
+provider: directory
+inputs:
+  operation: rmdir
+  path: ./tmp/build-output
+  force: true
+```
+
+**Copy directory** -- Copy a directory tree to a new location
+
+```yaml
+name: backup-config
+provider: directory
+inputs:
+  operation: copy
+  path: ./config
+  destination: ./config-backup
+```
+
+**Move directory** -- Move (rename) a directory to a new path
+
+```yaml
+name: rename-output
+provider: directory
+inputs:
+  operation: move
+  path: ./output
+  destination: ./dist
+```
+
+### `env`
+
+Provider for reading and setting environment variables
+
+- **Version:** `1.0.0` (`v1`)
+- **Capabilities:** `from`
+- **Category:** system
+- **Sensitive Fields:** `value`
+- **Mutating Operations (disallowed in resolvers):** `set`, `unset`
+
+#### Inputs
+
+| Field | Type | Required | Default | Constraints | Description |
+|-------|------|----------|---------|-------------|-------------|
+| `operation` | `string` | Yes | -- | enum: get, set, list, unset; maxLen: 10 | Operation to perform: 'get' to read a variable, 'set' to set a variable, 'list' to list variables with a prefix, 'unset' to remove a variable |
+| `default` | `string` | No | -- | maxLen: 4096 | Default value to return if variable is not set (only for get operation) |
+| `name` | `string` | No | -- | maxLen: 256; pattern: `^[A-Za-z_][A-Za-z0-9_]*$` | Name of the environment variable (required for get, set, unset operations) |
+| `prefix` | `string` | No | -- | maxLen: 256 | Filter environment variables by prefix (required for list operation) |
+| `raw` | `boolean` | No | -- | -- | Return just the value string instead of the full result map. Only applies in resolver/transform mode |
+| `value` | `string` | No | -- | maxLen: 4096 | Value to set (required for set operation) |
+
+#### Output Schemas
+
+**Capability `from`:**
+
+Returns a dynamic value (`any`).
+
+#### CLI Usage
+
+```shell
+scafctl run provider env operation=get
+scafctl run provider env @inputs.yaml
+```
+
+#### Examples
+
+**Get environment variable** -- Read an environment variable with a default value fallback
+
+```yaml
+name: get-home
+provider: env
+inputs:
+  operation: get
+  name: HOME
+  default: "/home/default"
+```
+
+**Set environment variable** -- Set an environment variable for the current process
+
+```yaml
+name: set-api-key
+provider: env
+inputs:
+  operation: set
+  name: API_KEY
+  value: "secret-key-value"
+```
+
+**List environment variables** -- List all environment variables with a specific prefix
+
+```yaml
+name: list-app-vars
+provider: env
+inputs:
+  operation: list
+  prefix: "APP_"
+```
+
+**Unset environment variable** -- Remove an environment variable from the current process
+
+```yaml
+name: unset-temp-var
+provider: env
+inputs:
+  operation: unset
+  name: TEMP_VAR
 ```
 
 ### `file`
@@ -1207,6 +1440,57 @@ inputs:
   type: raw
 ```
 
+### `metadata`
+
+Returns runtime metadata about the scafctl process and the currently-executing solution. Provides the scafctl version, CLI arguments, working directory, entrypoint type (cli/api), command path, solution metadata, and platform information (os, arch), and the user's default shell. Requires no inputs.
+
+- **Version:** `3.2.0` (`v1`)
+- **Capabilities:** `from`
+- **Category:** Core
+
+#### Inputs
+
+This provider takes no structured input fields.
+
+#### Output Schemas
+
+**Capability `from`:**
+
+| Field | Type | Required | Default | Constraints | Description |
+|-------|------|----------|---------|-------------|-------------|
+| `arch` | `string` | Yes | -- | enum: 386, amd64, arm, arm64, loong64, mips, mips64, mips64le, mipsle, ppc64, ppc64le, riscv64, s390x, wasm | CPU architecture (runtime.GOARCH) |
+| `args` | `array` | Yes | -- | -- | Command-line arguments passed to scafctl |
+| `args[]` | `string` | -- | -- | -- | A CLI argument |
+| `command` | `string` | Yes | -- | -- | The command path (e.g. scafctl/run/solution) |
+| `cwd` | `string` | Yes | -- | -- | Current working directory |
+| `entrypoint` | `string` | Yes | -- | enum: cli, api, unknown | How scafctl was invoked |
+| `os` | `string` | Yes | -- | enum: aix, android, darwin, dragonfly, freebsd, illumos, ios, js, linux, netbsd, openbsd, plan9, solaris, wasip1, windows | Operating system (runtime.GOOS) |
+| `shell` | `string` | Yes | -- | -- | User's shell (from $SHELL on Unix; PSModulePath/parent-process heuristic on Windows; %ComSpec% fallback) |
+| `solution` | `object` | Yes | -- | -- | Metadata about the currently-running solution |
+| `solution.category` | `string` | No | -- | -- | Solution category |
+| `solution.description` | `string` | No | -- | -- | Solution description |
+| `solution.displayName` | `string` | No | -- | -- | Solution display name |
+| `solution.name` | `string` | No | -- | -- | Solution name |
+| `solution.source` | `string` | No | -- | -- | Where the solution was loaded from (file path, catalog reference, or URL) |
+| `solution.tags` | `array` | No | -- | -- | Solution tags |
+| `solution.tags[]` | `string` | -- | -- | -- | A tag |
+| `solution.version` | `string` | No | -- | -- | Solution version |
+| `version` | `object` | Yes | -- | -- | Build version information |
+| `version.buildTime` | `string` | No | -- | -- | Timestamp of the build |
+| `version.buildVersion` | `string` | No | -- | -- | Semantic version of the scafctl build |
+| `version.commit` | `string` | No | -- | -- | Git commit hash of the build |
+
+#### Examples
+
+**Runtime metadata** -- Return all runtime metadata about the scafctl process and current solution
+
+```yaml
+name: runtime-meta
+type: metadata
+from:
+  inputs: {}
+```
+
 ### `parameter`
 
 Provider for accessing CLI parameters passed via -r/--resolver flags
@@ -1336,6 +1620,187 @@ provider: parameter
 inputs:
   key: configUrl
   type: fetch
+```
+
+### `secret`
+
+Retrieves encrypted secrets from the scafctl secrets store
+
+- **Version:** `1.0.0` (`v1`)
+- **Capabilities:** `from`
+- **Category:** security
+
+#### Inputs
+
+| Field | Type | Required | Default | Constraints | Description |
+|-------|------|----------|---------|-------------|-------------|
+| `operation` | `string` | Yes | -- | enum: get, list | Operation to perform: 'get' (retrieve single secret) or 'list' (list all secrets) |
+| `fallback` | `string` | No | -- | -- | Value to return when secret not found and required=false |
+| `name` | `string` | No | -- | maxLen: 253; pattern: `^[a-zA-Z0-9._-]+$` | Secret name (for 'get' operation). Required if pattern not specified. |
+| `pattern` | `string` | No | -- | maxLen: 512 | Regular expression pattern to match secret names (for 'get' operation). Returns first match. |
+| `required` | `boolean` | No | -- | -- | If true, error when secret not found. If false, return fallback or empty string. |
+
+#### Output Schemas
+
+**Capability `from`:**
+
+Returns a dynamic value (`any`).
+
+#### CLI Usage
+
+```shell
+scafctl run provider secret operation=get
+scafctl run provider secret @inputs.yaml
+```
+
+#### Examples
+
+**Get secret by name** -- Retrieve a specific secret
+
+```yaml
+name: get-api-token
+provider: secret
+inputs:
+  operation: get
+  name: api-token
+  required: true
+```
+
+**Get secret with fallback** -- Retrieve secret or use default value
+
+```yaml
+name: get-optional-token
+provider: secret
+inputs:
+  operation: get
+  name: optional-token
+  required: false
+  fallback: default-token
+```
+
+**Get secret by pattern** -- Find and retrieve first secret matching regex pattern
+
+```yaml
+name: get-prod-secret
+provider: secret
+inputs:
+  operation: get
+  pattern: ^prod-.+$
+  required: true
+```
+
+**List all secrets** -- Get names of all stored secrets
+
+```yaml
+name: list-all-secrets
+provider: secret
+inputs:
+  operation: list
+```
+
+### `sleep`
+
+Provides sleep/delay functionality for workflow control. Useful for rate limiting, waiting for external systems, or pacing workflow execution.
+
+- **Version:** `1.0.0` (`v1`)
+- **Capabilities:** `from`, `transform`, `validation`, `authentication`, `action`
+- **Category:** Utility
+
+#### Inputs
+
+| Field | Type | Required | Default | Constraints | Description |
+|-------|------|----------|---------|-------------|-------------|
+| `duration` | `string` | Yes | -- | maxLen: 50; pattern: `^(\d+(\.\d+)?(ns\|us\|s\|ms\|s\|m\|h))+$` | Duration to sleep. Accepts Go duration format (e.g., '1s', '500ms', '2m', '1h30m'). Valid time units are 'ns', 'us' (or 's'), 'ms', 's', 'm', 'h'. |
+
+#### Output Schemas
+
+**Capability `action`:**
+
+| Field | Type | Required | Default | Constraints | Description |
+|-------|------|----------|---------|-------------|-------------|
+| `duration` | `string` | No | -- | -- | The duration that was slept |
+| `elapsed` | `string` | No | -- | -- | The actual elapsed time |
+| `success` | `boolean` | No | -- | -- | Whether the sleep operation completed successfully |
+
+**Capability `authentication`:**
+
+| Field | Type | Required | Default | Constraints | Description |
+|-------|------|----------|---------|-------------|-------------|
+| `authenticated` | `boolean` | No | -- | -- | Whether authentication succeeded (always true for sleep) |
+| `duration` | `string` | No | -- | -- | The duration that was slept |
+| `elapsed` | `string` | No | -- | -- | The actual elapsed time |
+| `token` | `string` | No | -- | -- | The authentication token (empty for sleep provider) |
+
+**Capability `from`:**
+
+| Field | Type | Required | Default | Constraints | Description |
+|-------|------|----------|---------|-------------|-------------|
+| `duration` | `string` | No | -- | -- | The duration that was slept |
+| `elapsed` | `string` | No | -- | -- | The actual elapsed time |
+
+**Capability `transform`:**
+
+| Field | Type | Required | Default | Constraints | Description |
+|-------|------|----------|---------|-------------|-------------|
+| `duration` | `string` | No | -- | -- | The duration that was slept |
+| `elapsed` | `string` | No | -- | -- | The actual elapsed time |
+
+**Capability `validation`:**
+
+| Field | Type | Required | Default | Constraints | Description |
+|-------|------|----------|---------|-------------|-------------|
+| `duration` | `string` | No | -- | -- | The duration that was slept |
+| `elapsed` | `string` | No | -- | -- | The actual elapsed time |
+| `errors` | `array` | No | -- | -- | Validation errors (empty if valid) |
+| `valid` | `boolean` | No | -- | -- | Whether the sleep operation completed successfully (always true if no error) |
+
+#### CLI Usage
+
+```shell
+scafctl run provider sleep duration=5s
+scafctl run provider sleep duration=5s --capability transform
+scafctl run provider sleep duration=5s --capability validation
+scafctl run provider sleep duration=5s --capability authentication
+scafctl run provider sleep duration=5s --capability action
+scafctl run provider sleep @inputs.yaml
+```
+
+#### Examples
+
+**Short delay** -- Pause workflow execution for 5 seconds
+
+```yaml
+name: wait-5-seconds
+provider: sleep
+inputs:
+  duration: "5s"
+```
+
+**Millisecond precision delay** -- Pause for 500 milliseconds for precise timing control
+
+```yaml
+name: half-second-delay
+provider: sleep
+inputs:
+  duration: "500ms"
+```
+
+**Rate limiting delay** -- Wait 2 minutes between API calls to respect rate limits
+
+```yaml
+name: rate-limit-pause
+provider: sleep
+inputs:
+  duration: "2m"
+```
+
+**Combined duration units** -- Use multiple time units for complex durations (1 hour 30 minutes)
+
+```yaml
+name: long-wait
+provider: sleep
+inputs:
+  duration: "1h30m"
 ```
 
 ### `solution`

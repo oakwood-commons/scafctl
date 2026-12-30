@@ -6,18 +6,24 @@ package resolver
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/go-logr/logr/funcr"
 	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/celprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/debugprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/gotmplprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/secretprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/staticprovider"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
+	"github.com/oakwood-commons/scafctl/pkg/secrets"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/stretchr/testify/assert"
@@ -788,6 +794,116 @@ transform:
 			assert.Contains(t, errBuf.String(), `resolver "`+name+`"`)
 		}
 	})
+
+	t.Run("forEach onError continue scrubs short secrets inside ForEachIterationResult wrappers in resolve and transform phases", func(t *testing.T) {
+		t.Parallel()
+
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(staticprovider.New()))
+		require.NoError(t, reg.Register(&forEachShortSecretHTTPProvider{}))
+
+		var sensPins, resolveFE, transformFE Resolver
+		require.NoError(t, yaml.Unmarshal([]byte(`
+name: secretPins
+sensitive: true
+resolve:
+  with:
+    - provider: static
+      inputs:
+        value:
+          - scrt: pin-ok
+          - scrt: pin-fail
+`), &sensPins))
+		require.NoError(t, yaml.Unmarshal([]byte(`
+name: resolveShortFE
+resolve:
+  with:
+    - provider: http
+      onError: continue
+      forEach:
+        item: pin
+        in:
+          rslvr: secretPins
+      inputs:
+        url:
+          expr: "'https://api.example.com/ok/' + pin"
+`), &resolveFE))
+		require.NoError(t, yaml.Unmarshal([]byte(`
+name: transformShortFE
+resolve:
+  with:
+    - provider: static
+      inputs:
+        value:
+          - a
+          - b
+transform:
+  with:
+    - provider: http
+      onError: continue
+      forEach:
+        item: pin
+        in:
+          rslvr: secretPins
+      inputs:
+        url:
+          expr: "'https://api.example.com/ok/' + pin"
+`), &transformFE))
+
+		var errBuf bytes.Buffer
+		ctx := redact.WithSuppressGitHubActionsMasks(context.Background())
+		ctx = spec.WithCredentialResolver(ctx, &stubCredResolver{
+			secrets: map[string]string{
+				"pin-ok":   "123",
+				"pin-fail": "456",
+			},
+		})
+		ctx = provider.WithIOStreams(ctx, &provider.IOStreams{Out: io.Discard, ErrOut: &errBuf})
+
+		outCtx, err := NewExecutor(reg).Execute(ctx, []*Resolver{&sensPins, &resolveFE, &transformFE}, nil)
+		require.NoError(t, err)
+		rctx, ok := FromContext(outCtx)
+		require.True(t, ok)
+
+		for _, name := range []string{"resolveShortFE", "transformShortFE"} {
+			res, ok := rctx.GetResult(name)
+			require.True(t, ok)
+			assert.True(t, res.CredentialBacked)
+			items, ok := res.Value.([]any)
+			require.True(t, ok)
+			require.Len(t, items, 2)
+
+			it0, ok := items[0].(ForEachIterationResult)
+			require.True(t, ok)
+			assert.Equal(t, 0, it0.Index)
+			assert.Equal(t, redact.RedactedPlaceholder, it0.Item)
+			assert.Equal(t, map[string]any{"seen": redact.RedactedPlaceholder}, it0.Data)
+
+			it1, ok := items[1].(ForEachIterationResult)
+			require.True(t, ok)
+			assert.Equal(t, 1, it1.Index)
+			assert.Equal(t, redact.RedactedPlaceholder, it1.Item)
+			assert.NotContains(t, it1.Error, "456")
+			assert.Contains(t, it1.Error, redact.RedactedPlaceholder)
+			assert.Contains(t, errBuf.String(), `resolver "`+name+`"`)
+		}
+	})
+}
+
+type forEachShortSecretHTTPProvider struct{}
+
+func (forEachShortSecretHTTPProvider) Descriptor() *provider.Descriptor {
+	return (forEachFailItemHTTPProvider{}).Descriptor()
+}
+
+func (forEachShortSecretHTTPProvider) Execute(_ context.Context, input any) (*provider.Output, error) {
+	m, _ := input.(map[string]any)
+	url, _ := m["url"].(string)
+	tail := url[strings.LastIndex(url, "/")+1:]
+	if tail == "456" {
+		return nil, fmt.Errorf("request rejected for pin %s", tail)
+	}
+	return &provider.Output{Data: map[string]any{"seen": tail}}, nil
 }
 
 type forEachFailItemHTTPProvider struct{}
@@ -820,4 +936,810 @@ func (forEachFailItemHTTPProvider) Execute(_ context.Context, input any) (*provi
 		return nil, assert.AnError
 	}
 	return &provider.Output{Data: map[string]any{"seen": url[strings.LastIndex(url, "/")+1:]}}, nil
+}
+
+func TestResolverCredentials_SecretProviderShortAndWhitespaceSecrets(t *testing.T) {
+	t.Parallel()
+
+	store := secrets.NewMockStore()
+	require.NoError(t, store.Set(context.Background(), "short-pin", []byte("123")))
+	require.NoError(t, store.Set(context.Background(), "blank-pin", []byte("   ")))
+
+	reg := provider.NewRegistry()
+	require.NoError(t, reg.Register(secretprovider.New(secretprovider.WithStore(store))))
+	require.NoError(t, reg.Register(celprovider.NewCelProvider()))
+
+	resolvers := []*Resolver{
+		{
+			Name: "unmarked_short",
+			Resolve: &ResolvePhase{
+				With: []ProviderSource{
+					{
+						Provider: secretprovider.ProviderName,
+						Inputs: map[string]*ValueRef{
+							"operation": {Literal: "get"},
+							"name":      {Literal: "short-pin"},
+						},
+					},
+				},
+			},
+		},
+		{
+			Name: "unmarked_blank",
+			Resolve: &ResolvePhase{
+				With: []ProviderSource{
+					{
+						Provider: secretprovider.ProviderName,
+						Inputs: map[string]*ValueRef{
+							"operation": {Literal: "get"},
+							"name":      {Literal: "blank-pin"},
+						},
+					},
+				},
+			},
+		},
+		{
+			Name:      "sensitive_short",
+			Sensitive: true,
+			Resolve: &ResolvePhase{
+				With: []ProviderSource{
+					{
+						Provider: secretprovider.ProviderName,
+						Inputs: map[string]*ValueRef{
+							"operation": {Literal: "get"},
+							"name":      {Literal: "short-pin"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	var outBuf, errBuf bytes.Buffer
+	ctx := redact.WithSuppressGitHubActionsMasks(context.Background())
+	ctx = settings.IntoContext(ctx, &settings.Run{BinaryName: "scafctl"})
+	ctx = provider.WithIOStreams(ctx, &provider.IOStreams{Out: &outBuf, ErrOut: &errBuf})
+
+	exec := NewExecutor(reg)
+	outCtx, err := exec.Execute(ctx, resolvers, nil)
+	require.NoError(t, err)
+
+	rctx, ok := FromContext(outCtx)
+	require.True(t, ok)
+
+	shortRes, ok := rctx.GetResult("unmarked_short")
+	require.True(t, ok)
+	assert.Equal(t, redact.RedactedPlaceholder, shortRes.Value)
+	assert.True(t, shortRes.CredentialBacked)
+
+	blankRes, ok := rctx.GetResult("unmarked_blank")
+	require.True(t, ok)
+	assert.Equal(t, redact.RedactedPlaceholder, blankRes.Value)
+	assert.True(t, blankRes.CredentialBacked)
+
+	sensRes, ok := rctx.GetResult("sensitive_short")
+	require.True(t, ok)
+	assert.Equal(t, "123", sensRes.Value, "sensitive: true resolver must keep raw value in memory")
+	assert.True(t, sensRes.CredentialBacked)
+	assert.Contains(t, errBuf.String(), "sensitive: true")
+}
+
+type failEchoSelfProvider struct{}
+
+func (failEchoSelfProvider) Descriptor() *provider.Descriptor {
+	return &provider.Descriptor{
+		Name:         "fail-echo-self",
+		DisplayName:  "FailEchoSelf",
+		Description:  "Test transform provider that echoes its path input in an error",
+		Category:     "test",
+		APIVersion:   "v1",
+		Version:      semver.MustParse("1.0.0"),
+		Capabilities: []provider.Capability{provider.CapabilityTransform},
+		Schema: &jsonschema.Schema{
+			Type: "object",
+			Properties: map[string]*jsonschema.Schema{
+				"path": {Type: "string"},
+			},
+		},
+		OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+			provider.CapabilityTransform: {Type: "string"},
+		},
+	}
+}
+
+func (failEchoSelfProvider) Execute(_ context.Context, input any) (*provider.Output, error) {
+	m, _ := input.(map[string]any)
+	return nil, &bytesErr{msg: "open " + m["path"].(string) + ": no such file"}
+}
+
+type bytesErr struct{ msg string }
+
+func (e *bytesErr) Error() string { return e.msg }
+
+func TestResolverCredentials_TransformErrorMasksEarlierShortSecret(t *testing.T) {
+	t.Parallel()
+
+	store := secrets.NewMockStore()
+	require.NoError(t, store.Set(context.Background(), "short-pin", []byte("123")))
+
+	reg := provider.NewRegistry()
+	require.NoError(t, reg.Register(secretprovider.New(secretprovider.WithStore(store))))
+	require.NoError(t, reg.Register(failEchoSelfProvider{}))
+
+	var res Resolver
+	require.NoError(t, yaml.Unmarshal([]byte(`
+name: leaked_transform
+resolve:
+  with:
+    - provider: secret
+      inputs:
+        operation: get
+        name: short-pin
+transform:
+  with:
+    - provider: fail-echo-self
+      inputs:
+        path:
+          expr: __self
+`), &res))
+
+	var outBuf, errBuf bytes.Buffer
+	ctx := redact.WithSuppressGitHubActionsMasks(context.Background())
+	ctx = provider.WithIOStreams(ctx, &provider.IOStreams{Out: &outBuf, ErrOut: &errBuf})
+
+	outCtx, err := NewExecutor(reg).Execute(ctx, []*Resolver{&res}, nil)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "123")
+	assert.Contains(t, err.Error(), redact.RedactedPlaceholder)
+
+	rctx, ok := FromContext(outCtx)
+	require.True(t, ok)
+	execRes, ok := rctx.GetResult("leaked_transform")
+	require.True(t, ok)
+	require.NotEmpty(t, execRes.FailedAttempts)
+	assert.NotContains(t, execRes.FailedAttempts[0].Error, "123")
+	assert.Contains(t, execRes.FailedAttempts[0].Error, redact.RedactedPlaceholder)
+}
+
+func TestResolverCredentials_DebugTransformMasksEarlierShortSecret(t *testing.T) {
+	t.Parallel()
+
+	store := secrets.NewMockStore()
+	require.NoError(t, store.Set(context.Background(), "short-pin", []byte("123")))
+
+	reg := provider.NewRegistry()
+	require.NoError(t, reg.Register(secretprovider.New(secretprovider.WithStore(store))))
+	require.NoError(t, reg.Register(debugprovider.NewDebugProvider()))
+
+	var res Resolver
+	require.NoError(t, yaml.Unmarshal([]byte(`
+name: debug_pin
+resolve:
+  with:
+    - provider: secret
+      inputs:
+        operation: get
+        name: short-pin
+transform:
+  with:
+    - provider: debug
+      inputs:
+        destination: stdout
+        expression: __self
+`), &res))
+
+	var outBuf, errBuf bytes.Buffer
+	ctx := redact.WithSuppressGitHubActionsMasks(context.Background())
+	ctx = provider.WithIOStreams(ctx, &provider.IOStreams{Out: &outBuf, ErrOut: &errBuf})
+
+	_, err := NewExecutor(reg).Execute(ctx, []*Resolver{&res}, nil)
+	require.NoError(t, err)
+	assert.NotContains(t, outBuf.String(), "123")
+	assert.Contains(t, outBuf.String(), redact.RedactedPlaceholder)
+}
+
+func TestResolverCredentials_DependentDebugResolverMasksShortSecret(t *testing.T) {
+	t.Parallel()
+
+	store := secrets.NewMockStore()
+	require.NoError(t, store.Set(context.Background(), "short-pin", []byte("123")))
+
+	reg := provider.NewRegistry()
+	require.NoError(t, reg.Register(secretprovider.New(secretprovider.WithStore(store))))
+	require.NoError(t, reg.Register(debugprovider.NewDebugProvider()))
+
+	var pinRes, dbgRes Resolver
+	require.NoError(t, yaml.Unmarshal([]byte(`
+name: pin
+sensitive: true
+resolve:
+  with:
+    - provider: secret
+      inputs:
+        operation: get
+        name: short-pin
+`), &pinRes))
+	require.NoError(t, yaml.Unmarshal([]byte(`
+name: dbg
+resolve:
+  with:
+    - provider: debug
+      inputs:
+        destination: stdout
+        expression: _.pin
+`), &dbgRes))
+
+	var outBuf, errBuf bytes.Buffer
+	ctx := redact.WithSuppressGitHubActionsMasks(context.Background())
+	ctx = provider.WithIOStreams(ctx, &provider.IOStreams{Out: &outBuf, ErrOut: &errBuf})
+
+	outCtx, err := NewExecutor(reg).Execute(ctx, []*Resolver{&pinRes, &dbgRes}, nil)
+	require.NoError(t, err)
+	assert.NotContains(t, outBuf.String(), "123")
+	assert.Contains(t, outBuf.String(), redact.RedactedPlaceholder)
+
+	rctx, ok := FromContext(outCtx)
+	require.True(t, ok)
+	pinOut, ok := rctx.GetResult("pin")
+	require.True(t, ok)
+	assert.Equal(t, "123", pinOut.Value)
+	dbgOut, ok := rctx.GetResult("dbg")
+	require.True(t, ok)
+	dbgMap, ok := dbgOut.Value.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, redact.RedactedPlaceholder, dbgMap["result"])
+	assert.Equal(t, `"`+redact.RedactedPlaceholder+`"`, dbgMap["output"])
+	assert.True(t, dbgOut.CredentialBacked)
+}
+
+func TestResolverCredentials_DedupCallReplaysShortSecretSensitivity(t *testing.T) {
+	t.Parallel()
+
+	store := secrets.NewMockStore()
+	require.NoError(t, store.Set(context.Background(), "short-pin", []byte("123")))
+
+	reg := provider.NewRegistry()
+	require.NoError(t, reg.Register(secretprovider.New(secretprovider.WithStore(store))))
+
+	var callDef spec.Call
+	require.NoError(t, yaml.Unmarshal([]byte(`
+provider: secret
+dedup: true
+args:
+  secretName:
+    type: string
+    required: true
+inputs:
+  operation: get
+  name:
+    expr: _.args.secretName
+`), &callDef))
+
+	var firstRes, secondRes Resolver
+	require.NoError(t, yaml.Unmarshal([]byte(`
+name: first_unmarked
+resolve:
+  with:
+    - call: readSecret
+      args:
+        secretName: short-pin
+`), &firstRes))
+	require.NoError(t, yaml.Unmarshal([]byte(`
+name: second_unmarked
+dependsOn:
+  - first_unmarked
+resolve:
+  with:
+    - call: readSecret
+      args:
+        secretName: short-pin
+`), &secondRes))
+
+	var outBuf, errBuf bytes.Buffer
+	ctx := redact.WithSuppressGitHubActionsMasks(context.Background())
+	ctx = provider.WithIOStreams(ctx, &provider.IOStreams{Out: &outBuf, ErrOut: &errBuf})
+
+	outCtx, err := NewExecutor(reg, WithCalls(map[string]*spec.Call{"readSecret": &callDef})).
+		Execute(ctx, []*Resolver{&firstRes, &secondRes}, nil)
+	require.NoError(t, err)
+
+	rctx, ok := FromContext(outCtx)
+	require.True(t, ok)
+
+	r1, ok := rctx.GetResult("first_unmarked")
+	require.True(t, ok)
+	assert.Equal(t, redact.RedactedPlaceholder, r1.Value)
+	assert.True(t, r1.CredentialBacked)
+
+	r2, ok := rctx.GetResult("second_unmarked")
+	require.True(t, ok)
+	assert.Equal(t, redact.RedactedPlaceholder, r2.Value)
+	assert.True(t, r2.CredentialBacked)
+}
+
+func TestResolverCredentials_DeferredValidationAndForEachLogRedaction(t *testing.T) {
+	t.Parallel()
+
+	t.Run("deferred validation debug stream masks owning and referenced short secrets", func(t *testing.T) {
+		t.Parallel()
+
+		store := secrets.NewMockStore()
+		require.NoError(t, store.Set(context.Background(), "short-pin", []byte("123")))
+
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(staticprovider.New()))
+		require.NoError(t, reg.Register(secretprovider.New(secretprovider.WithStore(store))))
+		require.NoError(t, reg.Register(debugprovider.NewDebugProvider()))
+
+		var pinRes, refRes Resolver
+		require.NoError(t, yaml.Unmarshal([]byte(`
+name: pin
+sensitive: true
+resolve:
+  with:
+    - provider: secret
+      inputs:
+        operation: get
+        name: short-pin
+validate:
+  with:
+    - provider: debug
+      inputs:
+        format: json
+        destination: stdout
+        expression: "_.pin + ':' + _.refVal"
+`), &pinRes))
+		require.NoError(t, yaml.Unmarshal([]byte(`
+name: refVal
+sensitive: true
+resolve:
+  with:
+    - provider: static
+      inputs:
+        value: "456"
+`), &refRes))
+
+		var outBuf, errBuf bytes.Buffer
+		ctx := redact.WithSuppressGitHubActionsMasks(context.Background())
+		ctx = provider.WithIOStreams(ctx, &provider.IOStreams{Out: &outBuf, ErrOut: &errBuf})
+
+		_, err := NewExecutor(reg).Execute(ctx, []*Resolver{&pinRes, &refRes}, nil)
+		require.NoError(t, err)
+		assert.NotContains(t, outBuf.String(), "123")
+		assert.NotContains(t, outBuf.String(), "456")
+		assert.Contains(t, outBuf.String(), redact.RedactedPlaceholder+":"+redact.RedactedPlaceholder)
+	})
+
+	t.Run("dependent forEach iteration verbose logs scrub short secrets", func(t *testing.T) {
+		t.Parallel()
+
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(staticprovider.New()))
+		require.NoError(t, reg.Register(&forEachShortSecretHTTPProvider{}))
+
+		var sensPins, resolveDepFE, transformDepFE Resolver
+		require.NoError(t, yaml.Unmarshal([]byte(`
+name: pins
+sensitive: true
+resolve:
+  with:
+    - provider: static
+      inputs:
+        value:
+          - "123"
+          - "456"
+`), &sensPins))
+		require.NoError(t, yaml.Unmarshal([]byte(`
+name: depResolveFE
+resolve:
+  with:
+    - provider: http
+      onError: continue
+      forEach:
+        item: p
+        in:
+          rslvr: pins
+      inputs:
+        url:
+          expr: "'https://api.example.com/ok/' + p"
+`), &resolveDepFE))
+		require.NoError(t, yaml.Unmarshal([]byte(`
+name: depTransformFE
+resolve:
+  with:
+    - provider: static
+      inputs:
+        value:
+          - "x"
+transform:
+  with:
+    - provider: http
+      onError: continue
+      forEach:
+        item: p
+        in:
+          rslvr: pins
+      inputs:
+        url:
+          expr: "'https://api.example.com/ok/' + p"
+`), &transformDepFE))
+
+		var logMu sync.Mutex
+		var logBuf bytes.Buffer
+		verboseLgr := funcr.New(func(prefix, args string) {
+			logMu.Lock()
+			defer logMu.Unlock()
+			logBuf.WriteString(prefix)
+			logBuf.WriteByte(' ')
+			logBuf.WriteString(args)
+			logBuf.WriteByte('\n')
+		}, funcr.Options{Verbosity: 2})
+
+		ctx := redact.WithSuppressGitHubActionsMasks(context.Background())
+		ctx = logger.WithLogger(ctx, &verboseLgr)
+		ctx = provider.WithIOStreams(ctx, &provider.IOStreams{Out: io.Discard, ErrOut: io.Discard})
+
+		_, err := NewExecutor(reg).Execute(ctx, []*Resolver{&sensPins, &resolveDepFE, &transformDepFE}, nil)
+		require.NoError(t, err)
+		assert.Contains(t, logBuf.String(), "forEach iteration failed")
+		assert.NotContains(t, logBuf.String(), "456")
+		assert.Contains(t, logBuf.String(), redact.RedactedPlaceholder)
+	})
+
+	t.Run("deferred phase and rule when errors scrub referenced short secrets", func(t *testing.T) {
+		t.Parallel()
+
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(staticprovider.New()))
+		require.NoError(t, reg.Register(debugprovider.NewDebugProvider()))
+
+		var pinRes, phaseWhenRes, ruleWhenRes Resolver
+		require.NoError(t, yaml.Unmarshal([]byte(`
+name: pin
+sensitive: true
+resolve:
+  with:
+    - provider: static
+      inputs:
+        value: "123"
+`), &pinRes))
+		require.NoError(t, yaml.Unmarshal([]byte(`
+name: phaseWhenTarget
+resolve:
+  with:
+    - provider: static
+      inputs:
+        value: "ok"
+validate:
+  when:
+    expr: "has(_.pin) && _[_.pin] == true"
+  with:
+    - provider: debug
+      inputs:
+        format: json
+        expression: __self
+`), &phaseWhenRes))
+		require.NoError(t, yaml.Unmarshal([]byte(`
+name: ruleWhenTarget
+resolve:
+  with:
+    - provider: static
+      inputs:
+        value: "ok"
+validate:
+  with:
+    - provider: debug
+      when:
+        expr: "has(_.pin) && _[_.pin] == true"
+      inputs:
+        format: json
+        expression: __self
+`), &ruleWhenRes))
+
+		for _, target := range []*Resolver{&phaseWhenRes, &ruleWhenRes} {
+			_, err := NewExecutor(reg).Execute(redact.WithSuppressGitHubActionsMasks(context.Background()), []*Resolver{&pinRes, target}, nil)
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), "123")
+			assert.Contains(t, err.Error(), redact.RedactedPlaceholder)
+		}
+	})
+}
+
+func TestResolverCredentials_DedupInheritedMaskAndContinueOnErrorRecovery(t *testing.T) {
+	t.Parallel()
+
+	t.Run("dedup static call preserves inherited sensitive mask for non-dependent caller", func(t *testing.T) {
+		t.Parallel()
+
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(staticprovider.New()))
+
+		var callDef spec.Call
+		require.NoError(t, yaml.Unmarshal([]byte(`
+provider: static
+dedup: true
+args:
+  val:
+    type: string
+    required: true
+inputs:
+  value:
+    expr: _.args.val
+`), &callDef))
+
+		var sensPin, firstCaller, secondCaller Resolver
+		require.NoError(t, yaml.Unmarshal([]byte(`
+name: pin
+sensitive: true
+resolve:
+  with:
+    - provider: static
+      inputs:
+        value: "123"
+`), &sensPin))
+		require.NoError(t, yaml.Unmarshal([]byte(`
+name: first_caller
+dependsOn:
+  - pin
+resolve:
+  with:
+    - call: echoStatic
+      args:
+        val:
+          rslvr: pin
+`), &firstCaller))
+		require.NoError(t, yaml.Unmarshal([]byte(`
+name: second_caller
+dependsOn:
+  - first_caller
+resolve:
+  with:
+    - call: echoStatic
+      args:
+        val: "123"
+`), &secondCaller))
+
+		ctx := redact.WithSuppressGitHubActionsMasks(context.Background())
+		outCtx, err := NewExecutor(reg, WithCalls(map[string]*spec.Call{"echoStatic": &callDef})).
+			Execute(ctx, []*Resolver{&sensPin, &firstCaller, &secondCaller}, nil)
+		require.NoError(t, err)
+
+		rctx, ok := FromContext(outCtx)
+		require.True(t, ok)
+
+		r2, ok := rctx.GetResult("second_caller")
+		require.True(t, ok)
+		assert.Equal(t, redact.RedactedPlaceholder, r2.Value)
+		assert.True(t, r2.CredentialBacked)
+	})
+
+	t.Run("same-resolver and forEach continueOnError inspect raw short PIN errors to recover", func(t *testing.T) {
+		t.Parallel()
+
+		store := secrets.NewMockStore()
+		require.NoError(t, store.Set(context.Background(), "short-pin", []byte("123")))
+
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(staticprovider.New()))
+		require.NoError(t, reg.Register(secretprovider.New(secretprovider.WithStore(store))))
+		require.NoError(t, reg.Register(failEchoSelfProvider{}))
+
+		var sameRes, forEachRes Resolver
+		require.NoError(t, yaml.Unmarshal([]byte(`
+name: same_resolver_recover
+sensitive: true
+resolve:
+  with:
+    - provider: secret
+      inputs:
+        operation: get
+        name: short-pin
+transform:
+  with:
+    - provider: fail-echo-self
+      continueOnError:
+        expr: '__error.contains("123")'
+      inputs:
+        path:
+          expr: __self
+    - provider: static
+      inputs:
+        value: recovered-same
+`), &sameRes))
+		require.NoError(t, yaml.Unmarshal([]byte(`
+name: foreach_recover
+sensitive: true
+resolve:
+  with:
+    - provider: secret
+      inputs:
+        operation: get
+        name: short-pin
+transform:
+  with:
+    - provider: fail-echo-self
+      continueOnError:
+        expr: '__error.contains("123")'
+      forEach:
+        item: p
+        in:
+          - "__self"
+      inputs:
+        path: "123"
+    - provider: static
+      inputs:
+        value: recovered-foreach
+`), &forEachRes))
+
+		outCtx, err := NewExecutor(reg).Execute(redact.WithSuppressGitHubActionsMasks(context.Background()), []*Resolver{&sameRes, &forEachRes}, nil)
+		require.NoError(t, err)
+		rctx, ok := FromContext(outCtx)
+		require.True(t, ok)
+
+		sr, ok := rctx.GetResult("same_resolver_recover")
+		require.True(t, ok)
+		assert.Equal(t, "recovered-same", sr.Value)
+
+		fr, ok := rctx.GetResult("foreach_recover")
+		require.True(t, ok)
+		assert.Equal(t, "recovered-foreach", fr.Value)
+	})
+
+	t.Run("sequential distinct dedup calls do not exponentially grow sensitivity masks", func(t *testing.T) {
+		t.Parallel()
+
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(staticprovider.New()))
+
+		var callDef spec.Call
+		require.NoError(t, yaml.Unmarshal([]byte(`
+provider: static
+dedup: true
+args:
+  item:
+    type: string
+    required: true
+inputs:
+  value:
+    expr: _.args.item
+`), &callDef))
+
+		items := make([]any, 20)
+		for i := range items {
+			items[i] = fmt.Sprintf("k%02d", i)
+		}
+
+		var sensPin, loopRes, followRes Resolver
+		require.NoError(t, yaml.Unmarshal([]byte(`
+name: pin
+sensitive: true
+resolve:
+  with:
+    - provider: static
+      inputs:
+        value: "123"
+`), &sensPin))
+		require.NoError(t, yaml.Unmarshal([]byte(`
+name: loop_dedup
+sensitive: true
+dependsOn:
+  - pin
+resolve:
+  with:
+    - call: echoItem
+      forEach:
+        item: it
+        in:
+          - "k00"
+          - "k01"
+          - "k02"
+          - "k03"
+          - "k04"
+          - "k05"
+          - "k06"
+          - "k07"
+          - "k08"
+          - "k09"
+          - "k10"
+          - "k11"
+          - "k12"
+          - "k13"
+          - "k14"
+          - "k15"
+          - "k16"
+          - "k17"
+          - "k18"
+          - "k19"
+      args:
+        item:
+          expr: "it + '-' + _.pin"
+`), &loopRes))
+		require.NoError(t, yaml.Unmarshal([]byte(`
+name: non_dep_follower
+dependsOn:
+  - loop_dedup
+resolve:
+  with:
+    - call: echoItem
+      args:
+        item: "k00-123"
+`), &followRes))
+
+		cs := &resolverCredState{}
+		cs.seedSensitiveDependencyValues([]any{"123"})
+		for _, it := range items {
+			cs.seedSensitiveDependencyValues([]any{it, "123"})
+		}
+		_, snap := cs.sensitiveOutputSnapshot()
+		assert.Len(t, snap, 21)
+
+		ctx := redact.WithSuppressGitHubActionsMasks(context.Background())
+		outCtx, err := NewExecutor(reg, WithCalls(map[string]*spec.Call{"echoItem": &callDef})).
+			Execute(ctx, []*Resolver{&sensPin, &loopRes, &followRes}, nil)
+		require.NoError(t, err)
+
+		rctx, ok := FromContext(outCtx)
+		require.True(t, ok)
+		fr, ok := rctx.GetResult("non_dep_follower")
+		require.True(t, ok)
+		assert.Equal(t, redact.RedactedPlaceholder, fr.Value)
+		assert.True(t, fr.CredentialBacked)
+	})
+
+	t.Run("comparable wrapper types holding unhashable interface values do not panic", func(t *testing.T) {
+		t.Parallel()
+
+		iterA := ForEachIterationResult{Index: 0, Item: "a", Data: map[string]any{"pin": "123"}}
+		iterB := ForEachIterationResult{Index: 1, Item: "b", Data: map[string]any{"pin": "456"}}
+		arrA := [2]any{"prefix", []string{"123"}}
+		arrB := [2]any{"prefix", []string{"456"}}
+
+		cs := &resolverCredState{}
+		require.NotPanics(t, func() {
+			cs.seedSensitiveDependencyValues([]any{iterA, iterA, arrA, arrA, iterB, arrB})
+			cs.recordSensitiveOutput([]any{iterA, arrA})
+		})
+		_, snap := cs.sensitiveOutputSnapshot()
+		assert.Len(t, snap, 4)
+
+		reg := provider.NewRegistry()
+		require.NoError(t, reg.Register(staticprovider.New()))
+
+		var sensLoop, follower Resolver
+		require.NoError(t, yaml.Unmarshal([]byte(`
+name: sens_foreach_maps
+sensitive: true
+resolve:
+  with:
+    - provider: static
+      forEach:
+        item: it
+        onError: continue
+        in:
+          - "alpha"
+          - "beta"
+      inputs:
+        value:
+          expr: '{"item": it, "secret": "secret-val"}'
+`), &sensLoop))
+		require.NoError(t, yaml.Unmarshal([]byte(`
+name: sens_foreach_follower
+dependsOn:
+  - sens_foreach_maps
+resolve:
+  with:
+    - provider: static
+      inputs:
+        value:
+          rslvr: sens_foreach_maps
+`), &follower))
+
+		outCtx, err := NewExecutor(reg).Execute(redact.WithSuppressGitHubActionsMasks(context.Background()), []*Resolver{&sensLoop, &follower}, nil)
+		require.NoError(t, err)
+		rctx, ok := FromContext(outCtx)
+		require.True(t, ok)
+		res, ok := rctx.GetResult("sens_foreach_follower")
+		require.True(t, ok)
+		assert.True(t, res.CredentialBacked)
+	})
 }

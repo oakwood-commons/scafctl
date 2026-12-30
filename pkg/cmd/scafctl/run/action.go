@@ -532,9 +532,7 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 	}
 
 	// Parse resolver parameters
-	allParams := make([]string, 0, len(o.ResolverParams)+len(o.DynamicArgs))
-	allParams = append(allParams, o.ResolverParams...)
-	allParams = append(allParams, o.DynamicArgs...)
+	allParams := slices.Concat(o.ResolverParams, o.DynamicArgs)
 
 	var stdinReader io.Reader
 	if o.IOStreams != nil {
@@ -890,6 +888,7 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 		defer liveRenderer.Stop()
 	}
 	actionCtx = action.WithDisplayTracker(actionCtx, displayTracker)
+	actionCtx = action.WithDisplayValues(actionCtx, solRedactHelper.humanDisplaySensitiveValues())
 
 	resolverExecutionData := execute.BuildExecutionData(resolverCtx, resolvers, resolverElapsed)
 

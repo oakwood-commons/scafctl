@@ -421,6 +421,7 @@ func (f *Fetcher) aliasForCanonical(canonical string) string {
 
 // wrapOfflineHint appends an actionable embedder-aware pre-fetch hint when a
 // plugin operation fails because a catalog could not be reached.
+// Keep parentheses out of the hint body because errfmt scans up to the first ')'.
 func (f *Fetcher) wrapOfflineHint(err error) error {
 	if err == nil || !errors.Is(err, catalog.ErrCatalogUnreachable) {
 		return err
@@ -429,7 +430,7 @@ func (f *Fetcher) wrapOfflineHint(err error) error {
 	if bin == "" {
 		bin = settings.CliBinaryName
 	}
-	hint := fmt.Sprintf("(hint: run '%s plugins install' while online or pre-populate the plugin cache for offline environments)", bin)
+	hint := fmt.Sprintf("(hint: run '%s plugins install' while online or '%s plugins install --official --if-missing' to pre-fetch official plugins, configure an OCI mirror in '%s config' catalogs, or use a vendored solution bundle)", bin, bin, bin)
 	if strings.Contains(err.Error(), hint) {
 		return err
 	}
@@ -458,6 +459,15 @@ func (s *Fetcher) ResolvePlugins(ctx context.Context, deps []solution.PluginDepe
 func resolvePlugins[T pluginArtifact](ctx context.Context, s resolver, deps []T) ([]catalog.ArtifactInfo, error) {
 	infos, err := mapConcurrent(ctx, s.ResolveConcurrency(), deps,
 		func(ctx context.Context, dep T) (catalog.ArtifactInfo, error) {
+			if isBuiltinProviderDep(dep) {
+				return catalog.ArtifactInfo{
+					Catalog: provider.SourceBuiltin,
+					Reference: catalog.Reference{
+						Kind: catalog.ArtifactKindProvider,
+						Name: dep.ArtifactName(),
+					},
+				}, nil
+			}
 			bound, err := s.bindCatalog(dep)
 			if err != nil {
 				return catalog.ArtifactInfo{}, fmt.Errorf("plugin %s (%s): %w", dep.DisplayName(), dep.PluginKind(), err)
@@ -470,6 +480,16 @@ func resolvePlugins[T pluginArtifact](ctx context.Context, s resolver, deps []T)
 		return nil, err
 	}
 	return infos, nil
+}
+
+func isBuiltinProviderDep[T pluginArtifact](dep T) bool {
+	return provider.IsBuiltinProviderDependency(
+		string(dep.PluginKind()),
+		dep.ArtifactName(),
+		dep.CatalogName(),
+		dep.HasBuilt(),
+		dep.HasRegistry(),
+	)
 }
 
 // boundArtifact overrides a dependency's catalog with the one it must be
@@ -1066,7 +1086,7 @@ func fetchPlugins[T pluginArtifact](ctx context.Context, f *Fetcher, deps []T, l
 	// provider installer).
 	filtered := make([]T, 0, len(deps))
 	for _, dep := range deps {
-		if dep.PluginKind() == solution.PluginKindProvider && provider.IsBuiltinProvider(dep.LocalName()) {
+		if isBuiltinProviderDep(dep) {
 			f.logger.V(1).Info("skipping builtin provider in plugin fetch", "name", dep.DisplayName())
 			continue
 		}
@@ -1092,11 +1112,16 @@ func fetchPlugins[T pluginArtifact](ctx context.Context, f *Fetcher, deps []T, l
 // It checks the local cache first, uses a matching lock file entry for a pinned
 // version when available, and falls back to catalog resolution.
 //
-// Built-in providers are compiled into the binary and cannot be fetched; passing
-// one returns ErrBuiltinProvider.
+// Built-in providers are compiled into the binary and skipped without error so
+// solutions or lock files that still list them remain compatible.
 func (f *Fetcher) FetchPlugin(ctx context.Context, dep solution.PluginDependency, lockPlugins []bundler.LockPlugin) (FetchResult, error) {
-	if dep.Kind == solution.PluginKindProvider && provider.IsBuiltinProvider(dep.LocalName()) {
-		return FetchResult{}, fmt.Errorf("plugin %s (%s): %w", dep.DisplayName(), dep.Kind, ErrBuiltinProvider)
+	if isBuiltinProviderDep(dep) {
+		f.logger.V(1).Info("skipping builtin provider in plugin fetch", "name", dep.DisplayName())
+		return FetchResult{
+			Name:    dep.ArtifactName(),
+			Kind:    solution.PluginKindProvider,
+			Catalog: provider.SourceBuiltin,
+		}, nil
 	}
 
 	locked := findLockPluginByDep(lockPlugins, dep)
@@ -1721,6 +1746,9 @@ func RegisterFetchedPlugins(ctx context.Context, registry *provider.Registry, re
 			// Non-provider plugins are handled by RegisterFetchedAuthHandlerPlugins.
 			continue
 		}
+		if r.Path == "" || r.Catalog == provider.SourceBuiltin {
+			continue
+		}
 
 		client, err := NewClient(r.Path, clientOpts...)
 		if err != nil {
@@ -1840,6 +1868,9 @@ func RegisterFetchedVersionedPlugins(
 	for _, r := range results {
 		if r.Kind != solution.PluginKindProvider {
 			// Non-provider plugins are handled by RegisterFetchedAuthHandlerPlugins.
+			continue
+		}
+		if r.Path == "" || r.Catalog == provider.SourceBuiltin {
 			continue
 		}
 

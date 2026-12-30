@@ -505,7 +505,7 @@ func TestFormat_RemediationHints(t *testing.T) {
 			name:      "plugin stage unreachable catalog emits plugins install hint",
 			err:       &plugin.StageError{Stage: plugin.StageResolve, Err: &catalog.UnreachableError{Catalog: "official", Cause: errors.New("dial tcp: lookup ghcr.io: no such host")}},
 			binPrefix: "mycli",
-			wantHints: []string{"run 'mycli plugins install' while online to cache required plugins."},
+			wantHints: []string{"run 'mycli plugins install' while online or 'mycli plugins install --official --if-missing' to pre-fetch official plugins, configure an OCI mirror in 'mycli config' catalogs, or use a vendored solution bundle."},
 			wantExit:  exitcode.CatalogError,
 		},
 		{
@@ -586,6 +586,11 @@ func TestFormat_InlineRemediationExtractionAndDebugPreservation(t *testing.T) {
 	assert.Contains(t, mixed.Message, "(hint: check script args)")
 	assert.NotContains(t, mixed.Message, "plugins install")
 	assert.Equal(t, []string{"run 'scafctl plugins install' while online or pre-populate the plugin cache for offline environments"}, mixed.Hints)
+
+	offlineNewErr := fmt.Errorf("%w (hint: run 'acme plugins install --official --if-missing' while online, configure an OCI mirror in 'acme config' catalogs, or use a vendored solution bundle)", stageErr)
+	formattedNew := Format(offlineNewErr, "acme platform", false)
+	assert.NotContains(t, formattedNew.Message, "(hint:")
+	assert.Equal(t, []string{"run 'acme platform plugins install --official --if-missing' while online, configure an OCI mirror in 'acme platform config' catalogs, or use a vendored solution bundle"}, formattedNew.Hints)
 
 	// Remote catalog 500 inline hint is also extracted cleanly.
 	reg500Err := errors.New(`GET "https://registry.example.com/v2/": 500 Internal Server Error (hint: registry returned 500 while using "sso" credentials -- the token may be expired; try re-authenticating)`)

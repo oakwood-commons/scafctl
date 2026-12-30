@@ -287,6 +287,11 @@ func depKindLabel(dep solution.PluginDependency) string {
 // mode, the lock entry it ignored (nil when none), which the caller must
 // withhold from the fetcher.
 func resolveByLockModeInternal(ctx context.Context, dep solution.PluginDependency, lock *bundler.LockFile, mode LockMode, resolver RegistryAliasResolver) (solution.PluginDependency, *bundler.LockPlugin, error) {
+	if provider.IsBuiltinProviderDependency(string(dep.Kind), dep.ArtifactName(), dep.CatalogName(), dep.HasBuilt(), dep.HasRegistry()) {
+		dep.Catalog = provider.SourceBuiltin
+		dep.Version = ""
+		return dep, nil, nil
+	}
 	switch mode.OrDefault() {
 	case LockModeStrict, LockModeAuto: // OrDefault maps Auto to Strict; listed for exhaustiveness.
 		resolved, err := resolveStrict(dep, lock, resolver)

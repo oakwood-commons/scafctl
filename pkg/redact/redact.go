@@ -399,6 +399,10 @@ func (e *RedactedError) As(target any) bool {
 	return errors.As(e.inner, target)
 }
 
+func (e *RedactedError) unredactedInner() error {
+	return e.inner
+}
+
 // RedactError scrubs any tracked secrets from err.Error(). When err is nil or
 // contains no tracked secrets, err is returned unchanged.
 func (t *Tracker) RedactError(err error) error {
@@ -426,6 +430,44 @@ func WrapRedactedError(msg string, inner error) error {
 		msg:   msg,
 		inner: inner,
 	}
+}
+
+// UnredactedErrorMessage returns the unmasked message beneath any RedactedError
+// wrappers for internal policy conditions (such as retryIf and continueOnError)
+// while keeping err.Error() redacted for logs, telemetry, and callers.
+func UnredactedErrorMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+	var probe *RedactedError
+	if !errors.As(err, &probe) || probe == nil {
+		return err.Error()
+	}
+	if d, ok := err.(interface{ unredactedInner() error }); ok && d.unredactedInner() != nil {
+		return UnredactedErrorMessage(d.unredactedInner())
+	}
+	if ju, ok := err.(interface{ Unwrap() []error }); ok {
+		msg := err.Error()
+		for _, child := range ju.Unwrap() {
+			if child != nil {
+				if m, r := child.Error(), UnredactedErrorMessage(child); m != "" && r != m {
+					msg = strings.Replace(msg, m, r, 1)
+				}
+			}
+		}
+		return msg
+	}
+	if u, ok := err.(interface{ Unwrap() error }); ok {
+		if inner := u.Unwrap(); inner != nil {
+			if innerMasked, innerRaw := inner.Error(), UnredactedErrorMessage(inner); innerMasked != "" && innerRaw != innerMasked {
+				full := err.Error()
+				if idx := strings.LastIndex(full, innerMasked); idx >= 0 {
+					return full[:idx] + innerRaw + full[idx+len(innerMasked):]
+				}
+			}
+		}
+	}
+	return err.Error()
 }
 
 // RedactSlice returns a new slice with tracked secrets scrubbed from each element.

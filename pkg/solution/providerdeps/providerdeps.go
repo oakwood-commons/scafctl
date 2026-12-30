@@ -81,7 +81,7 @@ type UndeclaredProviderError struct {
 var _ error = (*UndeclaredProviderError)(nil)
 
 func (e *UndeclaredProviderError) Error() string {
-	officialNames := make(map[string]struct{}, len(e.Official)+len(e.OfficialDisabled))
+	officialNames := make(map[string]struct{}, len(e.Official))
 	for _, name := range e.Official {
 		officialNames[name] = struct{}{}
 	}
@@ -219,10 +219,11 @@ func (c Class) Suggestion() solution.PluginDependency {
 // Classifier decides how each provider name a solution references resolves.
 // It is the single decision shared by Effective and lint.
 type Classifier struct {
-	host     func(string) bool
-	off      official.View
-	strict   bool
-	declared map[string]struct{}
+	host             func(string) bool
+	off              official.View
+	strict           bool
+	declared         map[string]struct{}
+	explicitExternal map[string]struct{}
 }
 
 // Option configures a Classifier.
@@ -252,28 +253,49 @@ func WithStrict(strict bool) Option {
 // NewClassifier returns a Classifier for sol, which may be nil (nothing
 // declared). It does not retain sol.
 func NewClassifier(sol *solution.Solution, opts ...Option) *Classifier {
-	c := &Classifier{off: official.None(), declared: make(map[string]struct{})}
+	c := &Classifier{
+		off:              official.None(),
+		declared:         make(map[string]struct{}),
+		explicitExternal: make(map[string]struct{}),
+	}
 	for _, opt := range opts {
 		opt(c)
 	}
 	if sol != nil {
 		for _, p := range sol.Bundle.Plugins {
 			if p.Kind == solution.PluginKindProvider {
-				c.declared[p.LocalName()] = struct{}{}
+				name := p.LocalName()
+				c.declared[name] = struct{}{}
+				if hasExplicitExternalSource(p) {
+					c.explicitExternal[name] = struct{}{}
+				}
 			}
 		}
 	}
 	return c
 }
 
+func hasExplicitExternalSource(p solution.PluginDependency) bool {
+	if p.HasBuilt() || p.HasRegistry() {
+		return true
+	}
+	cat := p.CatalogName()
+	return cat != "" && !strings.EqualFold(cat, official.CatalogName) && !strings.EqualFold(cat, provider.SourceBuiltin)
+}
+
 func (c *Classifier) isHost(name string) bool {
 	return c.host != nil && c.host(name)
 }
 
-// Classify returns how name resolves. Precedence: host provided, then declared,
-// then the official availability; strict mode outranks a disabled official
-// catalog but not disabled official providers.
+// Classify returns how name resolves. Precedence: explicit external source
+// declarations, then host provided, then declared, then the official
+// availability; strict mode outranks a disabled official catalog but not
+// disabled official providers.
 func (c *Classifier) Classify(name string) Class {
+	if _, ok := c.explicitExternal[name]; ok {
+		p, _ := c.off.Lookup(name)
+		return Class{Name: name, Kind: KindDeclared, Official: p}
+	}
 	if c.isHost(name) {
 		return Class{Name: name, Kind: KindHost}
 	}
@@ -343,7 +365,7 @@ func Effective(sol *solution.Solution, opts ...Option) ([]Dep, error) {
 			continue
 		}
 		name := p.LocalName()
-		if c.isHost(name) {
+		if c.isHost(name) && !hasExplicitExternalSource(p) {
 			continue
 		}
 		if err := p.ValidateSource(); err != nil {
