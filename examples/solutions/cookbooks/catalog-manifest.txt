@@ -1,0 +1,6 @@
+# Curated catalog solutions published to ghcr.io/<owner>/solutions/<name>.
+# Format: <artifact-name> <solution-yaml-path>
+tutorials examples/solutions/tutorials/solution.yaml
+dev-bootstrap examples/solutions/cookbooks/dev-bootstrap/solution.yaml
+repo-drift-audit examples/solutions/cookbooks/repo-drift-audit/solution.yaml
+ai-harness-sync examples/solutions/cookbooks/ai-harness-sync/solution.yaml

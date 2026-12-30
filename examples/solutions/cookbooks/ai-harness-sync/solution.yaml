@@ -1,0 +1,836 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: ai-harness-sync
+  version: 0.1.0
+  displayName: AI Harness MCP Config Sync
+  description: Resolve OS-appropriate AI agent configuration paths across Windows, macOS, and Linux and deep-merge team MCP servers with .bak backups.
+  category: cookbooks
+  tags:
+    - cookbook
+    - mcp
+    - ai-agents
+    - config-sync
+    - json-merge
+    - developer-experience
+  usage:
+    synopsis: Roll out shared team MCP server definitions into Claude, Cursor, or VS Code configs across macOS, Linux, and Windows without clobbering personal settings.
+    details: |
+      Resolves the target AI harness configuration file path for the caller's
+      operating system (macOS, Linux, or Windows) and scope (user or workspace),
+      then deep-merges team MCP server entries into the existing JSON config.
+
+      Personal preferences, theme choices, and user-added MCP servers are
+      preserved while creating a .bak backup before mutating existing files.
+    examples:
+      - description: Preview user-scope Claude Desktop MCP config merge without writing
+        command: scafctl run solution ai-harness-sync --dry-run
+      - description: Merge team MCP servers into the OS-default Claude Desktop config
+        command: scafctl run solution ai-harness-sync
+      - description: Merge into workspace .vscode/mcp.json (uses the VS Code 'servers' key)
+        command: scafctl run solution ai-harness-sync -r harness=vscode -r scope=workspace
+      - description: Merge into Claude Code ~/.claude.json
+        command: scafctl run solution ai-harness-sync -r harness=claude-code
+      - description: Select harness, scope, and server entries interactively
+        command: scafctl run solution ai-harness-sync --interactive-params
+
+bundle:
+  plugins:
+    - name: env
+      kind: provider
+      version: ">=0.1.1"
+    - name: metadata
+      kind: provider
+      version: ">=0.3.0"
+    - name: secret
+      kind: provider
+      version: ">=0.1.1"
+
+spec:
+  resolvers:
+    harness:
+      displayName: Target AI Harness
+      description: Target AI client configuration layout to update
+      type: string
+      example: vscode
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: harness
+              default: claude-desktop
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '!(__self in ["claude-desktop", "claude-code", "cursor", "vscode"])'
+              message: "Parameter 'harness' must be one of: claude-desktop, claude-code, cursor, vscode"
+
+    scope:
+      displayName: Configuration Scope
+      description: Target user-level global config or repository workspace config
+      type: string
+      example: workspace
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: scope
+              default: user
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '!(__self in ["user", "workspace"])'
+              message: "Parameter 'scope' must be 'user' or 'workspace'"
+
+    targetOS:
+      displayName: Target OS Override
+      description: Optional OS override (darwin, linux, windows); defaults to the host operating system
+      type: string
+      example: darwin
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: targetOS
+              default: ""
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '!(__self in ["", "darwin", "linux", "windows"])'
+              message: "Parameter 'targetOS' must be empty or one of: darwin, linux, windows"
+
+    configPath:
+      displayName: Explicit Config Path
+      description: Optional explicit target JSON file path overriding OS and harness path resolution
+      type: string
+      example: .vscode/mcp.json
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: configPath
+              default: ""
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '__self.startsWith("-") || __self.contains("..")'
+              message: "Parameter 'configPath' cannot start with '-' or contain '..'"
+
+    backup:
+      displayName: Create Backup
+      description: Create a .bak backup copy when updating an existing JSON configuration file
+      type: bool
+      example: true
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: backup
+              default: true
+
+    overwriteExisting:
+      displayName: Overwrite Existing Servers
+      description: Overwrite existing same-name MCP server definitions instead of preserving user-customized entries
+      type: bool
+      example: false
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: overwriteExisting
+              default: false
+
+    servers:
+      displayName: Team MCP Servers
+      description: Map of MCP server entries to deep-merge under mcpServers (or servers for VS Code)
+      sensitive: true
+      type: object
+      example:
+        scafctl:
+          command: scafctl
+          args:
+            - mcp
+            - serve
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: servers
+              default:
+                scafctl:
+                  command: scafctl
+                  args:
+                    - mcp
+                    - serve
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: 'size(__self) == 0 && size(_.serverSecrets) == 0'
+              message: "Parameter 'servers' or 'serverSecrets' must contain at least one MCP server entry"
+
+    serverSecrets:
+      displayName: Server Secret References
+      description: Optional map of server name -> {env, headers} referencing scafctl secret names so credentials are tracked and redacted
+      type: object
+      example:
+        scafctl:
+          env:
+            API_TOKEN: my-api-token
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: serverSecrets
+              default: {}
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: >-
+                !__self.all(s,
+                  type(__self[s]) == type({}) &&
+                  __self[s].all(sec,
+                    (sec == "env" || sec == "headers") &&
+                    type(__self[s][sec]) == type({}) &&
+                    __self[s][sec].all(k, type(__self[s][sec][k]) == string && __self[s][sec][k].trim() != "")
+                  )
+                )
+              message: "Parameter 'serverSecrets' must map server names to optional 'env' and 'headers' maps of non-empty secret names"
+          - provider: validation
+            inputs:
+              failWhen: '!__self.all(s, s in _.servers)'
+              message:
+                expr: >-
+                  "Parameter 'serverSecrets' references server(s) missing from 'servers': "
+                  + __self.map(s, s).filter(s, !(s in _.servers)).join(", ")
+
+    serverSecretRefs:
+      description: Flattened list of secret references for per-item lookup
+      internal: true
+      type: array
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                _.serverSecrets.map(s,
+                  _.serverSecrets[s].map(sec,
+                    _.serverSecrets[s][sec].map(k, {
+                      "server": s,
+                      "section": sec,
+                      "key": k,
+                      "secretName": string(_.serverSecrets[s][sec][k])
+                    })
+                  )
+                ).flatten().flatten()
+
+    resolvedSecretValues:
+      description: Tracked secret values resolved from scafctl's encrypted secret store
+      internal: true
+      sensitive: true
+      type: array
+      when:
+        expr: '_.serverSecrets.all(s, s in _.servers)'
+      resolve:
+        with:
+          - provider: secret
+            forEach:
+              item: ref
+              in:
+                rslvr: serverSecretRefs
+            inputs:
+              operation: get
+              name:
+                expr: "ref.secretName"
+              required: true
+
+    effectiveServers:
+      description: Team MCP server definitions enriched with resolved tracked secrets
+      internal: true
+      sensitive: true
+      type: object
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                size(_.serverSecretRefs) == 0 || !_.serverSecrets.all(s, s in _.servers)
+                  ? _.servers
+                  : cel.bind(serverNames, _.servers.map(k, k),
+                    json.unmarshal("{" + serverNames.map(s,
+                      cel.bind(base, s in _.servers ? _.servers[s] : {},
+                      cel.bind(envRefs, lists.range(size(_.serverSecretRefs)).filter(i, _.serverSecretRefs[i].server == s && _.serverSecretRefs[i].section == "env"),
+                      cel.bind(hdrRefs, lists.range(size(_.serverSecretRefs)).filter(i, _.serverSecretRefs[i].server == s && _.serverSecretRefs[i].section == "headers"),
+                      cel.bind(envOverlay, size(envRefs) > 0
+                        ? json.unmarshal("{" + envRefs.map(i, json.marshal(_.serverSecretRefs[i].key) + ":" + json.marshal(string(_.resolvedSecretValues[i]))).join(",") + "}")
+                        : {},
+                      cel.bind(hdrOverlay, size(hdrRefs) > 0
+                        ? json.unmarshal("{" + hdrRefs.map(i, json.marshal(_.serverSecretRefs[i].key) + ":" + json.marshal(string(_.resolvedSecretValues[i]))).join(",") + "}")
+                        : {},
+                      cel.bind(withEnv, size(envOverlay) > 0
+                        ? map.merge(base, {"env": map.merge(has(base.env) && type(base.env) == type({}) ? base.env : {}, envOverlay)})
+                        : base,
+                      cel.bind(finalSrv, size(hdrOverlay) > 0
+                        ? map.merge(withEnv, {"headers": map.merge(has(withEnv.headers) && type(withEnv.headers) == type({}) ? withEnv.headers : {}, hdrOverlay)})
+                        : withEnv,
+                      json.marshal(s) + ":" + json.marshal(finalSrv))))))))
+                    ).join(",") + "}"))
+
+    runtime:
+      description: Host runtime metadata used to detect the default operating system
+      internal: true
+      type: any
+      resolve:
+        with:
+          - provider: metadata
+            inputs: {}
+
+    homeEnv:
+      description: POSIX HOME environment variable
+      internal: true
+      type: string
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: HOME
+              default: ""
+              raw: true
+
+    userProfileEnv:
+      description: Windows USERPROFILE environment variable
+      internal: true
+      type: string
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: USERPROFILE
+              default: ""
+              raw: true
+
+    appDataEnv:
+      description: Windows APPDATA roaming directory environment variable
+      internal: true
+      type: string
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: APPDATA
+              default: ""
+              raw: true
+
+    xdgConfigEnv:
+      description: Linux XDG_CONFIG_HOME environment variable
+      internal: true
+      type: string
+      resolve:
+        with:
+          - provider: env
+            inputs:
+              operation: get
+              name: XDG_CONFIG_HOME
+              default: ""
+              raw: true
+
+    effectiveOS:
+      description: Effective operating system used for config path resolution
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: '_.targetOS != "" ? _.targetOS : string(_.runtime.os)'
+
+    effectiveHome:
+      description: Resolved user home directory
+      internal: true
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                _.effectiveOS == "windows"
+                  ? (_.userProfileEnv != "" ? _.userProfileEnv : (_.homeEnv != "" ? _.homeEnv : __cwd))
+                  : (_.homeEnv != "" ? _.homeEnv : (_.userProfileEnv != "" ? _.userProfileEnv : __cwd))
+
+    effectiveAppData:
+      description: Resolved Windows roaming AppData directory
+      internal: true
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: '_.appDataEnv != "" ? _.appDataEnv : filepath.join(_.effectiveHome, "AppData", "Roaming")'
+
+    effectiveXdgConfig:
+      description: Resolved XDG configuration directory
+      internal: true
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: '_.xdgConfigEnv != "" ? _.xdgConfigEnv : filepath.join(_.effectiveHome, ".config")'
+
+    resolvedConfigPath:
+      description: Resolved destination JSON configuration file path for the selected harness, scope, and OS
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                _.configPath != ""
+                  ? (filepath.normalize(_.configPath).startsWith("/") || _.configPath.startsWith("\\") || _.configPath.matches("^[A-Za-z]:")
+                      ? _.configPath
+                      : filepath.join(__cwd, _.configPath))
+                  : (_.scope == "workspace"
+                      ? (_.harness == "vscode"
+                          ? filepath.join(__cwd, ".vscode", "mcp.json")
+                          : (_.harness == "cursor"
+                              ? filepath.join(__cwd, ".cursor", "mcp.json")
+                              : (_.harness == "claude-code" ? filepath.join(__cwd, ".mcp.json") : "")))
+                      : (_.harness == "claude-code"
+                          ? filepath.join(_.effectiveHome, ".claude.json")
+                          : (_.harness == "cursor"
+                              ? filepath.join(_.effectiveHome, ".cursor", "mcp.json")
+                              : (_.harness == "vscode"
+                                  ? (_.effectiveOS == "darwin"
+                                      ? filepath.join(_.effectiveHome, "Library", "Application Support", "Code", "User", "mcp.json")
+                                      : (_.effectiveOS == "windows"
+                                          ? filepath.join(_.effectiveAppData, "Code", "User", "mcp.json")
+                                          : filepath.join(_.effectiveXdgConfig, "Code", "User", "mcp.json")))
+                                  : (_.effectiveOS == "darwin"
+                                      ? filepath.join(_.effectiveHome, "Library", "Application Support", "Claude", "claude_desktop_config.json")
+                                      : (_.effectiveOS == "windows"
+                                          ? filepath.join(_.effectiveAppData, "Claude", "claude_desktop_config.json")
+                                          : filepath.join(_.effectiveXdgConfig, "Claude", "claude_desktop_config.json")))))))
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '_.configPath == "" && _.scope == "workspace" && _.harness == "claude-desktop"'
+              message: "Claude Desktop does not support workspace-scoped MCP configs; use scope=user, harness=claude-code, or provide an explicit configPath"
+
+    rootKey:
+      description: Top-level JSON key expected by the selected AI harness
+      type: string
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: '_.harness == "vscode" ? "servers" : "mcpServers"'
+
+    targetConfigExists:
+      description: Check whether the resolved target configuration file already exists
+      internal: true
+      type: bool
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: 'filepath.exists(_.resolvedConfigPath)'
+
+    syncPlan:
+      description: Conflict-aware and JSONC-aware merge plan for the target AI harness config
+      internal: true
+      sensitive: true
+      type: object
+      resolve:
+        with:
+          - provider: file
+            when:
+              expr: '_.targetConfigExists'
+            continueOnError: false
+            inputs:
+              operation: read
+              path:
+                rslvr: resolvedConfigPath
+          - provider: static
+            inputs:
+              value:
+                content: ""
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                cel.bind(raw, string(__self.content),
+                cel.bind(isBlank, _.targetConfigExists && raw.trim() == "",
+                cel.bind(hasExisting, _.targetConfigExists && raw.trim() != "",
+                cel.bind(parsed, hasExisting ? json.unmarshalJSONC(raw) : {},
+                cel.bind(validRoot, type(parsed) == type({}) ? parsed : debug.throw("Existing config at " + _.resolvedConfigPath + " must contain a JSON/JSONC object"),
+                cel.bind(existingServers, (_.rootKey in validRoot && type(validRoot[_.rootKey]) == type({})) ? validRoot[_.rootKey] : {},
+                cel.bind(skippedKeys, existingServers.map(k, k).filter(k,
+                  k in _.effectiveServers && (!_.overwriteExisting || existingServers[k] == _.effectiveServers[k])),
+                cel.bind(serversToApply, map.omit(_.effectiveServers, skippedKeys),
+                cel.bind(hasOverlaps, size(existingServers.map(k, k).filter(k, k in serversToApply)) > 0,
+                cel.bind(hasChanges, size(serversToApply) > 0,
+                cel.bind(isJSONC, hasExisting && json.stripComments(raw).trim() != raw.trim(),
+                cel.bind(useFullWrite, isJSONC || isBlank || (_.overwriteExisting && hasOverlaps),
+                {
+                  "hasChanges": hasChanges,
+                  "isJSONC": isJSONC,
+                  "isBlank": isBlank,
+                  "useFullWrite": useFullWrite,
+                  "appliedCount": size(serversToApply),
+                  "preservedKeys": existingServers.map(k, k).filter(k, k in _.effectiveServers && !_.overwriteExisting),
+                  "mergePayload": hasChanges
+                    ? (_.rootKey == "servers" ? {"servers": serversToApply} : {"mcpServers": serversToApply})
+                    : {}
+                }))))))))))))
+
+    mergePayload:
+      description: JSON object fragment deep-merged into the target harness configuration
+      internal: true
+      sensitive: true
+      type: object
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: '_.syncPlan.mergePayload'
+
+    existingConfigContent:
+      description: Existing configuration file content read for full-write merges
+      explicit: true
+      internal: true
+      sensitive: true
+      type: string
+      resolve:
+        with:
+          - provider: file
+            when:
+              expr: '_.syncPlan.useFullWrite && _.syncPlan.hasChanges && _.targetConfigExists'
+            continueOnError: false
+            inputs:
+              operation: read
+              path:
+                rslvr: resolvedConfigPath
+          - provider: static
+            inputs:
+              value:
+                content: ""
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: 'string(__self.content)'
+
+  workflow:
+    actions:
+      merge-mcp-json:
+        description: Deep-merge team MCP server configuration into the resolved AI harness JSON file
+        internal: true
+        when:
+          expr: '!_.syncPlan.useFullWrite && _.syncPlan.hasChanges'
+        provider: file
+        inputs:
+          operation: merge
+          format: json
+          permissions: "0600"
+          createDirs: true
+          backup:
+            rslvr: backup
+          path:
+            rslvr: resolvedConfigPath
+          content:
+            rslvr: mergePayload
+
+      write-mcp-jsonc:
+        description: Update JSONC, blank, or overwritten AI harness configuration with owner-only permissions
+        internal: true
+        when:
+          expr: '_.syncPlan.useFullWrite && _.syncPlan.hasChanges'
+        provider: file
+        inputs:
+          operation: write
+          onConflict: overwrite
+          permissions: "0600"
+          createDirs: true
+          backup:
+            rslvr: backup
+          path:
+            rslvr: resolvedConfigPath
+          content:
+            expr: >-
+              cel.bind(raw, _.existingConfigContent,
+              cel.bind(existingRoot, raw.trim() != "" ? json.unmarshalJSONC(raw) : {},
+              cel.bind(existingServers, (_.rootKey in existingRoot && type(existingRoot[_.rootKey]) == type({})) ? existingRoot[_.rootKey] : {},
+              cel.bind(mergedServers, map.merge(existingServers, _.mergePayload[_.rootKey]),
+              json.marshalPretty(map.merge(existingRoot, _.rootKey == "servers" ? {"servers": mergedServers} : {"mcpServers": mergedServers})) + "\n"))))
+
+      sync-mcp-config:
+        description: Deep-merge or update team MCP server configuration in the resolved AI harness config file
+        dependsOn:
+          - merge-mcp-json
+          - write-mcp-jsonc
+        provider: cel
+        inputs:
+          variables:
+            actionsMap:
+              expr: "__actions"
+          expression: >-
+            !_.syncPlan.hasChanges
+              ? {"path": _.resolvedConfigPath, "status": "unchanged", "modified": false}
+              : (actionsMap["write-mcp-jsonc"].status == "succeeded"
+                  ? actionsMap["write-mcp-jsonc"].results
+                  : actionsMap["merge-mcp-json"].results)
+
+      summary:
+        description: Report target config path, merge status, and any backup file created
+        dependsOn:
+          - sync-mcp-config
+        provider: message
+        inputs:
+          type: success
+          message:
+            expr: >-
+              cel.bind(res, __actions["sync-mcp-config"].results,
+              "Synced " + _.harness + " (" + _.scope + ", " + _.effectiveOS + ") at "
+              + string(res.path) + " [" + string(res.status) + "]"
+              + (has(res.backupPath) ? " (backup: " + string(res.backupPath) + ")" : ""))
+
+  testing:
+    config:
+      env:
+        HOME: "${SCAFCTL_SANDBOX_DIR}/user-home"
+        USERPROFILE: "${SCAFCTL_SANDBOX_DIR}/user-home"
+        APPDATA: "${SCAFCTL_SANDBOX_DIR}/user-home/AppData/Roaming"
+        XDG_CONFIG_HOME: "${SCAFCTL_SANDBOX_DIR}/user-home/.config"
+    cases:
+      macos-claude-desktop-path:
+        description: Resolves macOS Application Support path for claude-desktop
+        command: [run, solution]
+        args: ["targetOS=darwin", "harness=claude-desktop", "-o", "json"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__files["user-home/Library/Application Support/Claude/claude_desktop_config.json"].exists'
+          - expression: '__files["user-home/Library/Application Support/Claude/claude_desktop_config.json"].content.contains("\"mcpServers\"")'
+          - expression: '__files["user-home/Library/Application Support/Claude/claude_desktop_config.json"].content.contains("\"scafctl\"")'
+
+      linux-claude-desktop-path:
+        description: Resolves XDG_CONFIG_HOME path for claude-desktop on Linux
+        command: [run, solution]
+        args: ["targetOS=linux", "harness=claude-desktop", "-o", "json"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__files["user-home/.config/Claude/claude_desktop_config.json"].exists'
+          - expression: '__files["user-home/.config/Claude/claude_desktop_config.json"].content.contains("\"mcpServers\"")'
+
+      windows-claude-desktop-path:
+        description: Resolves APPDATA roaming path for claude-desktop on Windows
+        command: [run, solution]
+        args: ["targetOS=windows", "harness=claude-desktop", "-o", "json"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__files["user-home/AppData/Roaming/Claude/claude_desktop_config.json"].exists'
+          - expression: '__files["user-home/AppData/Roaming/Claude/claude_desktop_config.json"].content.contains("\"mcpServers\"")'
+
+      deep-merges-without-clobbering-personal-settings-and-creates-bak:
+        description: Deep-merges team MCP servers while keeping personal JSON settings and creating .bak backup
+        command: [run, solution]
+        args: ["harness=claude-code", "-o", "json"]
+        init:
+          - command: |
+              mkdir -p user-home
+              printf '{\n  "theme": "solarized",\n  "editorMode": "vim",\n  "mcpServers": {\n    "personalNotes": {\n      "command": "notes-mcp",\n      "args": ["serve"]\n    }\n  }\n}\n' > user-home/.claude.json
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__output.actions["sync-mcp-config"].results.status == "updated"'
+          - expression: '__files["user-home/.claude.json.bak"].exists'
+          - expression: '__files["user-home/.claude.json.bak"].content.contains("solarized")'
+          - expression: '!__files["user-home/.claude.json.bak"].content.contains("\"scafctl\"")'
+          - expression: '__files["user-home/.claude.json"].content.contains("solarized")'
+          - expression: '__files["user-home/.claude.json"].content.contains("personalNotes")'
+          - expression: '__files["user-home/.claude.json"].content.contains("\"scafctl\"")'
+
+      vscode-workspace-uses-servers-key:
+        description: Workspace scope for vscode writes .vscode/mcp.json with the servers root key
+        command: [run, solution]
+        args: ["harness=vscode", "scope=workspace", "-o", "json"]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__files[".vscode/mcp.json"].exists'
+          - expression: '__files[".vscode/mcp.json"].content.contains("\"servers\"")'
+          - expression: '__files[".vscode/mcp.json"].content.contains("\"scafctl\"")'
+
+      idempotent-rerun-is-unchanged:
+        description: Re-running with identical server config reports unchanged and creates no backup
+        command: [run, solution]
+        args: ["harness=claude-code", "scope=workspace", "-o", "json"]
+        init:
+          - command: |
+              printf '{\n  "mcpServers": {\n    "scafctl": {\n      "args": [\n        "mcp",\n        "serve"\n      ],\n      "command": "scafctl"\n    }\n  }\n}\n' > .mcp.json
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__output.actions["sync-mcp-config"].results.status == "unchanged"'
+          - expression: '__output.actions.summary.results.message.contains("[unchanged]")'
+          - expression: '!(".mcp.json.bak" in __files)'
+
+      dry-run-leaves-disk-untouched:
+        description: Dry-run previews JSON merge without modifying or backing up files on disk
+        command: [run, solution]
+        args: ["harness=claude-code", "scope=workspace", "--dry-run"]
+        init:
+          - command: |
+              printf '{"theme":"dark"}\n' > .mcp.json
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '!(".mcp.json" in __files)'
+          - expression: '!(".mcp.json.bak" in __files)'
+
+      dry-run-verbose-redacts-credentials:
+        description: Verbose dry-run plan redacts server credentials when servers is sensitive
+        command: [run, solution]
+        args:
+          - "harness=claude-code"
+          - "scope=workspace"
+          - "--dry-run"
+          - "--verbose"
+          - "-r"
+          - 'servers={"api":{"command":"npx","env":{"API_KEY":"super-secret-dryrun-token"}}}'
+        assertions:
+          - expression: __exitCode == 0
+          - notContains: "super-secret-dryrun-token"
+            target: combined
+
+      rejects-claude-desktop-workspace-scope:
+        description: Rejects workspace scope with claude-desktop when no explicit configPath is provided
+        command: [run, solution]
+        args: ["harness=claude-desktop", "scope=workspace"]
+        expectFailure: true
+        assertions:
+          - contains: "Claude Desktop does not support workspace-scoped MCP configs"
+            target: stderr
+
+      windows-prefers-userprofile-over-home:
+        description: Prefers USERPROFILE over HOME when targetOS is windows
+        command: [run, solution]
+        args: ["targetOS=windows", "harness=claude-code", "-o", "json"]
+        env:
+          HOME: "${SCAFCTL_SANDBOX_DIR}/gitbash-home"
+          USERPROFILE: "${SCAFCTL_SANDBOX_DIR}/win-profile"
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__files["win-profile/.claude.json"].exists'
+          - expression: '!("gitbash-home/.claude.json" in __files)'
+
+      preserves-existing-same-name-server-unless-overwrite:
+        description: Preserves existing same-name server settings by default and replaces them when overwriteExisting=true
+        command: [run, solution]
+        args: ["harness=claude-code", "scope=workspace", "-o", "json"]
+        init:
+          - command: |
+              printf '{\n  "mcpServers": {\n    "scafctl": {\n      "command": "/custom/bin/scafctl",\n      "args": ["mcp", "serve", "--debug"]\n    }\n  }\n}\n' > .mcp.json
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__output.actions["sync-mcp-config"].results.status == "unchanged"'
+          - expression: '__output.actions.summary.results.message.contains("[unchanged]")'
+          - expression: '!(".mcp.json.bak" in __files)'
+
+      overwrite-existing-replaces-same-name-server:
+        description: Overwrites existing same-name server settings wholesale when overwriteExisting=true
+        command: [run, solution]
+        args: ["harness=claude-code", "scope=workspace", "overwriteExisting=true", "-o", "json"]
+        init:
+          - command: |
+              printf '{\n  "mcpServers": {\n    "scafctl": {\n      "url": "https://old.example.invalid/mcp",\n      "headers": {"Authorization": "Bearer stale"},\n      "command": "/custom/bin/scafctl",\n      "args": ["mcp", "serve", "--debug"]\n    }\n  }\n}\n' > .mcp.json
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__output.actions["sync-mcp-config"].results.status == "overwritten"'
+          - expression: '__files[".mcp.json.bak"].exists'
+          - expression: '__files[".mcp.json"].content.contains("\"command\": \"scafctl\"")'
+          - expression: '!__files[".mcp.json"].content.contains("/custom/bin/scafctl")'
+          - expression: '!__files[".mcp.json"].content.contains("old.example.invalid")'
+          - expression: '!__files[".mcp.json"].content.contains("Authorization")'
+
+      initializes-blank-existing-config:
+        description: Initializes an existing empty or whitespace-only config file cleanly
+        command: [run, solution]
+        args: ["harness=claude-code", "scope=workspace", "-o", "json"]
+        init:
+          - command: |
+              printf '   \n' > .mcp.json
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__output.actions["sync-mcp-config"].results.status == "overwritten"'
+          - expression: '__files[".mcp.json"].content.contains("\"mcpServers\"")'
+          - expression: '__files[".mcp.json"].content.contains("\"scafctl\"")'
+
+      vscode-jsonc-commented-config-merges-cleanly:
+        description: Merges into an existing VS Code .vscode/mcp.json containing comments and trailing commas without exposing existing disk secrets
+        command: [run, solution]
+        args: ["harness=vscode", "scope=workspace", "-o", "json"]
+        init:
+          - command: |
+              mkdir -p .vscode
+              printf '// .vscode/mcp.json\n{\n  /* team servers */\n  "servers": {\n    "personal": {\n      "type": "stdio",\n      "command": "my-mcp",\n      "env": {"PERSONAL_TOKEN": "jsonc-personal-disk-secret"},\n    },\n  },\n}\n' > .vscode/mcp.json
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__output.actions["sync-mcp-config"].results.status == "overwritten"'
+          - expression: '!(__output.actions.exists(k, k == "read-existing-config"))'
+          - notContains: "jsonc-personal-disk-secret"
+            target: combined
+          - expression: '__files[".vscode/mcp.json.bak"].exists'
+          - expression: '__files[".vscode/mcp.json"].content.contains("\"personal\"")'
+          - expression: '__files[".vscode/mcp.json"].content.contains("jsonc-personal-disk-secret")'
+          - expression: '__files[".vscode/mcp.json"].content.contains("\"scafctl\"")'
+
+      action-filter-sync-mcp-config-handles-jsonc:
+        description: Running -a sync-mcp-config updates JSONC config without exposing existing disk secrets in action output
+        command: [run, solution]
+        args: ["-a", "sync-mcp-config", "harness=vscode", "scope=workspace", "-o", "json"]
+        init:
+          - command: |
+              mkdir -p .vscode
+              printf '// existing jsonc\n{\n  "servers": {\n    "personal": {\n      "command": "my-mcp",\n      "env": {"PERSONAL_TOKEN": "jsonc-personal-disk-secret"},\n    },\n  },\n}\n' > .vscode/mcp.json
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__output.actions["sync-mcp-config"].results.status == "overwritten"'
+          - expression: '!(__output.actions.exists(k, k == "read-existing-config"))'
+          - notContains: "jsonc-personal-disk-secret"
+            target: combined
+          - expression: '__files[".vscode/mcp.json"].content.contains("\"personal\"")'
+          - expression: '__files[".vscode/mcp.json"].content.contains("jsonc-personal-disk-secret")'
+          - expression: '__files[".vscode/mcp.json"].content.contains("\"scafctl\"")'
+
+      overwrite-existing-unchanged-is-noop:
+        description: Overwrite mode skips rewriting or creating backups when target server already matches
+        command: [run, solution]
+        args: ["harness=claude-code", "scope=workspace", "overwriteExisting=true", "-o", "json"]
+        init:
+          - command: |
+              printf '{\n  "mcpServers": {\n    "scafctl": {\n      "args": ["mcp", "serve"],\n      "command": "scafctl"\n    }\n  }\n}\n' > .mcp.json
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__output.actions["sync-mcp-config"].results.status == "unchanged"'
+          - expression: '!(".mcp.json.bak" in __files)'
+
+      rejects-orphan-server-secrets:
+        description: Fails validation when serverSecrets names a server not defined in servers
+        command: [run, solution]
+        args:
+          - "harness=claude-code"
+          - "scope=workspace"
+          - "-r"
+          - 'serverSecrets={"orphan":{"env":{"TOKEN":"my-token"}}}'
+        expectFailure: true
+        assertions:
+          - contains: "missing from"
+            target: stderr
+          - contains: "orphan"
+            target: stderr

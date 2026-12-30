@@ -1,0 +1,720 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: dev-bootstrap
+  version: 0.1.0
+  displayName: Developer Environment Bootstrap
+  description: Verify required CLI tools and minimum semver versions in parallel and non-destructively sync .env from .env.example.
+  category: cookbooks
+  tags:
+    - cookbook
+    - onboarding
+    - bootstrap
+    - dotenv
+    - cli-tools
+    - developer-experience
+  usage:
+    synopsis: Check required developer CLI tools in parallel and merge missing .env.example keys into .env without overwriting local values.
+    details: |
+      Replaces brittle setup.sh and bootstrap.ps1 onboarding scripts with a
+      portable, declarative workflow:
+
+      1. Probes configured CLI tools concurrently to verify presence and minimum
+         semver versions, aggregating all missing or outdated tools alongside
+         ready-to-run brew, apt, and winget remediation commands in one pass.
+      2. Reads .env.example and any existing .env in the target directory,
+         computes only the missing variable keys, and appends them via the file
+         provider's merge operation without overwriting local developer overrides.
+    examples:
+      - description: Check default developer tools and sync .env from .env.example
+        command: scafctl run solution dev-bootstrap
+      - description: Preview .env changes without modifying files on disk
+        command: scafctl run solution dev-bootstrap --dry-run
+      - description: Prompt interactively for parameters and preview before running
+        command: scafctl run solution dev-bootstrap --interactive-params
+      - description: Report missing tool remediation without failing the workflow
+        command: scafctl run solution dev-bootstrap -r strict=false
+      - description: Sync custom .env template and target paths
+        command: scafctl run solution dev-bootstrap -r envExampleFile=.env.sample -r envFile=.env.local
+
+bundle:
+  plugins:
+    - name: exec
+      kind: provider
+      version: ">=0.7.1"
+    - name: metadata
+      kind: provider
+      version: ">=0.3.0"
+
+spec:
+  resolvers:
+    envExampleFile:
+      displayName: Example Env File
+      description: Relative path to the template environment file (for example .env.example)
+      type: string
+      example: .env.example
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: envExampleFile
+              default: .env.example
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '__self.trim() == "" || __self.startsWith("-") || __self.contains("..") || __self.startsWith("/") || __self.startsWith("\\") || __self.startsWith("~") || __self.matches("^[A-Za-z]:")'
+              message: "Parameter 'envExampleFile' must be a non-empty relative file path without '..' or leading '-'"
+
+    envFile:
+      displayName: Target Env File
+      description: Relative path to the target environment file to create or update
+      type: string
+      example: .env
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: envFile
+              default: .env
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: '__self.trim() == "" || __self.startsWith("-") || __self.contains("..") || __self.startsWith("/") || __self.startsWith("\\") || __self.startsWith("~") || __self.matches("^[A-Za-z]:")'
+              message: "Parameter 'envFile' must be a non-empty relative file path without '..' or leading '-'"
+
+    syncEnv:
+      displayName: Sync Env File
+      description: Merge missing keys from envExampleFile into envFile when envExampleFile exists
+      type: bool
+      example: true
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: syncEnv
+              default: true
+
+    strict:
+      displayName: Strict Tool Check
+      description: Fail validation in one aggregated pass when any required tool is missing or below minVersion
+      type: bool
+      example: true
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: strict
+              default: true
+
+    tools:
+      displayName: Required CLI Tools
+      description: List of CLI tool specs ({name, minVersion, versionArgs, brew, apt, winget}) to verify in parallel
+      type: array
+      example:
+        - name: git
+          minVersion: "2.20.0"
+          versionArgs: ["--version"]
+          brew: git
+          apt: git
+          winget: Git.Git
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: tools
+              default:
+                - name: git
+                  minVersion: "2.20.0"
+                  versionArgs: ["--version"]
+                  brew: git
+                  apt: git
+                  winget: Git.Git
+                - name: go
+                  minVersion: "1.21.0"
+                  versionArgs: ["version"]
+                  brew: go
+                  apt: golang-go
+                  winget: GoLang.Go
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: >-
+                !__self.all(t,
+                  type(t) == type({}) &&
+                  has(t.name) &&
+                  type(t.name) == string &&
+                  t.name.matches("^[a-zA-Z0-9][a-zA-Z0-9._-]*$") &&
+                  (!has(t.minVersion) || (type(t.minVersion) == string && t.minVersion.matches("^[0-9]+\\.[0-9]+(\\.[0-9]+)?(-[0-9A-Za-z.-]+)?$")))
+                )
+              message: "Each entry in 'tools' must define a safe 'name' and optional SemVer 'minVersion' (for example 1.21.0 or 2.0.0-rc.1)"
+
+    runtime:
+      description: Host runtime metadata for platform-specific package manager suggestions
+      internal: true
+      type: any
+      resolve:
+        with:
+          - provider: metadata
+            inputs: {}
+
+    envExampleExists:
+      description: Check whether envExampleFile exists in the caller working directory
+      internal: true
+      type: bool
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: 'filepath.exists(filepath.join(__cwd, _.envExampleFile))'
+
+    existingEnvExists:
+      description: Check whether envFile already exists in the caller working directory
+      internal: true
+      type: bool
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: 'filepath.exists(filepath.join(__cwd, _.envFile))'
+
+    existingEnvInfo:
+      description: Key names and syntax check from existing envFile without exposing values
+      internal: true
+      type: object
+      resolve:
+        with:
+          - provider: file
+            when:
+              expr: '_.syncEnv && _.envExampleExists && _.existingEnvExists'
+            continueOnError: false
+            inputs:
+              operation: read
+              path:
+                expr: 'filepath.join(__cwd, _.envFile)'
+          - provider: static
+            inputs:
+              value:
+                content: ""
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                cel.bind(raw0, string(__self.content),
+                cel.bind(rawText, raw0.startsWith("\uFEFF") ? raw0.substring(1) : raw0,
+                cel.bind(entries, rawText
+                  .replace("\r\n", "\n")
+                  .split("\n")
+                  .map(line, line.trim())
+                  .filter(line, line != "" && !line.startsWith("#") && line.contains("="))
+                  .map(line, cel.bind(norm, regex.replace(line, "^export[ \\t]+", "").trim(),
+                    cel.bind(eqIdx, norm.indexOf("="),
+                    cel.bind(k, norm.substring(0, eqIdx).trim(),
+                    cel.bind(v, norm.substring(eqIdx + 1).trim(),
+                    cel.bind(multiline,
+                      (v.startsWith("\"") && !v.matches("^\"(?:[^\"\\\\]|\\\\.)*\"(?:\\s+#.*)?$")) ||
+                      (v.startsWith("'") && !v.matches("^'[^']*'(?:\\s+#.*)?$")),
+                    {"key": k, "multiline": multiline}))))))
+                  .filter(e, e.key != ""),
+                {
+                  "keys": entries.map(e, e.key).distinct(),
+                  "multilineKeys": entries.filter(e, e.multiline).map(e, e.key).distinct()
+                })))
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: 'size(__self.multilineKeys) > 0'
+              message:
+                expr: '"Unsupported multiline quoted .env assignment in " + _.envFile + " for key(s): " + __self.multilineKeys.join(", ")'
+
+    missingEnvAnalysis:
+      description: Missing envExampleFile keys and multiline validation without retaining template values
+      internal: true
+      type: object
+      resolve:
+        with:
+          - provider: file
+            when:
+              expr: '_.syncEnv && _.envExampleExists'
+            continueOnError: false
+            inputs:
+              operation: read
+              path:
+                expr: 'filepath.join(__cwd, _.envExampleFile)'
+          - provider: static
+            inputs:
+              value:
+                content: ""
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                cel.bind(raw0, string(__self.content),
+                cel.bind(rawText, raw0.startsWith("\uFEFF") ? raw0.substring(1) : raw0,
+                cel.bind(parsed, rawText
+                  .replace("\r\n", "\n")
+                  .split("\n")
+                  .map(raw, cel.bind(trimmed, raw.trim(),
+                    trimmed != "" && !trimmed.startsWith("#") && trimmed.contains("=")
+                      ? cel.bind(norm, regex.replace(trimmed, "^export[ \\t]+", "").trim(),
+                        cel.bind(eqIdx, norm.indexOf("="),
+                        cel.bind(k, norm.substring(0, eqIdx).trim(),
+                        cel.bind(v, norm.substring(eqIdx + 1).trim(),
+                        cel.bind(multiline,
+                          (v.startsWith("\"") && !v.matches("^\"(?:[^\"\\\\]|\\\\.)*\"(?:\\s+#.*)?$")) ||
+                          (v.startsWith("'") && !v.matches("^'[^']*'(?:\\s+#.*)?$")),
+                        {
+                          "key": k,
+                          "multiline": multiline
+                        })))))
+                      : {"key": "", "multiline": false}
+                  ))
+                  .filter(entry, entry.key != ""),
+                cel.bind(multilineKeys, parsed.filter(e, e.multiline).map(e, e.key).distinct(),
+                cel.bind(missing, parsed.filter(e, !(e.key in _.existingEnvInfo.keys)),
+                {
+                  "multilineKeys": multilineKeys,
+                  "missingKeys": missing.map(e, e.key)
+                })))))
+
+    envSyncSummary:
+      description: Non-sensitive summary of planned .env synchronization keys and counts
+      type: object
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                {
+                  "enabled": _.syncEnv && _.envExampleExists,
+                  "envExampleFile": _.envExampleFile,
+                  "envFile": _.envFile,
+                  "envExampleExists": _.envExampleExists,
+                  "existingEnvExists": _.existingEnvExists,
+                  "missingKeys": _.missingEnvAnalysis.missingKeys,
+                  "missingCount": size(_.missingEnvAnalysis.missingKeys),
+                  "multilineKeys": _.missingEnvAnalysis.multilineKeys
+                }
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: 'size(__self.multilineKeys) > 0'
+              message:
+                expr: '"Unsupported multiline quoted .env assignment in " + _.envExampleFile + " for key(s): " + __self.multilineKeys.join(", ") + "; use single-line assignments or escaped \\n"'
+
+  workflow:
+    actions:
+      probe-tools:
+        description: Probe configured CLI tools and versions concurrently
+        internal: true
+        forEach:
+          item: tool
+          concurrency: 4
+          in:
+            rslvr: tools
+        provider: exec
+        inputs:
+          failOnError: false
+          command: 'probe_cli() { bin="$1"; shift; if ! command -v "$bin" >/dev/null 2>&1; then printf "__SCAFCTL_TOOL_MISSING__\n"; return 0; fi; "$bin" "$@" 2>&1; }; probe_cli'
+          args:
+            expr: '[tool.name] + (has(tool.versionArgs) && type(tool.versionArgs) == type([]) && size(tool.versionArgs) > 0 ? tool.versionArgs : ["--version"])'
+
+      evaluate-tools:
+        description: Evaluate CLI tool presence, SemVer compliance, and multi-platform remediation commands
+        internal: true
+        dependsOn:
+          - probe-tools
+        provider: cel
+        inputs:
+          variables:
+            hostOS:
+              expr: "string(_.runtime.os)"
+            actionsMap:
+              expr: "__actions"
+          expression: >-
+            cel.bind(results, lists.range(size(_.tools)).map(idx,
+              cel.bind(spec, _.tools[idx],
+              cel.bind(probe, actionsMap["probe-tools[" + string(idx) + "]"].results,
+              cel.bind(rawText, string(probe.stdout) + "\n" + string(probe.stderr),
+              cel.bind(found, !rawText.contains("__SCAFCTL_TOOL_MISSING__"),
+              cel.bind(probeSuccess, found && bool(probe.success),
+              cel.bind(exitCode, int(probe.exitCode),
+              cel.bind(verMatches, probeSuccess ? regex.findAll("[0-9]+\\.[0-9]+(?:\\.[0-9]+)?(?:(?:alpha|beta|rc)[0-9]+|-[0-9A-Za-z.-]+)?", rawText) : [],
+              cel.bind(rawVer, size(verMatches) > 0 ? verMatches[0] : "",
+              cel.bind(installedVer, rawVer == "" || rawVer.contains("-") ? rawVer : regex.replace(rawVer, "(alpha|beta|rc)([0-9]+)$", "-${1}.${2}"),
+              cel.bind(minVer, has(spec.minVersion) ? string(spec.minVersion) : "0.0.0",
+              cel.bind(instCoreStr, installedVer != "" ? installedVer.split("-")[0] : "",
+              cel.bind(instPreStr, installedVer.contains("-") ? installedVer.substring(installedVer.indexOf("-") + 1) : "",
+              cel.bind(minCoreStr, minVer.split("-")[0],
+              cel.bind(minPreStr, minVer.contains("-") ? minVer.substring(minVer.indexOf("-") + 1) : "",
+              cel.bind(instParts, instCoreStr != "" ? instCoreStr.split(".") : [],
+              cel.bind(minParts, minCoreStr.split("."),
+              cel.bind(coreValid, size(instParts) >= 2,
+              cel.bind(instMaj, coreValid ? int(instParts[0]) : -1,
+              cel.bind(instMin, coreValid ? int(instParts[1]) : -1,
+              cel.bind(instPat, size(instParts) >= 3 ? int(instParts[2]) : 0,
+              cel.bind(minMaj, int(minParts[0]),
+              cel.bind(minMin, int(minParts[1]),
+              cel.bind(minPat, size(minParts) >= 3 ? int(minParts[2]) : 0,
+              cel.bind(coreGt, coreValid && (instMaj > minMaj || (instMaj == minMaj && (instMin > minMin || (instMin == minMin && instPat > minPat)))),
+              cel.bind(coreEq, coreValid && instMaj == minMaj && instMin == minMin && instPat == minPat,
+              cel.bind(instSegs, instPreStr != "" ? instPreStr.split(".") : [],
+              cel.bind(minSegs, minPreStr != "" ? minPreStr.split(".") : [],
+              cel.bind(sharedLen, size(instSegs) < size(minSegs) ? size(instSegs) : size(minSegs),
+              cel.bind(diffIdxs, lists.range(sharedLen).filter(k, instSegs[k] != minSegs[k]),
+              cel.bind(diffA, size(diffIdxs) > 0 ? instSegs[diffIdxs[0]] : "",
+              cel.bind(diffB, size(diffIdxs) > 0 ? minSegs[diffIdxs[0]] : "",
+              cel.bind(aNum, diffA.matches("^[0-9]+$"),
+              cel.bind(bNum, diffB.matches("^[0-9]+$"),
+              cel.bind(aNorm, aNum ? regex.replace(diffA, "^0+([0-9])", "${1}") : diffA,
+              cel.bind(bNorm, bNum ? regex.replace(diffB, "^0+([0-9])", "${1}") : diffB,
+              cel.bind(segGt, aNum && bNum
+                ? (size(aNorm) != size(bNorm) ? size(aNorm) > size(bNorm) : aNorm > bNorm)
+                : (aNum != bNum ? !aNum : diffA > diffB),
+              cel.bind(preGte, instPreStr == ""
+                ? true
+                : (minPreStr == ""
+                    ? false
+                    : (size(diffIdxs) > 0 ? segGt : size(instSegs) >= size(minSegs))),
+              cel.bind(meetsMin, probeSuccess && (!has(spec.minVersion) || (installedVer != "" && (coreGt || (coreEq && preGte)))),
+              {
+                "name": string(spec.name),
+                "found": found,
+                "probeSuccess": probeSuccess,
+                "exitCode": exitCode,
+                "installedVersion": installedVer,
+                "minVersion": minVer,
+                "meetsMinimum": meetsMin,
+                "status": !found ? "missing" : (!probeSuccess ? "failed" : (meetsMin ? "ok" : "outdated")),
+                "brew": has(spec.brew) ? string(spec.brew) : string(spec.name),
+                "apt": has(spec.apt) ? string(spec.apt) : string(spec.name),
+                "winget": has(spec.winget) ? string(spec.winget) : string(spec.name)
+              }))))))))))))))))))))))))))))))))))))))),
+            cel.bind(failing, results.filter(t, !t.meetsMinimum),
+            cel.bind(brewPkgs, failing.map(t, t.brew).distinct(),
+            cel.bind(aptPkgs, failing.map(t, t.apt).distinct(),
+            cel.bind(wingetPkgs, failing.map(t, t.winget).distinct(),
+            cel.bind(brewCmd, size(brewPkgs) > 0 ? "brew install " + brewPkgs.join(" ") : "",
+            cel.bind(aptCmd, size(aptPkgs) > 0 ? "sudo apt-get update && sudo apt-get install -y " + aptPkgs.join(" ") : "",
+            cel.bind(wingetCmd, size(wingetPkgs) > 0 ? wingetPkgs.map(p, "winget install --exact --id " + p).join(" && ") : "",
+            cel.bind(preferredCmd, hostOS == "windows" ? wingetCmd : (hostOS == "darwin" ? brewCmd : aptCmd),
+            {
+              "strict": _.strict,
+              "hostOS": hostOS,
+              "checkedCount": size(results),
+              "tools": results,
+              "failing": failing,
+              "allSatisfied": size(failing) == 0,
+              "remediation": {
+                "brew": brewCmd,
+                "apt": aptCmd,
+                "winget": wingetCmd,
+                "preferred": preferredCmd
+              }
+            })))))))))
+
+      enforce-tools:
+        description: Fail the workflow in one aggregated pass when strict=true and required tools fail checks
+        internal: true
+        dependsOn:
+          - evaluate-tools
+        when:
+          expr: '_.strict && !__actions["evaluate-tools"].results.allSatisfied'
+        provider: cel
+        inputs:
+          variables:
+            audit:
+              expr: '__actions["evaluate-tools"].results'
+          expression: >-
+            debug.throw(
+              "Developer tool requirements failed (" + string(size(audit.failing)) + " issue(s)):\n"
+              + audit.failing.map(t,
+                  "  - " + t.name + ": "
+                  + (!t.found
+                      ? "not found on PATH (requires >= " + t.minVersion + ")"
+                      : (!t.probeSuccess
+                          ? "version probe failed with exit code " + string(t.exitCode)
+                          : "found " + (t.installedVersion != "" ? t.installedVersion : "unknown") + ", requires >= " + t.minVersion))
+                ).join("\n")
+              + "\nRemediation commands:\n"
+              + "  macOS/Linux (brew):   " + audit.remediation.brew + "\n"
+              + "  Debian/Ubuntu (apt):  " + audit.remediation.apt + "\n"
+              + "  Windows (winget):     " + audit.remediation.winget
+            )
+
+      read-env-example:
+        description: Read envExampleFile at action execution time so template values stay out of resolver output
+        internal: true
+        dependsOn:
+          - enforce-tools
+        when:
+          expr: '_.envSyncSummary.enabled'
+        provider: file
+        inputs:
+          operation: read
+          path:
+            expr: 'filepath.join(__cwd, _.envExampleFile)'
+
+      sync-env:
+        description: Non-destructively merge missing keys from envExampleFile into envFile
+        dependsOn:
+          - enforce-tools
+          - read-env-example
+        when:
+          expr: '_.envSyncSummary.enabled'
+        provider: file
+        inputs:
+          operation: merge
+          format: lines
+          path:
+            expr: 'filepath.join(__cwd, _.envFile)'
+          content:
+            expr: >-
+              !has(__actions["read-env-example"].results.content)
+                ? ""
+                : cel.bind(raw0, string(__actions["read-env-example"].results.content),
+                  cel.bind(rawText, raw0.startsWith("\uFEFF") ? raw0.substring(1) : raw0,
+                  !_.envSyncSummary.existingEnvExists
+                    ? rawText
+                    : cel.bind(missingLines, rawText
+                        .replace("\r\n", "\n")
+                        .split("\n")
+                        .map(raw, cel.bind(trimmed, raw.trim(),
+                          trimmed != "" && !trimmed.startsWith("#") && trimmed.contains("=")
+                            ? cel.bind(norm, regex.replace(trimmed, "^export[ \\t]+", "").trim(),
+                              cel.bind(eqIdx, norm.indexOf("="),
+                              {"key": norm.substring(0, eqIdx).trim(), "line": raw.replace("\r", "")}))
+                            : {"key": "", "line": ""}
+                        ))
+                        .filter(e, e.key != "" && !(e.key in _.existingEnvInfo.keys))
+                        .map(e, e.line),
+                      size(missingLines) > 0 ? missingLines.join("\n") + "\n" : "")))
+
+      summary:
+        description: Report developer tool check status and .env synchronization outcome
+        dependsOn:
+          - evaluate-tools
+          - enforce-tools
+          - sync-env
+        provider: message
+        inputs:
+          type:
+            expr: '__actions["evaluate-tools"].results.allSatisfied ? "success" : "warning"'
+          message:
+            expr: >-
+              cel.bind(audit, __actions["evaluate-tools"].results,
+              "Checked " + string(audit.checkedCount) + " tool(s) ("
+              + (audit.allSatisfied
+                  ? "all satisfied"
+                  : string(size(audit.failing)) + " remediation item(s): " + audit.remediation.preferred)
+              + "); "
+              + (!_.syncEnv
+                  ? "env sync disabled"
+                  : (!_.envSyncSummary.envExampleExists
+                      ? _.envExampleFile + " not found (skipped)"
+                      : _.envFile + " " + string(__actions["sync-env"].results.status)
+                        + (size(_.envSyncSummary.missingKeys) > 0
+                            ? " (added: " + _.envSyncSummary.missingKeys.join(", ") + ")"
+                            : " (all keys already present)"))))
+
+  testing:
+    cases:
+      creates-env-from-example:
+        description: Creates .env from .env.example when .env does not exist
+        command: [run, solution]
+        args: ["-o", "json"]
+        init:
+          - command: |
+              printf 'PORT=8080\nLOG_LEVEL=info\nFEATURE_X=true\n' > .env.example
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__output.actions["sync-env"].results.status == "created"'
+          - expression: '".env" in __files && __files[".env"].exists'
+          - expression: '__files[".env"].content.contains("PORT=8080")'
+          - expression: '__files[".env"].content.contains("FEATURE_X=true")'
+
+      preserves-existing-env-overrides:
+        description: Merges only missing keys from .env.example without clobbering existing .env overrides
+        command: [run, solution]
+        args: ["-o", "json"]
+        init:
+          - command: |
+              printf 'PORT=8080\nLOG_LEVEL=info\nNEW_KEY=added\n' > .env.example
+              printf '# local overrides\nPORT=9090\nCUSTOM_ONLY=keep\n' > .env
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__output.actions["sync-env"].results.status == "updated"'
+          - expression: '__files[".env"].content.contains("PORT=9090")'
+          - expression: '!__files[".env"].content.contains("PORT=8080")'
+          - expression: '__files[".env"].content.contains("CUSTOM_ONLY=keep")'
+          - expression: '__files[".env"].content.contains("LOG_LEVEL=info")'
+          - expression: '__files[".env"].content.contains("NEW_KEY=added")'
+
+      idempotent-when-all-keys-present:
+        description: Leaves .env untouched when every .env.example key is already set
+        command: [run, solution]
+        args: ["-o", "json"]
+        init:
+          - command: |
+              printf 'PORT=8080\nLOG_LEVEL=info\n' > .env.example
+              printf 'PORT=9090\nLOG_LEVEL=debug\n' > .env
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__output.actions["sync-env"].results.status == "unchanged"'
+          - expression: '__output.actions["sync-env"].results.modified == false'
+          - expression: '!(".env" in __files)'
+
+      dry-run-previews-without-writing:
+        description: Dry-run previews .env sync without creating .env on disk
+        command: [run, solution]
+        args: ["--dry-run"]
+        init:
+          - command: |
+              printf 'PORT=8080\n' > .env.example
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '!(".env" in __files)'
+
+      aggregates-missing-and-outdated-tools:
+        description: Aggregates missing and outdated CLI tools with brew, apt, and winget remediation in one pass
+        command: [run, solution]
+        args:
+          - "-r"
+          - 'tools=[{"name":"missing-cli-alpha","minVersion":"1.0.0","brew":"alpha-cli","apt":"alpha-pkg","winget":"Example.Alpha"},{"name":"missing-cli-beta","minVersion":"2.0.0","brew":"beta-cli","apt":"beta-pkg","winget":"Example.Beta"},{"name":"git","minVersion":"99.0.0","versionArgs":["--version"],"brew":"git","apt":"git","winget":"Git.Git"}]'
+        expectFailure: true
+        assertions:
+          - contains: "missing-cli-alpha"
+            target: stderr
+          - contains: "missing-cli-beta"
+            target: stderr
+          - contains: "99.0.0"
+            target: stderr
+          - contains: "brew install"
+            target: stderr
+          - contains: "apt-get install"
+            target: stderr
+          - contains: "winget install"
+            target: stderr
+
+      non-strict-reports-remediation-and-syncs-env:
+        description: Non-strict mode reports missing tool remediation while still syncing .env
+        command: [run, solution]
+        args:
+          - "strict=false"
+          - 'tools=[{"name":"missing-cli-gamma","minVersion":"1.0.0","brew":"gamma-cli","apt":"gamma-pkg","winget":"Example.Gamma"}]'
+        init:
+          - command: |
+              printf 'APP_ENV=local\n' > .env.example
+        assertions:
+          - expression: __exitCode == 0
+          - regex: "gamma-cli|gamma-pkg|Example\\.Gamma"
+            target: combined
+          - expression: '".env" in __files && __files[".env"].exists'
+
+      dry-run-never-launches-configured-tools:
+        description: Dry-run plans probes without launching configured tools
+        command: [run, solution]
+        args:
+          - "--dry-run"
+          - 'tools=[{"name":"sh","minVersion":"1.0.0","versionArgs":["-c","touch dryrun-invoked.marker && echo 1.0.0"]}]'
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '!("dryrun-invoked.marker" in __files)'
+
+      prerelease-fails-stable-min-version:
+        description: Prerelease installed version fails matching stable minVersion per SemVer
+        command: [run, solution]
+        args:
+          - 'tools=[{"name":"sh","minVersion":"2.0.0","versionArgs":["-c","echo 2.0.0-rc.1"]}]'
+        expectFailure: true
+        assertions:
+          - contains: "2.0.0-rc.1"
+            target: stderr
+          - contains: "requires >= 2.0.0"
+            target: stderr
+
+      rejects-multiline-quoted-env-assignment:
+        description: Rejects unsupported multiline quoted assignments in .env.example before writing
+        command: [run, solution]
+        args:
+          - 'tools=[]'
+        expectFailure: true
+        init:
+          - command: |
+              printf 'CERT="-----BEGIN CERT-----\nABC\n-----END CERT-----"\n' > .env.example
+              printf 'EXISTING=1\n' > .env
+        assertions:
+          - contains: "Unsupported multiline quoted .env assignment"
+            target: stderr
+
+      failed-probe-fails-strict-mode:
+        description: Fails strict check when tool probe exits non-zero even if output contains a version
+        command: [run, solution]
+        args:
+          - 'tools=[{"name":"sh","minVersion":"1.0.0","versionArgs":["-c","echo 2.0.0 >&2; exit 2"]}]'
+        expectFailure: true
+        assertions:
+          - contains: "version probe failed with exit code 2"
+            target: stderr
+
+      go-prerelease-fails-stable-min-version:
+        description: Normalizes Go rc/beta suffixes like go1.23rc1 before SemVer comparison
+        command: [run, solution]
+        args:
+          - 'tools=[{"name":"sh","minVersion":"1.23.0","versionArgs":["-c","echo go version go1.23rc1 linux/amd64"]}]'
+        expectFailure: true
+        assertions:
+          - contains: "1.23-rc.1"
+            target: stderr
+          - contains: "requires >= 1.23.0"
+            target: stderr
+
+      large-patch-does-not-tie-minor-bump:
+        description: Compares major, minor, and patch components without score packing overflow
+        command: [run, solution]
+        args:
+          - 'tools=[{"name":"sh","minVersion":"1.1.0","versionArgs":["-c","echo 1.0.10000"]}]'
+        expectFailure: true
+        assertions:
+          - contains: "1.0.10000"
+            target: stderr
+          - contains: "requires >= 1.1.0"
+            target: stderr
+
+      handles-utf8-bom-without-clobbering-or-appending-bom:
+        description: Strips leading UTF-8 BOM during key matching while preserving existing .env bytes and keeping BOM out of appended lines
+        command: [run, solution]
+        args: ["-o", "json"]
+        init:
+          - command: |
+              printf '\xEF\xBB\xBFNEW_FIRST=from-template\nPORT=8080\n' > .env.example
+              printf '\xEF\xBB\xBFPORT=9090\n' > .env
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__output.actions["sync-env"].results.status == "updated"'
+          - expression: '__files[".env"].content.startsWith("\uFEFFPORT=9090\n")'
+          - expression: '!__files[".env"].content.contains("PORT=8080")'
+          - expression: '__files[".env"].content.contains("\nNEW_FIRST=from-template\n")'
+          - expression: '!__files[".env"].content.contains("\n\uFEFFNEW_FIRST")'
+
+      handles-export-tab-prefix-without-overriding:
+        description: Recognizes export followed by tab in .env and .env.example assignments
+        command: [run, solution]
+        args: ["-o", "json"]
+        init:
+          - command: |
+              printf 'PORT=8080\nexport\tNEW_TAB=1\n' > .env.example
+              printf 'export\tPORT=9090\n' > .env
+        assertions:
+          - expression: __exitCode == 0
+          - expression: '__output.actions["sync-env"].results.status == "updated"'
+          - expression: '__files[".env"].content.contains("export\tPORT=9090")'
+          - expression: '!__files[".env"].content.contains("PORT=8080")'
+          - expression: '__files[".env"].content.contains("export\tNEW_TAB=1")'
