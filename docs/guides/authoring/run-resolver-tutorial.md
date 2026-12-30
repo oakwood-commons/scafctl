@@ -39,7 +39,7 @@ This tutorial covers the `scafctl run resolver` command -- a debugging and inspe
 > **Skip manual copy-pasting:** Materialize the ready-to-run lab files (`demo.yaml`, `dep-demo.yaml`, `plan-aware.yaml`, `phases-demo.yaml`, `param-demo.yaml`, `params.yaml`, `param-default-demo.yaml`, and `param-string-demo.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=core/run-resolver
+> scafctl run solution scafctl-tutorials track=core/run-resolver
 > cd scafctl-tutorials/core/run-resolver
 > ~~~
 

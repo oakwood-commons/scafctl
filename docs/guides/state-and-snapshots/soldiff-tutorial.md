@@ -74,7 +74,7 @@ Returns structured JSON with `changes` array and `summary` object -- useful for 
 > **Ready-to-run lab files:** Materialize `solution-v1.yaml`, `solution-v2.yaml`, and an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=core/soldiff
+> scafctl run solution scafctl-tutorials track=core/soldiff
 > cd scafctl-tutorials/core/soldiff
 > ~~~
 

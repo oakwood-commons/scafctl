@@ -84,7 +84,7 @@ CWD (current working directory)
 > **Ready-to-run lab files:** Materialize `source.txt`, `solution.yaml`, `generator.yaml`, and an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=core/output-dir
+> scafctl run solution scafctl-tutorials track=core/output-dir
 > cd scafctl-tutorials/core/output-dir
 > ~~~
 

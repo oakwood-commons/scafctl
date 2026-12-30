@@ -35,7 +35,7 @@ You can inspect handlers, verify a clean install, and preview `tkn:` placeholder
 scafctl get auth-handlers
 scafctl auth status
 scafctl auth diagnose
-scafctl run solution tutorials track=operations/auth
+scafctl run solution scafctl-tutorials track=operations/auth
 ```
 
 ## Prerequisites
@@ -1595,7 +1595,7 @@ scafctl auth token purge gcp
 > **Ready-made lab files:** Materialize `dryrun-token.yaml`, `custom-oauth2-handler.yaml`, `graph-example.yaml`, and `github-repos.yaml` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=operations/auth
+> scafctl run solution scafctl-tutorials track=operations/auth
 > cd scafctl-tutorials/operations/auth
 > ~~~
 

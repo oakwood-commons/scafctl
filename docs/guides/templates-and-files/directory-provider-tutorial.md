@@ -36,7 +36,7 @@ This tutorial walks you through using the `directory` provider to list, scan, cr
 > **Skip manual copy-pasting:** Materialize the ready-to-run lab files (`list-dir.yaml`, `scan-configs.yaml`, `create-dirs.yaml`, and sample `config/*.yaml` fixtures) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=providers/directory-provider
+> scafctl run solution scafctl-tutorials track=providers/directory-provider
 > cd scafctl-tutorials/providers/directory-provider
 > ~~~
 

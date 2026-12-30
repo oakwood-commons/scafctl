@@ -147,7 +147,7 @@ For complex inputs, load them from a YAML or JSON file using the `@` prefix:
 > **Skip manual copy-pasting:** Materialize the file-based fixtures (`inputs.yaml`, `greeting.txt`, and `request.json`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=core/run-provider
+> scafctl run solution scafctl-tutorials track=core/run-provider
 > cd scafctl-tutorials/core/run-provider
 > ~~~
 

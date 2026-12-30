@@ -445,7 +445,7 @@ cel:
 > **Ready-to-run lab files:** Materialize `production-config.yaml`, a strict built-in-only `solution.yaml`, and an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=core/security-hardening
+> scafctl run solution scafctl-tutorials track=core/security-hardening
 > cd scafctl-tutorials/core/security-hardening
 > ~~~
 

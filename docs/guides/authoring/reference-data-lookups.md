@@ -47,7 +47,7 @@ keeps the data-loading strategy explicit and swappable.
 > **Skip manual copy-pasting:** Materialize the ready-to-run lab files (`inline-lookup.yaml`, `regions.json`, and `lookup.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=core/reference-data-lookups
+> scafctl run solution scafctl-tutorials track=core/reference-data-lookups
 > cd scafctl-tutorials/core/reference-data-lookups
 > ~~~
 

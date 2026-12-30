@@ -123,7 +123,7 @@ func TestCookbooksManifestAndWorkflows(t *testing.T) {
 	entries := parseCookbookManifest(t, manifestBytes)
 
 	expectedNames := []string{
-		"tutorials",
+		"scafctl-tutorials",
 		"dev-bootstrap",
 		"repo-drift-audit",
 		"ai-harness-sync",
@@ -164,9 +164,13 @@ func TestCookbooksManifestAndWorkflows(t *testing.T) {
 		"if: always()",
 		"!cancelled()",
 		"sign-plugin.yml@sign-plugin/v1",
+		`TARGET_SOLUTION="scafctl-tutorials"`,
+		`if [ "$SOL_NAME" = "scafctl-tutorials" ]; then`,
 	} {
 		assert.Contains(t, publishText, marker)
 	}
+	assert.NotContains(t, publishText, `TARGET_SOLUTION="tutorials"`)
+	assert.NotContains(t, publishText, `if [ "$SOL_NAME" = "tutorials" ]; then`)
 
 	releasePath := filepath.Join(root, ".github", "workflows", "release.yml")
 	releaseBytes, err := os.ReadFile(releasePath) //nolint:gosec // reading workflow fixture
@@ -189,9 +193,11 @@ func TestCookbooksManifestAndWorkflows(t *testing.T) {
 		"if: always()",
 		"!cancelled()",
 		"sign-plugin.yml@sign-plugin/v1",
+		`if [ "$SOL_NAME" = "scafctl-tutorials" ]; then`,
 	} {
 		assert.Contains(t, releaseText, marker)
 	}
+	assert.NotContains(t, releaseText, `if [ "$SOL_NAME" = "tutorials" ]; then`)
 }
 
 func TestCookbooksValidateTestUsageAndPackage(t *testing.T) {

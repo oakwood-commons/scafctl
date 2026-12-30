@@ -18,7 +18,7 @@ Materialize the 8 progressive workflow labs into `./scafctl-tutorials/`:
 
 ~~~shell
 # Goal: materialize core/actions lab files and OS-native README into ./scafctl-tutorials/
-scafctl run solution tutorials track=core/actions
+scafctl run solution scafctl-tutorials track=core/actions
 cd scafctl-tutorials/core/actions
 ~~~
 

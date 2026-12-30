@@ -24,7 +24,7 @@ flowchart LR
 > **Ready-made lab files:** Materialize the sample scaffold (`my-app.yaml`) and customized generator (`project-generator.yaml`) into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=getting-started/02-scaffolding
+> scafctl run solution scafctl-tutorials track=getting-started/02-scaffolding
 > cd scafctl-tutorials/getting-started/02-scaffolding
 > ~~~
 

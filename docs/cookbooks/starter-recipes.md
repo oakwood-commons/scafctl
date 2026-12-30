@@ -73,7 +73,7 @@ These multi-concept recipes replace common 30-80 line shell and scripting wrappe
 ## Hands-On Lab Tracks vs. Starter Recipes
 
 - **`scafctl get examples` / `scafctl new solution --from-example`** inspect and materialize curated starter YAML recipes embedded in the binary.
-- **`scafctl run solution tutorials`** materializes complete multi-file hands-on lab workspaces (`README.md`, fixtures, templates, and functional tests) synced with the [Getting Started](../getting-started/_index.md) and [How-To Guides](../guides/_index.md) tracks.
+- **`scafctl run solution scafctl-tutorials`** materializes complete multi-file hands-on lab workspaces (`README.md`, fixtures, templates, and functional tests) synced with the [Getting Started](../getting-started/_index.md) and [How-To Guides](../guides/_index.md) tracks.
 
 ## Next Steps
 

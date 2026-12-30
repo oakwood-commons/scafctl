@@ -25,7 +25,7 @@ From any solution file, directory, stdin (`-f -`), or catalog reference, `scafct
 > **Ready-to-run lab files:** Materialize `ui-schema.yaml`, `ui-schema-overrides.yaml`, `params.yaml`, and an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=core/ui-schema
+> scafctl run solution scafctl-tutorials track=core/ui-schema
 > cd scafctl-tutorials/core/ui-schema
 > ~~~
 

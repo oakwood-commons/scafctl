@@ -4,6 +4,7 @@
 package integration
 
 import (
+	"encoding/json"
 	"fmt"
 	iofs "io/fs"
 	"os"
@@ -52,6 +53,7 @@ var (
 	fenceOpenRe          = regexp.MustCompile("^([ \\t]*)(?:(`{3,})([^`]*)|(~{3,})(.*))$")
 	pathOnlySpanRe       = regexp.MustCompile(`^["']?(?:\.\.?[\\/])*examples[\\/]`)
 	kindSolutionLineRe   = regexp.MustCompile(`(?m)^kind:\s*Solution\s*(?:#.*)?$`)
+	staleTutorialRefRe   = regexp.MustCompile(`\b(?:(?:run|get)\s+solution|catalog\s+(?:inspect|pull|push|save)|(?:extract|diff)\s+bundle)\s+tutorials\b`)
 )
 
 type unbundledExamplesRef struct {
@@ -1659,6 +1661,15 @@ func checkDocsCLIGrammar(t *testing.T, projectRoot string) {
 	totalChecked := 0
 	var allViolations []string
 
+	var staleRefs []string
+	checkStaleRefs := func(label, body string) {
+		for lineIdx, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+			if staleTutorialRefRe.MatchString(line) {
+				staleRefs = append(staleRefs, fmt.Sprintf("%s:%d: %s", label, lineIdx+1, strings.TrimSpace(line)))
+			}
+		}
+	}
+
 	for _, relPath := range docTargets {
 		raw, readErr := root.ReadFile(relPath)
 		require.NoError(t, readErr)
@@ -1667,22 +1678,28 @@ func checkDocsCLIGrammar(t *testing.T, projectRoot string) {
 		for _, v := range violations {
 			allViolations = append(allViolations, fmt.Sprintf("%s:%d: %s (%s)", v.File, v.Line, v.Reason, v.Command))
 		}
+		if relPath != "README.md" && relPath != "home/_index.md" {
+			checkStaleRefs(relPath, string(raw))
+		}
 	}
 
 	for _, relPath := range tplTargets {
 		raw, readErr := root.ReadFile(relPath)
 		require.NoError(t, readErr)
 		for _, variant := range renderTutorialTemplateVariants(t, relPath, raw) {
-			n, violations := checkMarkdownCLIGrammar(relPath+"["+variant.label+"]", variant.body, idx)
+			label := relPath + "[" + variant.label + "]"
+			n, violations := checkMarkdownCLIGrammar(label, variant.body, idx)
 			totalChecked += n
 			for _, v := range violations {
 				allViolations = append(allViolations, fmt.Sprintf("%s:%d: %s (%s)", v.File, v.Line, v.Reason, v.Command))
 			}
+			checkStaleRefs(label, variant.body)
 		}
 	}
 
 	assert.GreaterOrEqual(t, totalChecked, minValidatedDocCLICommands, "expected at least %d validated scafctl invocations across docs", minValidatedDocCLICommands)
 	assert.Empty(t, allViolations, "documented scafctl invocations must match the live Cobra command tree:\n%s", strings.Join(allViolations, "\n"))
+	assert.Empty(t, staleRefs, "user-facing docs and tutorial templates must reference scafctl-tutorials rather than tutorials:\n%s", strings.Join(staleRefs, "\n"))
 }
 
 func TestDocsCLIGrammar(t *testing.T) {
@@ -2238,10 +2255,35 @@ func TestTutorialsDrift(t *testing.T) {
 	require.NoError(t, err)
 	var sol solution.Solution
 	require.NoError(t, sol.UnmarshalFromBytes(rawSol), "tutorials solution.yaml must unmarshal cleanly")
-	assert.Equal(t, "tutorials", sol.Metadata.Name)
+	assert.Equal(t, "scafctl-tutorials", sol.Metadata.Name)
+	assert.Equal(t, "learning", sol.Metadata.Category)
+	require.NotNil(t, sol.Metadata.Usage)
+	require.NotEmpty(t, sol.Metadata.Usage.Examples)
+	for _, ex := range sol.Metadata.Usage.Examples {
+		assert.Contains(t, ex.Command, "scafctl run solution scafctl-tutorials")
+		assert.NotContains(t, ex.Command, "run solution tutorials")
+	}
 	require.FileExists(t, lockPath, "tutorials solution.lock must be committed")
 
 	env := isolatedTutorialTestEnv(t)
+
+	usageOut, usageErr, usageCode := runScafctlWithEnvInDir(t, t.TempDir(), env, "get", "solution", "-f", solPath, "--usage", "-o", "json")
+	require.Equal(t, 0, usageCode, "tutorials get solution --usage failed:\n%s\n%s", usageOut, usageErr)
+	var usageDoc struct {
+		Name     string `json:"name"`
+		Run      string `json:"run"`
+		Examples []struct {
+			Command string `json:"command"`
+		} `json:"examples"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(usageOut), &usageDoc))
+	assert.Equal(t, "scafctl-tutorials", usageDoc.Name)
+	assert.Contains(t, usageDoc.Run, "run solution -f")
+	require.NotEmpty(t, usageDoc.Examples)
+	for _, ex := range usageDoc.Examples {
+		assert.Contains(t, ex.Command, "scafctl run solution scafctl-tutorials")
+		assert.NotContains(t, ex.Command, "run solution tutorials")
+	}
 
 	valOut, valErr, valCode := runScafctlWithEnvInDir(t, t.TempDir(), env, "validate", "--strict", "-f", solPath)
 	require.Equal(t, 0, valCode, "tutorials solution validate --strict failed:\n%s\n%s", valOut, valErr)
@@ -2255,7 +2297,12 @@ func TestTutorialsDrift(t *testing.T) {
 	require.Equal(t, 0, code, "default tutorials run failed:\n%s\n%s", out, errOut)
 
 	wsDir := filepath.Join(defaultWork, "scafctl-tutorials")
-	require.FileExists(t, filepath.Join(wsDir, "README.md"))
+	rootReadmePath := filepath.Join(wsDir, "README.md")
+	require.FileExists(t, rootReadmePath)
+	rootReadmeBytes, err := os.ReadFile(rootReadmePath)
+	require.NoError(t, err)
+	assert.Contains(t, string(rootReadmeBytes), "run solution scafctl-tutorials")
+	assert.NotContains(t, string(rootReadmeBytes), "run solution tutorials")
 	require.FileExists(t, filepath.Join(wsDir, "getting-started", "01-getting-started", "hello.yaml"))
 	require.FileExists(t, filepath.Join(wsDir, "getting-started", "01-getting-started", "action-deps.yaml"))
 	require.FileExists(t, filepath.Join(wsDir, "getting-started", "02-scaffolding", "my-app.yaml"))
@@ -2360,4 +2407,23 @@ func TestTutorialsDrift(t *testing.T) {
 		labOut, labErr, labCode := runScafctlWithTimeout(t, tutorialLabTestTimeout, t.TempDir(), nil, labEnv, "test", "-f", labSolPath)
 		require.Equal(t, 0, labCode, "lab solution tests failed for %s:\n%s\n%s", relSol, labOut, labErr)
 	}
+
+	// 6. Packaging into an isolated local catalog publishes and resolves under scafctl-tutorials.
+	t.Run("local catalog packaging and lookup", func(t *testing.T) {
+		t.Parallel()
+
+		pkgEnv := isolatedCatalogEnv(t)
+		pkgOut, pkgErr, pkgCode := runScafctlWithEnvInDir(t, t.TempDir(), pkgEnv, "package", "solution", "-f", solPath, "--strict", "--skip-lint", "--skip-tests", "--no-vendor")
+		require.Equal(t, 0, pkgCode, "package solution failed:\n%s\n%s", pkgOut, pkgErr)
+
+		catUsageOut, catUsageErr, catUsageCode := runScafctlWithEnvInDir(t, t.TempDir(), pkgEnv, "get", "solution", "scafctl-tutorials", "--usage", "-o", "json")
+		require.Equal(t, 0, catUsageCode, "get solution scafctl-tutorials --usage failed:\n%s\n%s", catUsageOut, catUsageErr)
+		var catUsage struct {
+			Name string `json:"name"`
+			Run  string `json:"run"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(catUsageOut), &catUsage))
+		assert.Equal(t, "scafctl-tutorials", catUsage.Name)
+		assert.Equal(t, "scafctl run solution scafctl-tutorials", catUsage.Run)
+	})
 }

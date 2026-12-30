@@ -37,7 +37,7 @@ This tutorial walks you through using the `file` provider to read, write, check 
 > **Skip manual copy-pasting:** Materialize the ready-to-run lab files (`config.yaml`, `read-file.yaml`, `write-file.yaml`, and `write-tree.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=providers/file-provider
+> scafctl run solution scafctl-tutorials track=providers/file-provider
 > cd scafctl-tutorials/providers/file-provider
 > ~~~
 

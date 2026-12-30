@@ -2,11 +2,11 @@ apiVersion: scafctl.io/v1
 kind: Solution
 
 metadata:
-  name: tutorials
+  name: scafctl-tutorials
   version: 0.1.0
   displayName: Tutorials Workspace
   description: Materialize runnable, OS-native tutorial lab files and offline guides into a local workspace.
-  category: tutorials
+  category: learning
   tags:
     - tutorials
     - getting-started
@@ -21,17 +21,17 @@ metadata:
       JSON, HCL, and template fixtures verbatim.
     examples:
       - description: Materialize all tutorial tracks into ./scafctl-tutorials/
-        command: scafctl run solution tutorials
+        command: scafctl run solution scafctl-tutorials
       - description: Materialize directly into the current directory
-        command: scafctl run solution tutorials --output-dir .
+        command: scafctl run solution scafctl-tutorials --output-dir .
       - description: Materialize into a custom directory (with ~ expansion)
-        command: scafctl run solution tutorials --output-dir ~/labs
+        command: scafctl run solution scafctl-tutorials --output-dir ~/labs
       - description: Materialize a single tutorial track
-        command: scafctl run solution tutorials track=getting-started/01-getting-started
+        command: scafctl run solution scafctl-tutorials track=getting-started/01-getting-started
       - description: Select parameters interactively before running
-        command: scafctl run solution tutorials --interactive-params
+        command: scafctl run solution scafctl-tutorials --interactive-params
       - description: Remove the generated tutorial workspace
-        command: scafctl run solution tutorials -a clean
+        command: scafctl run solution scafctl-tutorials -a clean
 
 bundle:
   include:

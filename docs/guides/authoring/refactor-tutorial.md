@@ -42,7 +42,7 @@ formatting are preserved -- there is no YAML round-trip.
 > **Ready-to-run lab files:** Materialize the refactoring lab files (`solution.yaml`, `action-solution.yaml`, `call-function-solution.yaml`, and `ext-templates/`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=core/refactor
+> scafctl run solution scafctl-tutorials track=core/refactor
 > cd scafctl-tutorials/core/refactor
 > ~~~
 

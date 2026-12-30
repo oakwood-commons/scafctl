@@ -31,13 +31,13 @@ Takeaway: `-C <track>` isolates working-directory discovery and relative outputs
 
 ~~~{{ .shell }}
 # Goal: materialize a single track into the current directory
-{{ .bin }} run solution tutorials track=getting-started/01-getting-started --output-dir .
+{{ .bin }} run solution scafctl-tutorials track=getting-started/01-getting-started --output-dir .
 
 # Goal: materialize all tracks into a custom directory
-{{ if .isWindows }}{{ .bin }} run solution tutorials --output-dir "~/labs"{{ else }}{{ .bin }} run solution tutorials --output-dir ~/labs{{ end }}
+{{ if .isWindows }}{{ .bin }} run solution scafctl-tutorials --output-dir "~/labs"{{ else }}{{ .bin }} run solution scafctl-tutorials --output-dir ~/labs{{ end }}
 
 # Goal: clean up the default workspace directory when finished
-{{ .bin }} run solution tutorials -a clean
+{{ .bin }} run solution scafctl-tutorials -a clean
 ~~~
 
 Takeaway: Materialize one track or the full workspace anywhere on disk, and remove `./scafctl-tutorials/` anytime with `-a clean`.

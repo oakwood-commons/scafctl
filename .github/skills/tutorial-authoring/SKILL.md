@@ -1,6 +1,6 @@
 ---
 name: tutorial-authoring
-description: "Author and update hands-on scafctl tutorials using the tutorials catalog solution (examples/solutions/tutorials/) and deterministic doc-sync markers across docs/."
+description: "Author and update hands-on scafctl tutorials using the scafctl-tutorials catalog solution (examples/solutions/tutorials/) and deterministic doc-sync markers across docs/."
 ---
 
 # Tutorial Authoring Workflow
@@ -52,7 +52,7 @@ Place tracks under:
    Execute the tutorial's commands against the materialized files inside `temp/tut-check/` so every example output in `README.md.tpl` and the corresponding page under `docs/` reflects live behavior. Clean up `temp/tut-check` when done.
 
 4. **Link the canonical files in the matching `docs/` page**:
-   - Add a short callout showing how to materialize the track (`scafctl run solution tutorials track=<category>/<slug>`).
+   - Add a short callout showing how to materialize the track (`scafctl run solution scafctl-tutorials track=<category>/<slug>`).
    - Wrap standalone payload code blocks with markers matching the path relative to `examples/solutions/tutorials/files/`:
 
    ~~~markdown

@@ -49,7 +49,7 @@ Snapshots are **flag-triggered** (`--snapshot`), never automatically created. He
 > **Ready-to-run lab files:** Materialize `basic-snapshot.yaml`, `snapshot-diff.yaml`, `redacted-snapshot.yaml`, and an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=core/snapshots
+> scafctl run solution scafctl-tutorials track=core/snapshots
 > cd scafctl-tutorials/core/snapshots
 > ~~~
 
@@ -385,7 +385,7 @@ scafctl render solution -f solution.yaml --snapshot --snapshot-file shareable.js
 
 ## Examples
 
-Materialize the `core/snapshots` track (`scafctl run solution tutorials track=core/snapshots`) to run these files locally:
+Materialize the `core/snapshots` track (`scafctl run solution scafctl-tutorials track=core/snapshots`) to run these files locally:
 
 | File | Description | Run |
 |------|-------------|-----|

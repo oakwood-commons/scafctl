@@ -30,6 +30,6 @@ scafctl get examples -i
 scafctl get examples resolvers/hello-world.yaml
 
 # Materialize runnable multi-file tutorial labs into ./scafctl-tutorials/
-scafctl run solution tutorials
-scafctl run solution tutorials track=getting-started/01-getting-started
+scafctl run solution scafctl-tutorials
+scafctl run solution scafctl-tutorials track=getting-started/01-getting-started
 ~~~

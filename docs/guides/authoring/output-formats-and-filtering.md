@@ -26,7 +26,7 @@ Materialize the `core` lab tracks and compare flat vs. nested output without pas
 
 ~~~shell
 # Goal: materialize core lab files into ./scafctl-tutorials/
-scafctl run solution tutorials track=core
+scafctl run solution scafctl-tutorials track=core
 cd scafctl-tutorials/core/resolvers
 
 # Goal: observe -o auto choose a KEY/VALUE table for a flat scalar map

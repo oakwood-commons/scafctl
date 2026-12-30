@@ -313,7 +313,7 @@ jobs:
 
             TAG_LATEST=false
             ALLOW_FORCE=false
-            if [ "$SOL_NAME" = "tutorials" ]; then
+            if [ "$SOL_NAME" = "scafctl-tutorials" ]; then
               VERSION="$CLI_VERSION"
               ALLOW_FORCE=true
               if [[ "$VERSION" != *-* ]]; then

@@ -25,7 +25,7 @@ Materialize the runnable tutorial workspace into `./scafctl-tutorials/` with one
 
 ~~~shell
 # Goal: create ./scafctl-tutorials/ with all runnable lab files and OS-native READMEs
-scafctl run solution tutorials
+scafctl run solution scafctl-tutorials
 ~~~
 
 From `./scafctl-tutorials/`, pass `-C <track>` to run any lab without switching directories (or `cd` into a track folder directly):
@@ -39,7 +39,7 @@ When you are finished experimenting, remove the generated `./scafctl-tutorials/`
 
 ~~~shell
 # Goal: delete the generated ./scafctl-tutorials/ directory safely
-scafctl run solution tutorials -a clean
+scafctl run solution scafctl-tutorials -a clean
 ~~~
 
 ## Where to Go Next

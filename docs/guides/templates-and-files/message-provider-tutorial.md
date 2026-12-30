@@ -35,7 +35,7 @@ flowchart LR
 > **Skip manual copy-pasting:** Materialize all ready-to-run lab files (`message-basics.yaml`, `message-types.yaml`, `message-style.yaml`, `message-labels.yaml`, `message-template.yaml`, `message-cel.yaml`, `message-stderr.yaml`, `message-newline.yaml`, and `workflow-messages.yaml`) plus an OS-native `README.md` into `./scafctl-tutorials/` with:
 >
 > ~~~shell
-> scafctl run solution tutorials track=providers/message-provider
+> scafctl run solution scafctl-tutorials track=providers/message-provider
 > cd scafctl-tutorials/providers/message-provider
 > ~~~
 
