@@ -590,10 +590,12 @@ func extractInlineHints(msg, explicitBin string) (string, []string) {
 }
 
 func normalizeRecognizedInlineHint(body, explicitBin string) (string, bool) {
-	if strings.Contains(body, "plugins install'") && strings.Contains(body, "while online") {
+	if strings.Contains(body, "plugins install") && strings.Contains(body, "while online") {
 		if explicitBin != "" && strings.HasPrefix(body, "run '") {
-			if _, tail, ok := strings.Cut(body[len("run '"):], " plugins install'"); ok {
-				return fmt.Sprintf("run '%s plugins install'%s", explicitBin, tail), true
+			if oldBin, _, ok := strings.Cut(body[len("run '"):], " plugins install"); ok && oldBin != "" {
+				rewritten := strings.ReplaceAll(body, "'"+oldBin+" plugins install", "'"+explicitBin+" plugins install")
+				rewritten = strings.ReplaceAll(rewritten, "'"+oldBin+" config'", "'"+explicitBin+" config'")
+				return rewritten, true
 			}
 		}
 		return body, true
@@ -678,7 +680,7 @@ func collectHints(err error, msg, bin string, cfg *config.Config, selectedCatalo
 		if hasPluginStage || strings.Contains(msg, "plugin ") {
 			lowerMsg := strings.ToLower(msg)
 			if !hasHintContaining(hints, "plugins install") && !strings.Contains(lowerMsg, "(hint:") && !strings.Contains(msg, "plugins install") {
-				addHint(fmt.Sprintf("run '%s plugins install' while online to cache required plugins.", bin))
+				addHint(fmt.Sprintf("run '%s plugins install' while online or '%s plugins install --official --if-missing' to pre-fetch official plugins, configure an OCI mirror in '%s config' catalogs, or use a vendored solution bundle.", bin, bin, bin))
 			}
 		}
 	}

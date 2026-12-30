@@ -2110,16 +2110,33 @@ func lintProviderReferences(sol *solution.Solution, result *Result, registered p
 	}
 }
 
-// lintBundlePlugins warns when bundle.plugins entries reference built-in
+// isRepatriatedLocalBuiltin reports whether name is a local built-in provider
+// commonly declared in legacy bundle.plugins blocks. Existing solutions emit
+// SeverityInfo instead of SeverityWarning so validate --strict stays
+// backward-compatible while nudging authors to remove redundant declarations.
+func isRepatriatedLocalBuiltin(name string) bool {
+	switch name {
+	case "directory", "env", "metadata", "secret", "sleep":
+		return true
+	default:
+		return false
+	}
+}
+
+// lintBundlePlugins reports when bundle.plugins entries reference built-in
 // providers. Builtins are compiled into the binary and will be ignored at
 // runtime, so declaring them in bundle.plugins is unnecessary. An entry
 // without a source is valid: an official name resolves from the official
 // catalog and any other name through the catalog chain.
 func lintBundlePlugins(sol *solution.Solution, result *Result) {
 	for i, p := range sol.Bundle.Plugins {
-		if p.Kind == solution.PluginKindProvider && provider.IsBuiltinProvider(p.LocalName()) {
+		if provider.IsBuiltinProviderDependency(string(p.PluginKind()), p.ArtifactName(), p.CatalogName(), p.HasBuilt(), p.HasRegistry()) {
+			sev := SeverityWarning
+			if isRepatriatedLocalBuiltin(p.ArtifactName()) {
+				sev = SeverityInfo
+			}
 			result.addFinding(
-				SeverityWarning,
+				sev,
 				"bundle",
 				fmt.Sprintf("bundle.plugins[%d]", i),
 				fmt.Sprintf("bundle.plugins entry %q is a builtin provider and will be ignored at runtime", p.LocalName()),

@@ -311,6 +311,12 @@ type ForEachIterationResult struct {
 	Item  any    `json:"item,omitempty" yaml:"item,omitempty" doc:"The item that was processed"`
 }
 
+// DisplayValues implements redact.DisplayValueSource so stream and display
+// redaction inspects inner iteration fields.
+func (r ForEachIterationResult) DisplayValues() []any {
+	return []any{r.Data, r.Item, r.Error}
+}
+
 // RedactedError wraps an error to provide a redacted version for sensitive contexts.
 type RedactedError struct {
 	Original error  `json:"-" yaml:"-" doc:"Original unredacted error"`

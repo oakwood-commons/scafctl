@@ -406,6 +406,7 @@ func (o *SolutionOptions) executeWorkflowLiveInteractive(
 
 			displayTracker := o.displayRedactionTracker()
 			execActCtx = action.WithDisplayTracker(execActCtx, displayTracker)
+			execActCtx = action.WithDisplayValues(execActCtx, o.humanDisplaySensitiveValues())
 			resolverExecutionData := execute.BuildExecutionData(resolverCtx, in.resolvers, resolverElapsed)
 
 			funcBinder, funcBinderErr := in.sol.TemplateFuncBinder()

@@ -43,7 +43,7 @@ func renderBuiltinProvidersReference() (string, error) {
 	b.WriteString(renderFrontmatter("Built-In Provider & Official Catalog Reference", 20))
 	b.WriteString("# Built-In Provider & Official Catalog Reference\n\n")
 	b.WriteString("Auto-generated offline schemas for all compiled-in providers (`pkg/provider/builtin`) alongside the official plugin provider and auth handler catalog manifests (`pkg/provider/official`, `pkg/auth/official`).\n\n")
-	b.WriteString("For narrative guides, usage patterns, and detailed examples for the 13 official plugin providers, see [Provider Reference](provider-reference.md). For quick output field lookups, see [Provider Output Shapes](provider-output-shapes.md).\n\n")
+	fmt.Fprintf(&b, "For narrative guides, usage patterns, and detailed examples for the %d official plugin providers, see [Provider Reference](provider-reference.md). For quick output field lookups, see [Provider Output Shapes](provider-output-shapes.md).\n\n", len(officialProvs))
 
 	// Built-in summary table.
 	fmt.Fprintf(&b, "## Built-In Providers (%d)\n\n", len(names))

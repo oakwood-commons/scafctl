@@ -424,6 +424,9 @@ func resolveAndDiffPlugins(ctx context.Context, declared []solution.PluginDepend
 	}
 
 	for i, p := range declared {
+		if provider.IsBuiltinProviderDependency(string(p.PluginKind()), p.ArtifactName(), p.CatalogName(), p.HasBuilt(), p.HasRegistry()) {
+			continue
+		}
 		locked := claimOld(p)
 		var latest LockPlugin
 		if !updateAll && !sel.plugins[i] && locked != nil && lockedPluginMatchesConstraint(p.Version, locked.Version) {
@@ -433,6 +436,9 @@ func resolveAndDiffPlugins(ctx context.Context, declared []solution.PluginDepend
 			vr, err := VendorAllPlugins(ctx, []solution.PluginDependency{p}, nil, opts)
 			if err != nil {
 				return nil, nil, err
+			}
+			if len(vr.ResolvedPlugins) == 0 {
+				continue
 			}
 			latest = cloneLockPlugin(vr.ResolvedPlugins[0])
 			if locked != nil && locked.Version == latest.Version && lockedDigestsMatch(locked, latest.Digests, latest.Digest) &&

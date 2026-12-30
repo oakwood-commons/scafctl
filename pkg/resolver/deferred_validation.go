@@ -130,11 +130,22 @@ func (e *Executor) runDeferredValidation(
 			continue
 		}
 
+		// Seed deferred validation with sensitive or credential-backed values from
+		// the owning resolver and any referenced resolvers so providers such as
+		// debug mask short secrets in streams and error messages.
+		ruleCtx := ctx
+		if ruleSensVals := collectDeferredSensitiveValues(ctx, name, r.Sensitive, ownResult, unit.DependsOn, resolverCtx); len(ruleSensVals) > 0 {
+			ruleCS := &resolverCredState{}
+			ruleCS.seedSensitiveDependencyValues(ruleSensVals)
+			ruleCtx = context.WithValue(ctx, resolverCredStateKey{}, ruleCS)
+		}
+
 		// Phase-level when gates the deferred rules too. It is evaluated here (not
 		// inline) so it can reference foreign resolvers when needed.
 		if r.Validate.When != nil {
-			shouldExecute, err := e.evaluateConditionWithSelf(ctx, r.Validate.When, value)
+			shouldExecute, err := e.evaluateConditionWithSelf(ruleCtx, r.Validate.When, value)
 			if err != nil {
+				err = scrubResolverError(ruleCtx, err)
 				// The phase-level when failed to evaluate, so no provider ran for any
 				// rule in this block. Record one failure per affected rule so the
 				// summary counters stay consistent with the detailed Results and each
@@ -164,8 +175,9 @@ func (e *Executor) runDeferredValidation(
 		rvf := DeferredValidationFailure{ResolverName: name, Sensitive: r.Sensitive}
 		for _, idx := range unit.RuleIndices {
 			validation := r.Validate.With[idx]
-			calls, failure, err := e.evaluateValidationRule(ctx, idx, r.Sensitive, validation, value)
+			calls, failure, err := e.evaluateValidationRule(ruleCtx, idx, r.Sensitive, validation, value)
 			if err != nil {
+				err = scrubResolverError(ruleCtx, err)
 				// A fatal rule-evaluation error (for example a bad when condition)
 				// is recorded as a failure so it is surfaced to the author. No
 				// provider was invoked, so it is not counted as evaluated.
@@ -247,4 +259,30 @@ func firstValuelessRef(refs []string, resolverCtx *Context, failed *sync.Map) st
 		}
 	}
 	return ""
+}
+
+func collectDeferredSensitiveValues(
+	ctx context.Context,
+	resolverName string,
+	sensitive bool,
+	ownResult *ExecutionResult,
+	deps []string,
+	resolverCtx *Context,
+) []any {
+	sensSet, _ := ctx.Value(sensitiveResolversKey{}).(map[string]bool)
+	var vals []any
+	if ownResult != nil && ownResult.Value != nil && (sensitive || ownResult.CredentialBacked || sensSet[resolverName]) {
+		vals = append(vals, ownResult.Value)
+	}
+	if resolverCtx == nil {
+		return vals
+	}
+	for _, depName := range deps {
+		if depRes, ok := resolverCtx.GetResult(depName); ok && depRes != nil && depRes.Value != nil {
+			if depRes.CredentialBacked || sensSet[depName] {
+				vals = append(vals, depRes.Value)
+			}
+		}
+	}
+	return vals
 }

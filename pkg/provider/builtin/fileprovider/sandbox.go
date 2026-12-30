@@ -93,45 +93,7 @@ func apiSandboxAllowedRoots(ctx context.Context, operation string) ([]string, er
 // within root and that no existing path component inside root is a dangling or
 // escaping symlink.
 func validatePathContainmentStrict(root, absCandidate string) error {
-	if err := provider.ValidatePathContainment(root, absCandidate); err != nil {
-		return err
-	}
-	cleanRoot := filepath.Clean(root)
-	realRoot := cleanRoot
-	if resolvedRoot, err := filepath.EvalSymlinks(cleanRoot); err == nil {
-		realRoot = resolvedRoot
-	}
-	for cur := filepath.Clean(absCandidate); ; {
-		if cur == cleanRoot || cur == realRoot {
-			break
-		}
-		fi, err := os.Lstat(cur)
-		if err != nil {
-			if !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-		} else if fi.Mode()&os.ModeSymlink != 0 {
-			target, evalErr := filepath.EvalSymlinks(cur)
-			if evalErr != nil {
-				return fmt.Errorf("dangling or unresolvable symlink %q is not permitted", cur)
-			}
-			rel, relErr := filepath.Rel(realRoot, target)
-			if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				return fmt.Errorf("symlink %q resolves outside sandbox root", cur)
-			}
-			if target == realRoot {
-				break
-			}
-		} else if evalCur, evalErr := filepath.EvalSymlinks(cur); evalErr == nil && evalCur == realRoot {
-			break
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			break
-		}
-		cur = parent
-	}
-	return nil
+	return provider.ValidatePathContainmentStrict(root, absCandidate)
 }
 
 // validateAPISandboxContainment verifies that absCandidate stays strictly

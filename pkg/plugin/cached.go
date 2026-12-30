@@ -93,7 +93,7 @@ func (f *Fetcher) ResolveCached(ctx context.Context, dep solution.PluginDependen
 	if dep.Kind == "" {
 		dep.Kind = solution.PluginKindProvider
 	}
-	if dep.Kind == solution.PluginKindProvider && provider.IsBuiltinProvider(dep.LocalName()) {
+	if isBuiltinProviderDep(dep) {
 		return FetchResult{}, false, fmt.Errorf("plugin %s (%s): %w", dep.DisplayName(), dep.Kind, ErrBuiltinProvider)
 	}
 	if err := f.sigPolicy.Validate(); err != nil {
@@ -123,7 +123,7 @@ func (f *Fetcher) ResolveCachedWithLock(ctx context.Context, dep solution.Plugin
 	if dep.Kind == "" {
 		dep.Kind = solution.PluginKindProvider
 	}
-	if dep.Kind == solution.PluginKindProvider && provider.IsBuiltinProvider(dep.LocalName()) {
+	if isBuiltinProviderDep(dep) {
 		return FetchResult{}, false, fmt.Errorf("plugin %s (%s): %w", dep.DisplayName(), dep.Kind, ErrBuiltinProvider)
 	}
 	if err := f.sigPolicy.Validate(); err != nil {
@@ -203,7 +203,7 @@ func ResolveCachedPlugin(ctx context.Context, dep solution.PluginDependency, cfg
 	if dep.Kind == "" {
 		dep.Kind = solution.PluginKindProvider
 	}
-	if dep.Kind == solution.PluginKindProvider && provider.IsBuiltinProvider(dep.LocalName()) {
+	if isBuiltinProviderDep(dep) {
 		return FetchResult{}, false, fmt.Errorf("plugin %s (%s): %w", dep.DisplayName(), dep.Kind, ErrBuiltinProvider)
 	}
 

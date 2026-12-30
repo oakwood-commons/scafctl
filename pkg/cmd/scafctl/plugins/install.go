@@ -23,6 +23,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
@@ -76,6 +77,7 @@ type InstallOptions struct {
 	CacheDir   string
 	NoCache    bool
 	IfMissing  bool
+	Official   bool
 	Kind       string
 	Version    string
 	PreRelease bool
@@ -96,7 +98,7 @@ func CommandInstall(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 		Use:          "install [plugin-name ...]",
 		Short:        "Pre-fetch plugin binaries by name or from a solution",
 		SilenceUsage: true,
-		Long: strings.ReplaceAll(heredoc.Doc(`
+		Long: cmdutil.ReplaceBinaryName(heredoc.Doc(`
 			Pre-fetch and cache provider and auth-handler plugin binaries.
 			Plugins can be specified by name (standalone mode) or loaded from
 			a solution's bundle.plugins section (solution mode).
@@ -109,6 +111,12 @@ func CommandInstall(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 			require an explicit --kind provider or --kind auth-handler flag.
 
 			Examples:
+			  # Install all official external providers and auth handlers
+			  scafctl plugins install --official
+
+			  # Pre-fetch missing official plugins for offline use
+			  scafctl plugins install --official --if-missing
+
 			  # Install an auth-handler plugin (auto-detected)
 			  scafctl plugins install entra
 
@@ -119,13 +127,13 @@ func CommandInstall(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 			  scafctl plugins install github@0.5.0 --kind provider
 
 			  # Install multiple plugins
-			  scafctl plugins install entra exec env
+			  scafctl plugins install entra exec hcl
 
 			  # Install a pre-release version matching a constraint
 			  scafctl plugins install exec --version ">=0.3.0" --pre-release
 
 			  # Install multiple plugins only if missing from local cache (no network when warm)
-			  scafctl plugins install --if-missing entra exec env
+			  scafctl plugins install --if-missing entra exec hcl
 
 			  # Bypass the local cache and re-fetch from the catalog
 			  scafctl plugins install entra --no-cache
@@ -135,7 +143,7 @@ func CommandInstall(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 
 			  # Install for a different platform (e.g., for CI)
 			  scafctl plugins install -f solution.yaml --platform linux/amd64
-		`), settings.CliBinaryName, binName),
+		`), binName),
 		Args: cobra.ArbitraryArgs,
 		ValidArgsFunction: func(cmd *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
 			return plugin.CompleteInstallPluginNames(cmd.Context(), opts.Kind, args), cobra.ShellCompDirectiveNoFileComp
@@ -156,7 +164,7 @@ func CommandInstall(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 			}
 
 			opts.FormatExplicit = cmd.Flags().Changed("output")
-			opts.AppName = resolveBinaryName(cliParams) + " plugins install"
+			opts.AppName = cmd.CommandPath()
 
 			return runInstall(ctx, opts, args)
 		},
@@ -167,6 +175,7 @@ func CommandInstall(cliParams *settings.Run, ioStreams *terminal.IOStreams, path
 	cmd.Flags().StringVar(&opts.CacheDir, "cache-dir", "", fmt.Sprintf("Plugin cache directory (default: $XDG_CACHE_HOME/%s/plugins/)", path))
 	cmd.Flags().BoolVar(&opts.NoCache, "no-cache", false, "Bypass the plugin cache and fetch directly from the catalog")
 	cmd.Flags().BoolVar(&opts.IfMissing, "if-missing", false, "Skip catalog lookups and metadata probing for plugins already satisfied by the local cache")
+	cmd.Flags().BoolVar(&opts.Official, "official", false, "Pre-fetch all official external providers and auth handlers")
 	cmd.Flags().StringVar(&opts.Kind, "kind", "", "Plugin kind: provider or auth-handler (auto-detected when omitted)")
 	cmd.Flags().StringVar(&opts.Version, "version", "", "Version constraint for standalone plugins (e.g., \">=0.3.0\", \"latest\")")
 	cmd.Flags().BoolVar(&opts.PreRelease, "pre-release", false, "Include pre-release versions when resolving unpinned or range constraints")
@@ -188,9 +197,13 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 	}
 
 	binName := resolveBinaryName(opts.CliParams)
+	invPrefix := settings.InvocationPrefixFromContext(ctx)
+	if invPrefix == settings.CliBinaryName && binName != "" {
+		invPrefix = binName
+	}
 	appName := opts.AppName
 	if appName == "" {
-		appName = binName + " plugins install"
+		appName = invPrefix + " plugins install"
 	}
 	kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags,
 		kvx.WithIOStreams(opts.IOStreams),
@@ -205,6 +218,16 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 
 	if opts.IfMissing && opts.NoCache {
 		err := errors.New("--if-missing and --no-cache are mutually exclusive")
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+	if opts.Official && len(args) > 0 {
+		err := errors.New("--official cannot be combined with positional plugin names")
+		w.Errorf("%v", err)
+		return exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+	if opts.Official && opts.File != "" {
+		err := errors.New("--official and --file (-f) are mutually exclusive")
 		w.Errorf("%v", err)
 		return exitcode.WithCode(err, exitcode.InvalidInput)
 	}
@@ -229,20 +252,56 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 	var solutionDeps []solution.PluginDependency
 	var lockPlugins []bundler.LockPlugin
 
-	if len(args) > 0 {
+	switch {
+	case opts.Official:
+		w.Verbosef("Official mode: planning official plugins")
+		plans, err := plugin.PlanOfficialPlugins(ctx, opts.Kind, opts.Version)
+		if err != nil {
+			w.Errorf("%v", err)
+			return err
+		}
+		standalonePlans = plans
+		if len(standalonePlans) == 0 && !shouldKvx && !quiet {
+			w.Info("No official external plugins to install.")
+		}
+	case len(args) > 0:
 		w.Verbosef("Standalone mode: resolving %d plugin name(s)", len(args))
 		plans, err := plugin.PlanStandalonePlugins(ctx, args, opts.Kind, opts.Version)
 		if err != nil {
 			w.Errorf("%v", err)
 			return exitcode.WithCode(err, plugin.StandaloneResolveExitCode(err))
 		}
-		standalonePlans = plans
-	} else {
+		standalonePlans = make([]plugin.StandaloneInstallPlan, 0, len(plans))
+		for _, p := range plans {
+			if (p.Mode == plugin.StandaloneInstallSingle || p.Mode == plugin.StandaloneInstallUnknownFallback) &&
+				isBuiltinProviderInstallDep(p.Dependency) {
+				w.Verbosef("Skipping built-in provider %q (compiled into %s)", p.Dependency.DisplayName(), binName)
+				continue
+			}
+			standalonePlans = append(standalonePlans, p)
+		}
+		if len(standalonePlans) == 0 && !shouldKvx && !quiet {
+			w.Infof("All requested plugins are built-in to %s -- nothing to install.", binName)
+		}
+	default:
 		w.Verbosef("Solution mode: loading plugins from file")
+		var rawDeps []solution.PluginDependency
 		var err error
-		solutionDeps, lockPlugins, err = loadPluginsFromSolution(ctx, opts, !shouldKvx && !quiet)
+		rawDeps, lockPlugins, err = loadPluginsFromSolution(ctx, opts, !shouldKvx && !quiet)
 		if err != nil {
 			return reclassifyLoadError(err)
+		}
+		if len(rawDeps) > 0 {
+			for _, dep := range rawDeps {
+				if isBuiltinProviderInstallDep(dep) {
+					w.Verbosef("Skipping built-in provider %q declared in bundle.plugins", dep.DisplayName())
+					continue
+				}
+				solutionDeps = append(solutionDeps, dep)
+			}
+			if len(solutionDeps) == 0 && !shouldKvx && !quiet {
+				w.Infof("All declared plugins are built-in to %s -- nothing to install.", binName)
+			}
 		}
 		if len(solutionDeps) > 0 && len(lockPlugins) == 0 {
 			if lockErr := checkAdjacentLockError(ctx, opts.File); lockErr != nil {
@@ -503,6 +562,16 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 
 	w.Successf("Installed %d plugin(s).", len(fetched))
 	return nil
+}
+
+func isBuiltinProviderInstallDep(dep solution.PluginDependency) bool {
+	return provider.IsBuiltinProviderDependency(
+		string(dep.PluginKind()),
+		dep.ArtifactName(),
+		dep.CatalogName(),
+		dep.HasBuilt(),
+		dep.HasRegistry(),
+	)
 }
 
 func writeInstallEnvelope(kvxOpts *kvx.OutputOptions, w *writer.Writer, items []InstalledPluginItem, dryRun bool) error {

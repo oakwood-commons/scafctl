@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,6 +19,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
+	"github.com/oakwood-commons/scafctl/pkg/runmode"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -2029,4 +2032,136 @@ func TestPool_CatalogQualifiedDeny_AdoptedEntryWithUnqualifiedAcquire(t *testing
 		{Name: "exec", Kind: solution.PluginKindProvider},
 	})
 	require.ErrorIs(t, err, ErrPluginDenied)
+}
+
+func TestPool_EnsureAndAcquire_SkipsBuiltinProvider(t *testing.T) {
+	reg := provider.NewRegistry()
+	p := NewPool(context.Background(), nil, reg, logr.Discard(),
+		WithDisableExternal(true),
+	)
+	defer p.Shutdown()
+
+	acq, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
+		{Name: "env", Kind: solution.PluginKindProvider, Version: "latest"},
+		{Name: "my-env", Kind: solution.PluginKindProvider, Source: &solution.PluginSource{Artifact: "env"}},
+	})
+	require.NoError(t, err)
+	require.Len(t, acq.Deps, 2)
+	assert.Empty(t, p.entries)
+	acq.Release()
+}
+
+func TestPool_EnsureAndAcquire_ExplicitSourceShadowsExistingBuiltin(t *testing.T) {
+	cacheDir := t.TempDir()
+	cache := NewCache(cacheDir)
+	platform := CurrentPlatform()
+
+	reg := provider.NewRegistry()
+	builtinEnv := &provider.MockProvider{Name: "env"}
+	require.NoError(t, reg.Register(builtinEnv))
+
+	cat := newMockCatalog()
+	cat.addArtifact(testRef("env", "2.0.0"), []byte("ext-env-bin"))
+
+	fetcher := NewFetcher(FetcherConfig{
+		CatalogFetcher: cat,
+		Cache:          cache,
+		Platform:       platform,
+		BinaryName:     "mycli",
+		Logger:         logr.Discard(),
+	})
+
+	p := NewPool(
+		context.Background(),
+		fetcher,
+		reg,
+		logr.Discard(),
+		WithIdleTimeout(0),
+		WithClientSpawner(func(path string, _ ...ClientOption) (*Client, error) {
+			require.NotEmpty(t, path)
+			impl := &MockProviderPlugin{
+				providers: []string{"env"},
+				descriptors: map[string]*provider.Descriptor{
+					"env": {
+						Name:         "env",
+						DisplayName:  "External Env",
+						Description:  "External env provider",
+						APIVersion:   "v1",
+						Version:      semver.MustParse("2.0.0"),
+						Category:     "system",
+						Capabilities: []provider.Capability{provider.CapabilityFrom},
+						Schema:       schemahelper.ObjectSchema(nil, nil),
+					},
+				},
+			}
+			return NewClientFromPlugin(impl, "env"), nil
+		}),
+	)
+	defer p.Shutdown()
+
+	dep := solution.PluginDependency{
+		Name:    "env",
+		Kind:    solution.PluginKindProvider,
+		Version: "2.0.0",
+		Catalog: "test",
+	}
+	acq, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{dep})
+	require.NoError(t, err)
+	defer acq.Release()
+
+	// Shared registry retains the host builtin for concurrent callers.
+	sharedProv, ok := reg.Get("env")
+	require.True(t, ok)
+	assert.Same(t, builtinEnv, sharedProv)
+
+	// Entry-scoped lookup returns the external 2.0.0 provider.
+	extProv, ok := p.ProviderForDependency(dep)
+	require.True(t, ok)
+	require.NotNil(t, extProv.Descriptor())
+	assert.Equal(t, "2.0.0", extProv.Descriptor().Version.String())
+
+	// RegisteredProvider also prefers the entry-scoped wrapper over the shared builtin.
+	regProv, ok := p.RegisteredProvider("env")
+	require.True(t, ok)
+	require.NotNil(t, regProv.Descriptor())
+	assert.Equal(t, "2.0.0", regProv.Descriptor().Version.String())
+}
+
+func TestSanitizeDirectoryInputs_MoveAndRelativeTo(t *testing.T) {
+	solDir := t.TempDir()
+	outDir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(solDir, "src"), 0o750))
+
+	ctx := runmode.WithMode(provider.WithSolutionDirectory(context.Background(), solDir), runmode.API)
+	ctx = provider.WithExecutionMode(ctx, provider.CapabilityAction)
+	ctx = provider.WithOutputDirectory(ctx, outDir)
+
+	// "copy" reads source from solDir and writes destination into outDir.
+	copySanitized, err := sanitizeDirectoryInputs(ctx, map[string]any{
+		"operation":   "copy",
+		"path":        "src",
+		"destination": "copied",
+		"relativeTo":  "solution",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(solDir, "src"), copySanitized["path"])
+	assert.Equal(t, filepath.Join(outDir, "copied"), copySanitized["destination"])
+
+	// "move" treats both path and destination as mutating inside outDir and forbids root removal.
+	moveSanitized, err := sanitizeDirectoryInputs(ctx, map[string]any{
+		"operation":   "move",
+		"path":        "copied",
+		"destination": "moved",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(outDir, "copied"), moveSanitized["path"])
+	assert.Equal(t, filepath.Join(outDir, "moved"), moveSanitized["destination"])
+
+	_, err = sanitizeDirectoryInputs(ctx, map[string]any{
+		"operation":   "move",
+		"path":        outDir,
+		"destination": "moved",
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "cannot remove workspace root")
 }

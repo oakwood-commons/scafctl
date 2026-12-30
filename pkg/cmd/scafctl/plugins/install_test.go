@@ -6,6 +6,7 @@ package plugins
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
@@ -1121,4 +1123,210 @@ func TestRunInstall_MultiHandlerSharedArtifact_DoesNotCopySiblingMetadata(t *tes
 	assert.Equal(t, "Beta Machine SSO", betaInfo.DisplayName)
 
 	assert.Nil(t, infoCache.Get("missing-sso"), "sibling handler failing probe must be invalidated rather than inheriting alpha-sso metadata")
+}
+
+func TestRunInstall_OfficialFlagAndBuiltinSkipping(t *testing.T) {
+	t.Run("official dry-run JSON includes 8 providers and 4 auth handlers", func(t *testing.T) {
+		var outBuf, errBuf bytes.Buffer
+		ioStreams := terminal.NewIOStreams(nil, &outBuf, &errBuf, false)
+		cliParams := settings.NewCliParams()
+		ctx := newInstallTestCtx(t)
+
+		opts := &InstallOptions{
+			CliParams: cliParams,
+			IOStreams: ioStreams,
+			Official:  true,
+			DryRun:    true,
+			KvxOutputFlags: flags.KvxOutputFlags{
+				Output:         "json",
+				FormatExplicit: true,
+			},
+		}
+		require.NoError(t, runInstall(ctx, opts, nil))
+
+		var env InstallResult
+		require.NoError(t, json.Unmarshal(outBuf.Bytes(), &env))
+		assert.True(t, env.DryRun)
+		assert.Equal(t, 12, env.Count)
+		assert.Len(t, env.Plugins, 12)
+	})
+
+	t.Run("official kind filter and mutual exclusivity", func(t *testing.T) {
+		var outBuf, errBuf bytes.Buffer
+		ioStreams := terminal.NewIOStreams(nil, &outBuf, &errBuf, false)
+		cliParams := settings.NewCliParams()
+		ctx := newInstallTestCtx(t)
+
+		opts := &InstallOptions{
+			CliParams: cliParams,
+			IOStreams: ioStreams,
+			Official:  true,
+			Kind:      "provider",
+			DryRun:    true,
+			KvxOutputFlags: flags.KvxOutputFlags{
+				Output:         "json",
+				FormatExplicit: true,
+			},
+		}
+		require.NoError(t, runInstall(ctx, opts, nil))
+		var env InstallResult
+		require.NoError(t, json.Unmarshal(outBuf.Bytes(), &env))
+		assert.Equal(t, 8, env.Count)
+
+		// Positional args + --official fails with InvalidInput.
+		err := runInstall(ctx, &InstallOptions{CliParams: cliParams, IOStreams: ioStreams, Official: true}, []string{"exec"})
+		require.Error(t, err)
+		assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+
+		// --file + --official fails with InvalidInput.
+		err = runInstall(ctx, &InstallOptions{CliParams: cliParams, IOStreams: ioStreams, Official: true, File: "solution.yaml"}, nil)
+		require.Error(t, err)
+		assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
+	})
+
+	t.Run("standalone and solution modes skip built-in providers cleanly", func(t *testing.T) {
+		var outBuf, errBuf bytes.Buffer
+		ioStreams := terminal.NewIOStreams(nil, &outBuf, &errBuf, false)
+		cliParams := settings.NewCliParams()
+		w := writer.New(ioStreams, cliParams)
+		lgr := logr.Discard()
+		ctx := logger.WithLogger(writer.WithWriter(context.Background(), w), &lgr)
+
+		opts := &InstallOptions{
+			CliParams: cliParams,
+			IOStreams: ioStreams,
+			DryRun:    true,
+			KvxOutputFlags: flags.KvxOutputFlags{
+				Output:         "json",
+				FormatExplicit: true,
+			},
+		}
+		require.NoError(t, runInstall(ctx, opts, []string{"env", "metadata"}))
+		var envRes InstallResult
+		require.NoError(t, json.Unmarshal(outBuf.Bytes(), &envRes))
+		assert.Equal(t, 0, envRes.Count)
+		assert.Empty(t, envRes.Plugins)
+
+		// Solution declaring only newly built-in providers installs 0 plugins without error.
+		solPath := filepath.Join(t.TempDir(), "solution.yaml")
+		require.NoError(t, os.WriteFile(solPath, []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: legacy-local
+  version: 1.0.0
+bundle:
+  plugins:
+    - name: env
+      kind: provider
+      version: latest
+    - name: directory
+      kind: provider
+      version: latest
+spec: {}
+`), 0o600))
+		outBuf.Reset()
+		require.NoError(t, runInstall(ctx, &InstallOptions{
+			CliParams: cliParams,
+			IOStreams: ioStreams,
+			File:      solPath,
+			KvxOutputFlags: flags.KvxOutputFlags{
+				Output:         "json",
+				FormatExplicit: true,
+			},
+		}, nil))
+		require.NoError(t, json.Unmarshal(outBuf.Bytes(), &envRes))
+		assert.Equal(t, 0, envRes.Count)
+	})
+
+	t.Run("official installs with --if-missing and honors embedder mycli customization", func(t *testing.T) {
+		xdgRoot := t.TempDir()
+		t.Setenv("XDG_DATA_HOME", filepath.Join(xdgRoot, "data"))
+		t.Setenv("XDG_CACHE_HOME", filepath.Join(xdgRoot, "cache"))
+
+		localCat, err := catalog.NewLocalCatalog(logr.Discard())
+		require.NoError(t, err)
+		plat := plugin.CurrentPlatform()
+		_, err = localCat.StoreMultiPlatform(context.Background(), catalog.Reference{
+			Kind:    catalog.ArtifactKindProvider,
+			Name:    "my-ext-prov",
+			Version: semver.MustParse("1.2.3"),
+		}, []catalog.PlatformBinary{{Platform: plat, Data: []byte("prov-bin")}}, nil, false)
+		require.NoError(t, err)
+		_, err = localCat.StoreMultiPlatform(context.Background(), catalog.Reference{
+			Kind:    catalog.ArtifactKindAuthHandler,
+			Name:    "my-ext-auth",
+			Version: semver.MustParse("0.9.0"),
+		}, []catalog.PlatformBinary{{Platform: plat, Data: []byte("auth-bin")}}, nil, false)
+		require.NoError(t, err)
+
+		var outBuf, errBuf bytes.Buffer
+		ioStreams := terminal.NewIOStreams(nil, &outBuf, &errBuf, false)
+		cliParams := &settings.Run{BinaryName: "mycli", NoColor: true}
+		w := writer.New(ioStreams, cliParams)
+		lgr := logr.Discard()
+
+		embedCtx := official.WithRegistry(
+			authofficial.WithRegistry(context.Background(), authofficial.NewRegistryFrom([]authofficial.AuthHandler{
+				{Name: "my-ext-auth", DefaultVersion: "latest"},
+			})),
+			official.NewRegistryFrom([]official.Provider{
+				{Name: "my-ext-prov", DefaultVersion: "latest"},
+			}),
+		)
+		appCfg := &config.Config{
+			Settings: config.Settings{DisableOfficialCatalog: true},
+			Catalogs: []config.CatalogConfig{{Name: "local", Type: config.CatalogTypeFilesystem}},
+		}
+		embedCtx = config.WithConfig(logger.WithLogger(writer.WithWriter(embedCtx, w), &lgr), appCfg)
+
+		// Help text uses embedder binary name cleanly.
+		cmd := CommandInstall(cliParams, ioStreams, "mycli")
+		assert.NotContains(t, cmd.Long, "scafctl ")
+		assert.Contains(t, cmd.Long, "mycli plugins install --official")
+
+		// Install all official embedder plugins.
+		require.NoError(t, runInstall(embedCtx, &InstallOptions{
+			CliParams: cliParams,
+			IOStreams: ioStreams,
+			Official:  true,
+			IfMissing: true,
+			KvxOutputFlags: flags.KvxOutputFlags{
+				Output:         "json",
+				FormatExplicit: true,
+			},
+		}, nil))
+
+		var res InstallResult
+		require.NoError(t, json.Unmarshal(outBuf.Bytes(), &res))
+		assert.Equal(t, 2, res.Count)
+		assert.Equal(t, "my-ext-prov", res.Plugins[0].Name)
+		assert.Equal(t, "my-ext-auth", res.Plugins[1].Name)
+		assert.Contains(t, res.Plugins[0].Path, "mycli")
+	})
+
+	t.Run("official preserves ConfigError exit code when official plugins are disabled", func(t *testing.T) {
+		var outBuf, errBuf bytes.Buffer
+		ioStreams := terminal.NewIOStreams(nil, &outBuf, &errBuf, false)
+		cliParams := settings.NewCliParams()
+		w := writer.New(ioStreams, cliParams)
+		lgr := logr.Discard()
+
+		cfgCtx := config.WithConfig(
+			logger.WithLogger(writer.WithWriter(context.Background(), w), &lgr),
+			&config.Config{
+				Settings: config.Settings{
+					DisableOfficialProviders:    true,
+					DisableOfficialAuthHandlers: true,
+				},
+			},
+		)
+
+		err := runInstall(cfgCtx, &InstallOptions{
+			CliParams: cliParams,
+			IOStreams: ioStreams,
+			Official:  true,
+		}, nil)
+		require.Error(t, err)
+		assert.Equal(t, exitcode.ConfigError, exitcode.GetCode(err))
+	})
 }

@@ -7,7 +7,7 @@ aliases:
 
 # Provider Reference
 
-This guide covers detailed usage patterns and examples for the **13 official plugin providers** plus narrative patterns (`http` pagination/polling, `go-template` directory fan-out and ignored blocks, `parameter` read modes, and `forEach`) for the **11 built-in providers**.
+This guide covers detailed usage patterns and examples for the **8 official plugin providers** plus narrative patterns (`http` pagination/polling, `go-template` directory fan-out and ignored blocks, `parameter` read modes, and `forEach`) for the **16 built-in providers**.
 
 > [!TIP]
 > **Auto-Generated Schemas:** Full input/output schemas, defaults, constraints, and CLI flags for all 11 compiled-in providers -- plus the official plugin provider and auth handler catalog manifests -- live in [Built-In Provider & Official Catalog Reference](builtin-providers-reference.md).
@@ -30,8 +30,8 @@ Providers are execution primitives used by resolvers and actions. Each provider 
 
 | Category | Description |
 |----------|-------------|
-| **Built-in (11)** | Compiled into the `scafctl` binary (`cel`, `debug`, `file`, `go-template`, `http`, `message`, `parameter`, `solution`, `state`, `static`, `validation`). Always available offline with zero plugins. |
-| **Official plugin (13)** | Distributed as external plugin binaries via `ghcr.io/oakwood-commons/providers/<name>` (`cosign`, `directory`, `env`, `exec`, `git`, `github`, `hcl`, `identity`, `kubeconfig`, `metadata`, `oci`, `secret`, `sleep`). Resolved implicitly from the `official` catalog; declare in `bundle.plugins` to pin versions or satisfy `--strict`. |
+| **Built-in (16)** | Compiled into the `scafctl` binary (`cel`, `debug`, `directory`, `env`, `file`, `go-template`, `http`, `message`, `metadata`, `parameter`, `secret`, `sleep`, `solution`, `state`, `static`, `validation`). Always available offline with zero plugins. |
+| **Official plugin (8)** | Distributed as external plugin binaries via `ghcr.io/oakwood-commons/providers/<name>` (`cosign`, `exec`, `git`, `github`, `hcl`, `identity`, `kubeconfig`, `oci`). Resolved implicitly from the `official` catalog; declare in `bundle.plugins` to pin versions or satisfy `--strict`. |
 
 Built-in providers are always available. Official plugin providers are external binaries fetched on first use: a solution that references one without a `bundle.plugins` entry resolves it from the `official` catalog at its default version. The `scafctl run provider <name>` command also fetches an official provider on demand. See [Plugin Auto-Fetching](../guides/packaging/plugin-auto-fetch-tutorial.md) for details and [Plugin Lock Modes](../guides/packaging/lock-modes-tutorial.md) for version pinning.
 
@@ -42,8 +42,8 @@ Built-in providers are always available. Official plugin providers are external 
 | [cel](#cel) | built-in | -- | Yes | -- | Yes |
 | [cosign](#cosign) | official | -- | -- | -- | Yes |
 | [debug](#debug) | built-in | Yes | Yes | Yes | Yes |
-| [directory](#directory) | official | Yes | -- | -- | Yes |
-| [env](#env) | official | Yes | -- | -- | -- |
+| [directory](#directory) | built-in | Yes | -- | -- | Yes |
+| [env](#env) | built-in | Yes | -- | -- | -- |
 | [exec](#exec) | official | Yes | Yes | -- | Yes |
 | [file](#file) | built-in | Yes | Yes | -- | Yes |
 | [git](#git) | official | Yes | -- | -- | Yes |
@@ -54,11 +54,11 @@ Built-in providers are always available. Official plugin providers are external 
 | [identity](#identity) | official | Yes | -- | -- | -- |
 | [kubeconfig](#kubeconfig) | official | -- | -- | -- | --\* |
 | [message](#message) | built-in | -- | -- | -- | Yes |
-| [metadata](#metadata) | official | Yes | -- | -- | -- |
+| [metadata](#metadata) | built-in | Yes | -- | -- | -- |
 | [oci](#oci) | official | Yes | -- | -- | Yes |
 | [parameter](#parameter) | built-in | Yes | -- | -- | -- |
-| [secret](#secret) | official | Yes | -- | -- | -- |
-| [sleep](#sleep) | official | Yes | Yes | Yes | Yes |
+| [secret](#secret) | built-in | Yes | -- | -- | -- |
+| [sleep](#sleep) | built-in | Yes | Yes | Yes | Yes |
 | [solution](#solution) | built-in | Yes | -- | -- | Yes |
 | [state](#state) | built-in | Yes | -- | -- | -- |
 | [static](#static) | built-in | Yes | Yes | -- | Yes |

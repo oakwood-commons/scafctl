@@ -1188,7 +1188,7 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 		additionalVars := e.buildAdditionalVarsWithContext(ctx, graph.AliasMap)
 		shouldRun, err := spec.EvaluateCondition(ctx, action.When, e.resolverData, additionalVars)
 		if err != nil {
-			err = actionTracker.RedactError(err)
+			err = e.scrubActionError(err, actionTracker)
 			e.actionContext.MarkFailed(actionName, fmt.Sprintf("condition evaluation failed: %v", err))
 			if cb != nil {
 				cb.OnActionFailed(actionName, err)
@@ -1216,7 +1216,7 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 			// silently executing it (fail-open would defeat the pattern
 			// validation and its containment checks).
 			if errors.Is(fpErr, fingerprint.ErrPatternInvalid) {
-				fpErr = actionTracker.RedactError(fpErr)
+				fpErr = e.scrubActionError(fpErr, actionTracker)
 				e.actionContext.MarkFailed(actionName, fmt.Sprintf("invalid sources/generates pattern: %v", fpErr))
 				if cb != nil {
 					cb.OnActionFailed(actionName, fpErr)
@@ -1227,7 +1227,7 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 			}
 			// Other errors are non-fatal: log and continue execution (fail-open).
 			logger.FromContext(ctx).V(0).Info("fingerprint file check failed, executing action",
-				"action", actionName, "error", actionTracker.RedactError(fpErr).Error())
+				"action", actionName, "error", e.scrubActionError(fpErr, actionTracker).Error())
 		} else {
 			e.warnEmptySources(ctx, actionName, fpResult.SourcesEmptyPatterns, fpResult.SourcesAllEmpty)
 			if !fpResult.Stale {
@@ -1294,7 +1294,7 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 		resolvedInputs, err = e.resolveInputs(ctx, action, graph.AliasMap)
 	}
 	if err != nil {
-		err = actionTracker.RedactError(err)
+		err = e.scrubActionError(err, actionTracker)
 		if providerName != "" {
 			_, provVer, provSrc, _ := provider.ResolveProvider(e.registry, providerName)
 			e.actionContext.RecordProviderInfo(actionName, providerName, provVer, provSrc)
@@ -1496,11 +1496,16 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 	// Execute with retry
 	var retryCallback RetryCallback
 	if cb != nil {
-		retryCallback = &progressRetryAdapter{callback: cb, actionName: actionName, tracker: actionTracker}
+		retryCallback = &progressRetryAdapter{
+			callback:        cb,
+			actionName:      actionName,
+			tracker:         actionTracker,
+			sensitiveValues: e.collectSensitiveResolverValues(),
+		}
 	}
 
 	output, attempts, err := retryExecutor.ExecuteWithRetry(actionCtx, actionName, execFunc, retryCallback)
-	err = actionTracker.RedactError(err)
+	err = e.scrubActionError(err, actionTracker)
 	maxAttempts := retryExecutor.MaxAttempts()
 	e.actionContext.RecordAttempts(actionName, attempts)
 
@@ -1520,7 +1525,7 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 		}
 		timeoutErr := fmt.Errorf("action timed out after %v", timeout)
 		if flushErr != nil {
-			timeoutErr = errors.Join(timeoutErr, actionTracker.RedactError(flushErr))
+			timeoutErr = errors.Join(timeoutErr, e.scrubActionError(flushErr, actionTracker))
 		}
 		span.RecordError(timeoutErr)
 		span.SetStatus(codes.Error, timeoutErr.Error())
@@ -1536,7 +1541,7 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 		}
 		e.actionContext.RecordOutput(actionName, failedResults, streamed)
 		if flushErr := errors.Join(writeErr, flushIOStreams(e.actionStreamsFromContext(ctx))); flushErr != nil {
-			err = errors.Join(err, actionTracker.RedactError(flushErr))
+			err = errors.Join(err, e.scrubActionError(flushErr, actionTracker))
 		}
 
 		// Evaluate continueOnError before recording/reporting the failure so any
@@ -1544,7 +1549,7 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 		// and observer diagnostics rather than swallowed.
 		cont, decideErr := e.actionShouldContinue(ctx, action, err, attempts, maxAttempts)
 		if decideErr != nil {
-			err = errors.Join(err, actionTracker.RedactError(decideErr))
+			err = errors.Join(err, e.scrubActionError(decideErr, actionTracker))
 			cont = false
 		}
 		e.actionContext.MarkFailed(actionName, err.Error())
@@ -1578,7 +1583,7 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 
 		if mode != ResultSchemaModeIgnore {
 			if validationErr := ValidateResult(rawResults, action.ResultSchema); validationErr != nil {
-				validationErr = actionTracker.RedactError(validationErr)
+				validationErr = e.scrubActionError(validationErr, actionTracker)
 				switch mode {
 				case ResultSchemaModeError:
 					failedResults, streamed, writeErr := e.flushFinalActionOutput(ctx, output, lastCapturedLogs, lastAttemptCapture, lastOrigStreamed, actionTracker)
@@ -1589,13 +1594,13 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 					}
 					e.actionContext.RecordOutput(actionName, failedResults, streamed)
 					if flushErr := errors.Join(writeErr, flushIOStreams(e.actionStreamsFromContext(ctx))); flushErr != nil {
-						validationErr = errors.Join(validationErr, actionTracker.RedactError(flushErr))
+						validationErr = errors.Join(validationErr, e.scrubActionError(flushErr, actionTracker))
 					}
 					cont, decideErr := e.actionShouldContinue(ctx, action, validationErr, attempts, maxAttempts)
 					reportErr := validationErr
 					retErr := fmt.Errorf("result schema validation failed: %w", validationErr)
 					if decideErr != nil {
-						decideErr = actionTracker.RedactError(decideErr)
+						decideErr = e.scrubActionError(decideErr, actionTracker)
 						reportErr = errors.Join(validationErr, decideErr)
 						retErr = errors.Join(retErr, decideErr)
 						cont = false
@@ -1629,12 +1634,12 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 	}
 
 	if flushErr := errors.Join(writeErr, flushIOStreams(e.actionStreamsFromContext(ctx))); flushErr != nil {
-		flushErr = actionTracker.RedactError(fmt.Errorf("flushing action output: %w", flushErr))
+		flushErr = e.scrubActionError(fmt.Errorf("flushing action output: %w", flushErr), actionTracker)
 		e.actionContext.RecordOutput(actionName, results, streamed)
 		cont, decideErr := e.actionShouldContinue(ctx, action, flushErr, attempts, maxAttempts)
 		reportErr := flushErr
 		if decideErr != nil {
-			decideErr = actionTracker.RedactError(decideErr)
+			decideErr = e.scrubActionError(decideErr, actionTracker)
 			reportErr = errors.Join(flushErr, decideErr)
 			cont = false
 		}
@@ -1849,9 +1854,10 @@ func (e *Executor) flushFinalActionOutput(
 
 	// Share one boundary-safe redacting writer per channel across captured chunks
 	// and trailing buffered stdout/stderr, flushing only after both sources write.
-	dispStreams, flushDisplay := wrapStreamsForDisplay(streams, DisplayTrackerFromContext(ctx))
+	sensVals := e.displaySensitiveValues(ctx)
+	dispStreams, flushDisplay := wrapStreamsForDisplayWithValues(streams, DisplayTrackerFromContext(ctx), sensVals)
 	flushCtx, flushRedacting := provider.WrapDirectiveAlignedRedactingIOStreams(
-		provider.WithIOStreams(ctx, dispStreams),
+		provider.WithStreamSensitiveValues(provider.WithIOStreams(ctx, dispStreams), sensVals),
 		actionTracker,
 		nil,
 	)
@@ -1979,14 +1985,15 @@ func (e *Executor) flushBufferedActionOutput(
 	}
 
 	dt := DisplayTrackerFromContext(ctx)
+	sensVals := e.displaySensitiveValues(ctx)
 	var writeErrs []error
 	if stdout != "" && streams.Out != nil {
-		if _, err := io.WriteString(streams.Out, dt.RedactString(stdout)); err != nil {
+		if _, err := io.WriteString(streams.Out, redactDisplayString(stdout, sensVals, dt)); err != nil {
 			writeErrs = append(writeErrs, err)
 		}
 	}
 	if stderr != "" && streams.ErrOut != nil {
-		if _, err := io.WriteString(streams.ErrOut, dt.RedactString(stderr)); err != nil {
+		if _, err := io.WriteString(streams.ErrOut, redactDisplayString(stderr, sensVals, dt)); err != nil {
 			writeErrs = append(writeErrs, err)
 		}
 	}
@@ -2331,9 +2338,16 @@ func (e *Executor) callResolvedProvider(ctx context.Context, providerName string
 
 	// Pass through IOStreams from context if available (set by executePhase)
 	flushDisplay := func() {}
+	if errVals := e.collectSensitiveResolverValues(); len(errVals) > 0 {
+		execCtx = provider.WithErrorSensitiveValues(execCtx, errVals)
+	}
+	sensVals := e.displaySensitiveValues(ctx)
+	if len(sensVals) > 0 {
+		execCtx = provider.WithStreamSensitiveValues(execCtx, sensVals)
+	}
 	if streams, ok := provider.IOStreamsFromContext(ctx); ok && streams != nil {
 		if !provider.IsFallbackIOStreams(ctx) {
-			streams, flushDisplay = wrapStreamsForDisplay(streams, DisplayTrackerFromContext(ctx))
+			streams, flushDisplay = wrapStreamsForDisplayWithValues(streams, DisplayTrackerFromContext(ctx), sensVals)
 		}
 		execCtx = provider.WithIOStreams(execCtx, streams)
 	}
@@ -2358,9 +2372,81 @@ func (e *Executor) callResolvedProvider(ctx context.Context, providerName string
 
 type (
 	displayTrackerKey         struct{}
+	displayValuesKey          struct{}
 	suppressDisplayTrackerKey struct{}
 	sensitiveOutputSinkKey    struct{}
 )
+
+type displayValuesCarrier struct {
+	values []any
+}
+
+// WithDisplayValues attaches exact sensitive values (including short scalars
+// below redact.MinSecretLength) for live and buffered action display streams.
+// Unlike WithDisplayTracker, an explicit empty slice overrides fallback
+// collection from Executor.sensitiveResolvers so reveal flags stay honored.
+func WithDisplayValues(ctx context.Context, values []any) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	cp := append([]any(nil), values...)
+	return context.WithValue(ctx, displayValuesKey{}, displayValuesCarrier{values: cp})
+}
+
+// DisplayValuesFromContext returns exact sensitive display values stored in
+// ctx and whether an explicit override was attached, unless display redaction is
+// suppressed for an internal capture scope.
+func DisplayValuesFromContext(ctx context.Context) ([]any, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	if suppressed, _ := ctx.Value(suppressDisplayTrackerKey{}).(bool); suppressed {
+		return nil, true
+	}
+	carrier, ok := ctx.Value(displayValuesKey{}).(displayValuesCarrier)
+	if !ok {
+		return nil, false
+	}
+	return carrier.values, true
+}
+
+func (e *Executor) collectSensitiveResolverValues() []any {
+	if e == nil || len(e.sensitiveResolvers) == 0 || len(e.resolverData) == 0 {
+		return nil
+	}
+	vals := make([]any, 0, len(e.sensitiveResolvers))
+	for name := range e.sensitiveResolvers {
+		if v, ok := e.resolverData[name]; ok && v != nil {
+			vals = append(vals, v)
+		}
+	}
+	return vals
+}
+
+func (e *Executor) displaySensitiveValues(ctx context.Context) []any {
+	if e == nil {
+		return nil
+	}
+	if ctx != nil {
+		if suppressed, _ := ctx.Value(suppressDisplayTrackerKey{}).(bool); suppressed {
+			return nil
+		}
+		if vals, ok := DisplayValuesFromContext(ctx); ok {
+			return vals
+		}
+	}
+	return e.collectSensitiveResolverValues()
+}
+
+func (e *Executor) scrubActionError(err error, tracker *redact.Tracker) error {
+	if err == nil {
+		return nil
+	}
+	if vals := e.collectSensitiveResolverValues(); len(vals) > 0 {
+		err = redact.DisplayError(err, vals, tracker)
+	}
+	return tracker.RedactError(err)
+}
 
 // sensitiveOutputSink records child workflow output keys marked sensitive: true
 // during a single provider invocation so the parent executor can preserve real
@@ -2522,15 +2608,24 @@ func (d *displayStreamSink) WriteDirectiveLine(line string) error {
 	return err
 }
 
-func wrapStreamsForDisplay(streams *provider.IOStreams, dt *redact.Tracker) (*provider.IOStreams, func()) {
-	if streams == nil || dt == nil || dt.Count() == 0 {
+func redactDisplayString(s string, sensVals []any, dt *redact.Tracker) string {
+	if len(sensVals) > 0 {
+		if masked, ok := redact.DisplayAny(s, sensVals, dt).(string); ok {
+			return masked
+		}
+	}
+	return dt.RedactString(s)
+}
+
+func wrapStreamsForDisplayWithValues(streams *provider.IOStreams, dt *redact.Tracker, sensitiveValues []any) (*provider.IOStreams, func()) {
+	if streams == nil || (len(sensitiveValues) == 0 && (dt == nil || dt.Count() == 0)) {
 		return streams, func() {}
 	}
 	cp := *streams
 	var outSW, errSW *redact.StreamWriter
 	if streams.Out != nil {
 		outTarget := wrapSyncWriter(streams.Out)
-		outSW = redact.NewStreamWriter(outTarget, dt)
+		outSW = redact.NewStreamWriterWithValues(outTarget, dt, sensitiveValues)
 		cp.Out = &displayStreamSink{sw: outSW, target: outTarget}
 	}
 	if streams.ErrOut != nil {
@@ -2538,7 +2633,7 @@ func wrapStreamsForDisplay(streams *provider.IOStreams, dt *redact.Tracker) (*pr
 			cp.ErrOut = cp.Out
 		} else {
 			errTarget := wrapSyncWriter(streams.ErrOut)
-			errSW = redact.NewStreamWriter(errTarget, dt)
+			errSW = redact.NewStreamWriterWithValues(errTarget, dt, sensitiveValues)
 			cp.ErrOut = &displayStreamSink{sw: errSW, target: errTarget}
 		}
 	}
@@ -2743,13 +2838,17 @@ func (e *Executor) Reset() {
 
 // progressRetryAdapter adapts RetryObserver to RetryCallback.
 type progressRetryAdapter struct {
-	callback   RetryObserver
-	actionName string
-	tracker    *redact.Tracker
+	callback        RetryObserver
+	actionName      string
+	tracker         *redact.Tracker
+	sensitiveValues []any
 }
 
 func (a *progressRetryAdapter) OnRetryAttempt(actionName string, attempt, maxAttempts int, err error) {
 	if a.callback != nil {
+		if len(a.sensitiveValues) > 0 {
+			err = redact.DisplayError(err, a.sensitiveValues, a.tracker)
+		}
 		a.callback.OnRetryAttempt(actionName, attempt, maxAttempts, a.tracker.RedactError(err))
 	}
 }

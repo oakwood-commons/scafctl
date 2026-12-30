@@ -9,6 +9,7 @@ import (
 
 	"github.com/oakwood-commons/scafctl/pkg/call"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 )
 
@@ -31,8 +32,12 @@ func (e *Executor) runStepProviderIter(ctx context.Context, ref spec.CallRef, pr
 }
 
 type dedupCallResult struct {
-	data any
-	snap resolvedProviderSnapshot
+	data               any
+	snap               resolvedProviderSnapshot
+	outputSensitive    bool
+	sensitiveValues    []any
+	depSensitiveValues []any
+	hadCredential      bool
 }
 
 // expandAndRunCall resolves a call site's arguments, binds them against the
@@ -81,11 +86,39 @@ func (e *Executor) expandAndRunCall(ctx context.Context, ref spec.CallRef, self 
 		key, keyErr := call.DedupKey(ref.Call, bound)
 		if keyErr == nil {
 			raw, callErr := e.dedupMemo.Do(key, func() (any, error) {
-				data, snap, runErr := e.runCallProvider(ctx, def, bound, self, iterCtx, resolverData)
-				return dedupCallResult{data: data, snap: snap}, runErr
+				callCS := &resolverCredState{}
+				if outerCS, _ := ctx.Value(resolverCredStateKey{}).(*resolverCredState); outerCS != nil {
+					if _, accum := outerCS.sensitiveOutputSnapshot(); len(accum) > 0 {
+						callCS.seedSensitiveDependencyValues(accum)
+					}
+				}
+				callTracker := redact.NewChildTracker(redact.FromContext(ctx))
+				callCtx := context.WithValue(redact.WithTracker(ctx, callTracker), resolverCredStateKey{}, callCS)
+				data, snap, runErr := e.runCallProvider(callCtx, def, bound, self, iterCtx, resolverData)
+				outSens, recVals := callCS.recordedSensitiveSnapshot()
+				depVals := callCS.depSensitiveSnapshot()
+				return dedupCallResult{
+					data:               data,
+					snap:               snap,
+					outputSensitive:    outSens,
+					sensitiveValues:    recVals,
+					depSensitiveValues: depVals,
+					hadCredential:      callCS.hadCredential.Load() || callTracker.HadCredential(),
+				}, runErr
 			})
 			if res, isDedup := raw.(dedupCallResult); isDedup {
 				e.applyResolveProviderSnapshot(ctx, res.snap)
+				if outerCS, _ := ctx.Value(resolverCredStateKey{}).(*resolverCredState); outerCS != nil {
+					if res.hadCredential {
+						outerCS.hadCredential.Store(true)
+					}
+					if len(res.depSensitiveValues) > 0 {
+						outerCS.seedSensitiveDependencyValues(res.depSensitiveValues)
+					}
+					if res.outputSensitive {
+						outerCS.recordSensitiveOutput(res.sensitiveValues)
+					}
+				}
 				return res.data, callErr
 			}
 			return raw, callErr

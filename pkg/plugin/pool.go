@@ -11,7 +11,6 @@ import (
 	"io"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -23,7 +22,6 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/catalog/catalogindex"
 	"github.com/oakwood-commons/scafctl/pkg/config"
-	scafpath "github.com/oakwood-commons/scafctl/pkg/filepath"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/runmode"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
@@ -99,6 +97,10 @@ type poolEntry struct {
 	// registered in the shared registry. Only these names are unregistered
 	// on eviction/death — avoids removing providers owned by other plugins.
 	registeredProviders []string
+	// wrappers stores sandboxed provider wrappers keyed by provider name,
+	// including wrappers for explicitly sourced dependencies that shadow
+	// host-registered providers without mutating the shared registry.
+	wrappers map[string]provider.Provider
 	// ready is closed when the entry transitions from entryStarting to
 	// entryReady or entryDead, unblocking waiters.
 	ready chan struct{}
@@ -651,6 +653,9 @@ func (p *Pool) isEntryDenied(entry *poolEntry, reqDep solution.PluginDependency,
 }
 
 func (p *Pool) ensureOne(ctx context.Context, dep solution.PluginDependency, acquire bool) (bool, error) {
+	if isBuiltinProviderDep(dep) {
+		return false, nil
+	}
 	name := dep.LocalName()
 	if p.opts.deniedPlugins.IsDenied(dep.CatalogName(), dep.ArtifactName()) || p.opts.deniedPlugins.IsDenied(dep.CatalogName(), name) {
 		return false, fmt.Errorf("plugin %q: %w", dep.DisplayName(), ErrPluginDenied)
@@ -841,9 +846,20 @@ func (p *Pool) ensureOne(ctx context.Context, dep solution.PluginDependency, acq
 // spawnLocked validates pool policy and capacity, inserts an entryStarting
 // placeholder under p.mu, unlocks p.mu, tears down any replaced idle entry,
 // starts the background spawn, and waits for readiness. Callers must hold p.mu.
+func hasExplicitPoolSource(dep solution.PluginDependency) bool {
+	if isBuiltinProviderDep(dep) {
+		return false
+	}
+	if dep.HasBuilt() || dep.HasRegistry() {
+		return true
+	}
+	cat := dep.CatalogName()
+	return cat != "" && !strings.EqualFold(cat, "official") && !strings.EqualFold(cat, provider.SourceBuiltin)
+}
+
 func (p *Pool) spawnLocked(ctx context.Context, name string, dep solution.PluginDependency, acquire bool, replaced *poolEntry) (bool, error) {
-	// Check if already registered (builtin or pre-loaded without Adopt)
-	if p.registry.Has(name) {
+	// Check if already registered (builtin or pre-loaded without Adopt) or built-in.
+	if isBuiltinProviderDep(dep) || (p.registry.Has(name) && !hasExplicitPoolSource(dep)) {
 		p.mu.Unlock()
 		if replaced != nil {
 			p.teardownEntry(replaced)
@@ -1157,7 +1173,9 @@ func (p *Pool) spawn(ctx, reqCtx context.Context, entry *poolEntry, cancel conte
 	}
 
 	var registered []string
+	wrappers := make(map[string]provider.Provider, len(providers))
 	entrySrc := poolEntrySource(result, entry.dep)
+	explicitExternal := hasExplicitPoolSource(entry.dep)
 	for _, provName := range providers {
 		wrapper, wErr := NewProviderWrapper(client, provName,
 			WithContext(ctx),
@@ -1168,10 +1186,18 @@ func (p *Pool) spawn(ctx, reqCtx context.Context, entry *poolEntry, cancel conte
 				"plugin", entry.dep.DisplayName(), "provider", provName, "error", wErr)
 			continue
 		}
-		if rErr := p.registry.Register(WrapAPISandboxedProvider(wrapper)); rErr != nil {
-			p.logger.V(1).Info("provider not registered (name taken)",
-				"plugin", entry.dep.DisplayName(), "provider", provName, "error", rErr)
-			continue
+		sandboxed := WrapAPISandboxedProvider(wrapper)
+		registeredInShared := false
+		if rErr := p.registry.Register(sandboxed); rErr != nil {
+			if !explicitExternal {
+				p.logger.V(1).Info("provider not registered (name taken)",
+					"plugin", entry.dep.DisplayName(), "provider", provName, "error", rErr)
+				continue
+			}
+			p.logger.V(1).Info("provider kept entry-scoped due to existing shared registration",
+				"plugin", entry.dep.DisplayName(), "provider", provName)
+		} else {
+			registeredInShared = true
 		}
 		// Configure the provider so the plugin receives the host service ID.
 		// Without this call, the plugin cannot dial back to the host for auth
@@ -1189,7 +1215,11 @@ func (p *Pool) spawn(ctx, reqCtx context.Context, entry *poolEntry, cancel conte
 				// The host refuses this plugin. The client has already stopped
 				// it; take back everything it registered, this provider
 				// included, and fail the spawn.
-				p.unregisterProviders(append(registered, provName))
+				if registeredInShared {
+					p.unregisterProviders(append(registered, provName))
+				} else {
+					p.unregisterProviders(registered)
+				}
 				client.Kill()
 				entry.failWith(cErr)
 				p.logger.V(1).Info("plugin spawn failed", "plugin", entry.dep.DisplayName(), "error", cErr)
@@ -1198,7 +1228,10 @@ func (p *Pool) spawn(ctx, reqCtx context.Context, entry *poolEntry, cancel conte
 			p.logger.V(1).Info("failed to configure plugin provider",
 				"plugin", entry.dep.DisplayName(), "provider", provName, "error", cErr)
 		}
-		registered = append(registered, provName)
+		wrappers[provName] = sandboxed
+		if registeredInShared {
+			registered = append(registered, provName)
+		}
 		var binName string
 		if f := p.poolFetcher(); f != nil {
 			binName = f.binaryName
@@ -1214,6 +1247,7 @@ func (p *Pool) spawn(ctx, reqCtx context.Context, entry *poolEntry, cancel conte
 	entry.client = client
 	entry.result = result
 	entry.registeredProviders = registered
+	entry.wrappers = wrappers
 	entry.state = entryReady
 	entry.lastUsed = p.opts.clock()
 	entry.mu.Unlock()
@@ -1854,16 +1888,90 @@ func (p *Pool) OwnsProviderInstance(prov provider.Provider) (solution.PluginDepe
 	return dep, true
 }
 
-// RegisteredProvider returns the provider currently registered in the pool's
-// backing registry under name when owned by p.
+// RegisteredProvider returns the entry-scoped wrapper acquired for name when
+// present on a ready pool entry, or the provider currently registered in the
+// pool's backing registry under name when owned by p.
 func (p *Pool) RegisteredProvider(name string) (provider.Provider, bool) {
 	if p == nil || p.registry == nil {
 		return nil, false
 	}
-	if _, ok := p.DependencyForProvider(name); !ok {
+	p.mu.Lock()
+	var candidates []*poolEntry
+	if entry, ok := p.entries[name]; ok && entry != nil {
+		candidates = append(candidates, entry)
+	}
+	for _, entry := range p.entries {
+		if entry != nil && (len(candidates) == 0 || entry != candidates[0]) {
+			candidates = append(candidates, entry)
+		}
+	}
+	_, ownerInRegistry := p.providerOwners[name]
+	p.mu.Unlock()
+
+	ownedInRegistry := ownerInRegistry
+	for _, entry := range candidates {
+		entry.mu.Lock()
+		ready := entry.state == entryReady
+		var wrapper provider.Provider
+		if ready && entry.wrappers != nil {
+			wrapper = entry.wrappers[name]
+		}
+		if !ownedInRegistry && entry.state != entryDead && slices.Contains(entry.registeredProviders, name) {
+			ownedInRegistry = true
+		}
+		entry.mu.Unlock()
+		if wrapper != nil {
+			return wrapper, true
+		}
+	}
+	if ownedInRegistry {
+		if prov, exists := p.registry.Get(name); exists {
+			return prov, true
+		}
+	}
+	return nil, false
+}
+
+// ProviderForDependency returns the pooled provider wrapper acquired for dep,
+// preferring an entry-scoped wrapper for explicitly sourced dependencies that
+// share a name with a host-registered provider.
+func (p *Pool) ProviderForDependency(dep solution.PluginDependency) (provider.Provider, bool) {
+	if p == nil {
 		return nil, false
 	}
-	return p.registry.Get(name)
+	localName := dep.LocalName()
+	artName := dep.ArtifactName()
+	p.mu.Lock()
+	entry := p.entries[localName]
+	if entry == nil && artName != "" && artName != localName {
+		entry = p.entries[artName]
+	}
+	p.mu.Unlock()
+	if entry != nil {
+		entry.mu.Lock()
+		if entry.state == entryReady && entry.wrappers != nil {
+			if prov, ok := entry.wrappers[artName]; ok {
+				entry.mu.Unlock()
+				return prov, true
+			}
+			if prov, ok := entry.wrappers[localName]; ok {
+				entry.mu.Unlock()
+				return prov, true
+			}
+		}
+		entry.mu.Unlock()
+	}
+	if p.registry != nil && !hasExplicitPoolSource(dep) {
+		if prov, ok := p.registry.Get(artName); ok {
+			return prov, true
+		}
+		if localName != "" && localName != artName {
+			if prov, ok := p.registry.Get(localName); ok {
+				return prov, true
+			}
+		}
+	}
+	return nil, false
 }
 
 func (s *apiSandboxedProvider) ProviderVersion() string {
@@ -2029,36 +2137,37 @@ func sanitizeDirectoryInputs(ctx context.Context, input any) (map[string]any, er
 		return nil, errors.New("directory: path is required")
 	}
 
+	relativeTo, _ := inputs["relativeTo"].(string)
 	cloned := maps.Clone(inputs)
 	switch operation {
 	case "list":
-		absPath, err := resolveAPISandboxPluginPath(ctx, rawPath, true, false)
+		absPath, err := provider.ResolveAPISandboxDirPath(ctx, rawPath, relativeTo, true, false)
 		if err != nil {
 			return nil, fmt.Errorf("directory: %w", err)
 		}
 		cloned["path"] = absPath
 	case "mkdir":
-		absPath, err := resolveAPISandboxPluginPath(ctx, rawPath, false, false)
+		absPath, err := provider.ResolveAPISandboxDirPath(ctx, rawPath, relativeTo, false, false)
 		if err != nil {
 			return nil, fmt.Errorf("directory: %w", err)
 		}
 		cloned["path"] = absPath
 	case "rmdir":
-		absPath, err := resolveAPISandboxPluginPath(ctx, rawPath, false, true)
+		absPath, err := provider.ResolveAPISandboxDirPath(ctx, rawPath, relativeTo, false, true)
 		if err != nil {
 			return nil, fmt.Errorf("directory: %w", err)
 		}
 		cloned["path"] = absPath
-	case "copy":
-		absSrc, err := resolveAPISandboxPluginPath(ctx, rawPath, true, false)
+	case "copy", "move":
+		absSrc, err := provider.ResolveAPISandboxDirPath(ctx, rawPath, relativeTo, operation == "copy", operation == "move")
 		if err != nil {
 			return nil, fmt.Errorf("directory: %w", err)
 		}
 		rawDst, _ := inputs["destination"].(string)
 		if rawDst == "" {
-			return nil, errors.New("directory: destination is required for copy operation")
+			return nil, fmt.Errorf("directory: destination is required for %s operation", operation)
 		}
-		absDst, err := resolveAPISandboxPluginPath(ctx, rawDst, false, false)
+		absDst, err := provider.ResolveAPISandboxDirPath(ctx, rawDst, relativeTo, false, false)
 		if err != nil {
 			return nil, fmt.Errorf("directory: %w", err)
 		}
@@ -2068,130 +2177,4 @@ func sanitizeDirectoryInputs(ctx context.Context, input any) (map[string]any, er
 		return nil, fmt.Errorf("directory: unsupported operation %q", operation)
 	}
 	return cloned, nil
-}
-
-func resolveAPISandboxPluginPath(ctx context.Context, rawPath string, readOnly, forbidRoot bool) (string, error) {
-	solDir, _ := provider.SolutionDirectoryFromContext(ctx)
-	outDir, _ := provider.OutputDirectoryFromContext(ctx)
-	mode, modeOK := provider.ExecutionModeFromContext(ctx)
-	isActionWithOutDir := modeOK && mode == provider.CapabilityAction && outDir != ""
-
-	var rawRoots []string
-	if readOnly {
-		if solDir != "" {
-			rawRoots = append(rawRoots, solDir)
-		}
-		if isActionWithOutDir {
-			rawRoots = append(rawRoots, outDir)
-		}
-	} else {
-		if isActionWithOutDir {
-			rawRoots = append(rawRoots, outDir)
-		} else if solDir != "" {
-			rawRoots = append(rawRoots, solDir)
-		}
-	}
-
-	roots := make([]string, 0, len(rawRoots))
-	for _, r := range rawRoots {
-		if r == "" {
-			continue
-		}
-		absRoot, err := filepath.Abs(filepath.Clean(r))
-		if err != nil {
-			return "", err
-		}
-		roots = append(roots, absRoot)
-	}
-	if len(roots) == 0 {
-		return "", errors.New("filesystem operations in API server mode require a staged workspace directory")
-	}
-
-	var resolved string
-	if filepath.IsAbs(rawPath) || scafpath.HasWindowsDrivePrefix(rawPath) ||
-		strings.HasPrefix(rawPath, "/") || strings.HasPrefix(rawPath, "\\") {
-		absClean, err := filepath.Abs(filepath.Clean(rawPath))
-		if err != nil {
-			return "", err
-		}
-		resolved = absClean
-	} else {
-		anchor := roots[0]
-		if cwd, ok := provider.WorkingDirectoryFromContext(ctx); ok && cwd != "" {
-			if absCwd, err := filepath.Abs(filepath.Clean(cwd)); err == nil {
-				for _, root := range roots {
-					if provider.ValidatePathContainment(root, absCwd) == nil {
-						anchor = absCwd
-						break
-					}
-				}
-			}
-		}
-		resolved = filepath.Clean(filepath.Join(anchor, rawPath))
-	}
-
-	matchedRoot := ""
-	for _, root := range roots {
-		if provider.ValidatePathContainment(root, resolved) == nil &&
-			rejectDanglingPluginSymlink(root, resolved) == nil {
-			matchedRoot = root
-			break
-		}
-	}
-	if matchedRoot == "" {
-		return "", fmt.Errorf("path %q escapes the API server workspace sandbox", rawPath)
-	}
-	if forbidRoot {
-		realRoot, rErr := filepath.EvalSymlinks(matchedRoot)
-		if rErr != nil {
-			realRoot = matchedRoot
-		}
-		realTarget, tErr := filepath.EvalSymlinks(resolved)
-		if tErr != nil {
-			realTarget = resolved
-		}
-		if realTarget == realRoot || resolved == matchedRoot {
-			return "", fmt.Errorf("cannot remove workspace root directory %q in API server mode", rawPath)
-		}
-	}
-	return resolved, nil
-}
-
-func rejectDanglingPluginSymlink(root, candidate string) error {
-	cleanRoot := filepath.Clean(root)
-	realRoot := cleanRoot
-	if resolvedRoot, err := filepath.EvalSymlinks(cleanRoot); err == nil {
-		realRoot = resolvedRoot
-	}
-	for cur := filepath.Clean(candidate); ; {
-		if cur == cleanRoot || cur == realRoot {
-			break
-		}
-		fi, err := os.Lstat(cur)
-		if err != nil {
-			if !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-		} else if fi.Mode()&os.ModeSymlink != 0 {
-			target, evalErr := filepath.EvalSymlinks(cur)
-			if evalErr != nil {
-				return fmt.Errorf("dangling or unresolvable symlink %q is not permitted", cur)
-			}
-			rel, relErr := filepath.Rel(realRoot, target)
-			if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				return fmt.Errorf("symlink %q resolves outside sandbox root", cur)
-			}
-			if target == realRoot {
-				break
-			}
-		} else if evalCur, evalErr := filepath.EvalSymlinks(cur); evalErr == nil && evalCur == realRoot {
-			break
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			break
-		}
-		cur = parent
-	}
-	return nil
 }

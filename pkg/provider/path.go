@@ -5,6 +5,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -127,6 +128,152 @@ func ExpandHomeDir(path string) (string, error) {
 // explicit relativeTo overrides) should use this function.
 func ValidatePathContainment(baseDir, resolved string) error {
 	return validatePathContainment(baseDir, resolved)
+}
+
+// ValidatePathContainmentStrict verifies that absCandidate resolves strictly
+// within root and that no existing path component inside root is a dangling or
+// escaping symlink.
+func ValidatePathContainmentStrict(root, absCandidate string) error {
+	if err := validatePathContainment(root, absCandidate); err != nil {
+		return err
+	}
+	cleanRoot := filepath.Clean(root)
+	realRoot := cleanRoot
+	if resolvedRoot, err := filepath.EvalSymlinks(cleanRoot); err == nil {
+		realRoot = resolvedRoot
+	}
+	for cur := filepath.Clean(absCandidate); ; {
+		if cur == cleanRoot || cur == realRoot {
+			break
+		}
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		} else if fi.Mode()&os.ModeSymlink != 0 {
+			target, evalErr := filepath.EvalSymlinks(cur)
+			if evalErr != nil {
+				return fmt.Errorf("dangling or unresolvable symlink %q is not permitted", cur)
+			}
+			rel, relErr := filepath.Rel(realRoot, target)
+			if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return fmt.Errorf("symlink %q resolves outside sandbox root", cur)
+			}
+			if target == realRoot {
+				break
+			}
+		} else if evalCur, evalErr := filepath.EvalSymlinks(cur); evalErr == nil && evalCur == realRoot {
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return nil
+}
+
+// ResolveAPISandboxDirPath resolves rawPath in API server mode against staged
+// workspace/output roots, rejecting escaping or dangling symlinks and
+// optionally blocking operations targeting a sandbox root itself.
+func ResolveAPISandboxDirPath(ctx context.Context, rawPath, relativeTo string, readOnly, forbidRoot bool) (string, error) {
+	_, resolved, err := ResolveAPISandboxDirTarget(ctx, rawPath, relativeTo, readOnly, forbidRoot)
+	return resolved, err
+}
+
+// ResolveAPISandboxDirTarget resolves rawPath in API server mode against staged
+// workspace/output roots and returns both the matched pinned root and the
+// resolved target path.
+func ResolveAPISandboxDirTarget(ctx context.Context, rawPath, relativeTo string, readOnly, forbidRoot bool) (string, string, error) {
+	solDir, _ := SolutionDirectoryFromContext(ctx)
+	outDir, _ := OutputDirectoryFromContext(ctx)
+	mode, modeOK := ExecutionModeFromContext(ctx)
+	isActionWithOutDir := modeOK && mode == CapabilityAction && outDir != ""
+
+	var rawRoots []string
+	if readOnly {
+		if solDir != "" {
+			rawRoots = append(rawRoots, solDir)
+		}
+		if isActionWithOutDir {
+			rawRoots = append(rawRoots, outDir)
+		}
+	} else {
+		if isActionWithOutDir {
+			rawRoots = append(rawRoots, outDir)
+		} else if solDir != "" {
+			rawRoots = append(rawRoots, solDir)
+		}
+	}
+
+	roots := make([]string, 0, len(rawRoots))
+	for _, r := range rawRoots {
+		if r == "" {
+			continue
+		}
+		absRoot, err := filepath.Abs(filepath.Clean(r))
+		if err != nil {
+			return "", "", err
+		}
+		roots = append(roots, absRoot)
+	}
+	if len(roots) == 0 {
+		return "", "", errors.New("filesystem operations in API server mode require a staged workspace directory")
+	}
+
+	var resolved string
+	if filepath.IsAbs(rawPath) || scafpath.HasWindowsDrivePrefix(rawPath) ||
+		strings.HasPrefix(rawPath, "/") || strings.HasPrefix(rawPath, "\\") {
+		absClean, err := filepath.Abs(filepath.Clean(rawPath))
+		if err != nil {
+			return "", "", err
+		}
+		resolved = absClean
+	} else {
+		anchor := roots[0]
+		if relativeTo != "solution" {
+			if cwd, ok := WorkingDirectoryFromContext(ctx); ok && cwd != "" {
+				if absCwd, err := filepath.Abs(filepath.Clean(cwd)); err == nil {
+					for _, root := range roots {
+						if ValidatePathContainmentStrict(root, absCwd) == nil {
+							anchor = absCwd
+							break
+						}
+					}
+				}
+			}
+		}
+		resolved = filepath.Clean(filepath.Join(anchor, rawPath))
+	}
+
+	var matchedRoot string
+	for _, root := range roots {
+		if ValidatePathContainmentStrict(root, resolved) == nil {
+			matchedRoot = root
+			break
+		}
+	}
+	if matchedRoot == "" {
+		return "", "", fmt.Errorf("path %q escapes the API server workspace sandbox", rawPath)
+	}
+
+	if forbidRoot {
+		realRoot, err := evalSymlinksExisting(matchedRoot)
+		if err != nil {
+			realRoot = matchedRoot
+		}
+		realTarget, err := evalSymlinksExisting(resolved)
+		if err != nil {
+			realTarget = resolved
+		}
+		if resolved == matchedRoot || realTarget == realRoot {
+			return "", "", fmt.Errorf("cannot remove workspace root directory %q in API server mode", rawPath)
+		}
+	}
+
+	return matchedRoot, resolved, nil
 }
 
 // validatePathContainment is the internal implementation.

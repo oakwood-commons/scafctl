@@ -240,7 +240,7 @@ func TestIntegration_VendorUpdate_PluginsAndRemoteSolutions(t *testing.T) {
 
 	solRegistryAddr, _ := startOCIRegistry(t)
 	pluginHost, pluginReg := newMutablePluginRegistry(t)
-	v015Linux, v015Darwin := pluginReg.publishPlugin("provider", "directory", "0.1.5")
+	v015Linux, v015Darwin := pluginReg.publishPlugin("provider", "hcl", "0.1.5")
 	authV010Linux, _ := pluginReg.publishPlugin("auth-handler", "acme-auth", "0.1.0")
 
 	// Publish child-sol@1.0.0 to the remote OCI solution registry from an isolated publisher env.
@@ -315,7 +315,7 @@ metadata:
   version: 0.1.0
 bundle:
   plugins:
-    - name: directory
+    - name: hcl
       kind: provider
       version: ^0.1.0
     - name: acme-auth
@@ -332,7 +332,7 @@ spec:
     files:
       resolve:
         with:
-          - provider: directory
+          - provider: hcl
             inputs:
               path: "."
 `
@@ -353,7 +353,7 @@ spec:
 	assert.Equal(t, authV010Linux, initialLock.Plugins[1].Digests["linux/amd64"])
 
 	// Now publish child-sol@1.1.0 ONLY to remote OCI registry (not pulled locally!)
-	// and directory@0.1.6 + directory@0.2.0-rc.1 + acme-auth@0.1.1 to the remote plugin registry.
+	// and hcl@0.1.6 + hcl@0.2.0-rc.1 + acme-auth@0.1.1 to the remote plugin registry.
 	childV110 := strings.ReplaceAll(childV100, "1.0.0", "1.1.0")
 	require.NoError(t, os.WriteFile(filepath.Join(pubDir, "solution.yaml"), []byte(childV110), 0o600))
 	_, stderr, exitCode = runScafctlWithEnvInDir(t, pubDir, pubEnv,
@@ -364,8 +364,8 @@ spec:
 		"--catalog", solRegistryAddr+"/scafctl", "--insecure")
 	require.Equal(t, 0, exitCode, "push child 1.1.0 failed: %s", stderr)
 
-	v016Linux, v016Darwin := pluginReg.publishPlugin("provider", "directory", "0.1.6")
-	v020RCLinux, _ := pluginReg.publishPlugin("provider", "directory", "0.2.0-rc.1")
+	v016Linux, v016Darwin := pluginReg.publishPlugin("provider", "hcl", "0.1.6")
+	v020RCLinux, _ := pluginReg.publishPlugin("provider", "hcl", "0.2.0-rc.1")
 	authV011Linux, _ := pluginReg.publishPlugin("auth-handler", "acme-auth", "0.1.1")
 
 	// 1. Dry-run with -o json previews all 3 upgrades on stdout while routing human text to stderr.
@@ -389,9 +389,9 @@ spec:
 	assert.Equal(t, "0.1.1", dryReport.PluginEntries[1].LatestVersion)
 	assert.NoFileExists(t, filepath.Join(solDir, ".scafctl", "vendor", "child-sol@1.1.0.yaml"), "dry-run must not write vendor files")
 
-	// 2. Selective --dependency directory updates ONLY the directory provider, leaving acme-auth at 0.1.0 and child-sol at 1.0.0.
+	// 2. Selective --dependency hcl updates ONLY the hcl provider, leaving acme-auth at 0.1.0 and child-sol at 1.0.0.
 	stdout, stderr, exitCode = runScafctlWithEnvInDir(t, solDir, consumerEnv,
-		"vendor", "update", "--dependency", "directory")
+		"vendor", "update", "--dependency", "hcl")
 	require.Equal(t, 0, exitCode, "selective plugin update failed: out=%s err=%s", stdout, stderr)
 
 	afterPluginOnly, err := bundler.LoadLockFile(filepath.Join(solDir, "solution.lock"))
@@ -443,7 +443,7 @@ spec:
 	require.NoError(t, os.WriteFile(filepath.Join(solDir, "solution.yaml"), []byte(latestParentYAML), 0o600))
 
 	stdout, stderr, exitCode = runScafctlWithEnvInDir(t, solDir, consumerEnv,
-		"vendor", "update", "--dependency", "provider/directory")
+		"vendor", "update", "--dependency", "provider/hcl")
 	require.Equal(t, 0, exitCode, "latest stable update failed: out=%s err=%s", stdout, stderr)
 	afterStableLatest, err := bundler.LoadLockFile(lockPath)
 	require.NoError(t, err)
@@ -453,7 +453,7 @@ spec:
 	assert.Equal(t, "0.1.1", afterStableLatest.Plugins[1].Version)
 
 	stdout, stderr, exitCode = runScafctlWithEnvInDir(t, solDir, consumerEnv,
-		"vendor", "update", "--dependency", "provider/directory", "--pre-release", "-o", "yaml")
+		"vendor", "update", "--dependency", "provider/hcl", "--pre-release", "-o", "yaml")
 	require.Equal(t, 0, exitCode, "pre-release update failed: out=%s err=%s", stdout, stderr)
 	assert.Contains(t, stdout, "latestVersion: 0.2.0-rc.1")
 

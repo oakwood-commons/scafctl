@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/google/jsonschema-go/jsonschema"
@@ -89,6 +90,11 @@ var builtinProviderNames = map[string]bool{
 	"message":     true,
 	"static":      true,
 	"parameter":   true,
+	"env":         true,
+	"metadata":    true,
+	"sleep":       true,
+	"directory":   true,
+	"secret":      true,
 	"solution":    true,
 	"state":       true,
 }
@@ -141,11 +147,11 @@ func InfoFromInstance(name string, p Provider) (version, source string) {
 			return version, s
 		}
 	}
-	if dyn, ok := p.(DynamicCredentialStreamingProvider); ok && dyn.UsesDynamicHostCredentials() {
-		return version, SourcePlugin
-	}
 	if IsBuiltinProvider(name) {
 		return version, SourceBuiltin
+	}
+	if dyn, ok := p.(DynamicCredentialStreamingProvider); ok && dyn.UsesDynamicHostCredentials() {
+		return version, SourcePlugin
 	}
 	return version, ""
 }
@@ -211,6 +217,23 @@ func ResolveProviderInfo(reg any, name string) (version, source string, found bo
 // not be fetched from a catalog.
 func IsBuiltinProvider(name string) bool {
 	return builtinProviderNames[name]
+}
+
+// IsBuiltinProviderDependency reports whether a plugin dependency with the
+// given attributes resolves to a compiled-in provider rather than an external
+// plugin artifact. Entries carrying explicit local-build or registry sources,
+// or pinned to non-official custom catalogs, stay external.
+func IsBuiltinProviderDependency(kind, artifactName, catalogName string, hasBuilt, hasRegistry bool) bool {
+	if kind != "" && kind != "provider" {
+		return false
+	}
+	if hasBuilt || hasRegistry {
+		return false
+	}
+	if catalogName != "" && !strings.EqualFold(catalogName, "official") && !strings.EqualFold(catalogName, SourceBuiltin) {
+		return false
+	}
+	return IsBuiltinProvider(artifactName)
 }
 
 type MockProvider struct {

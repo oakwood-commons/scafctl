@@ -46,6 +46,9 @@ func (sr *ExecutionRegistry[T]) Get(name string) (provider.Provider, bool) {
 
 func (sr *ExecutionRegistry[T]) Has(name string) bool {
 	if dep, ok := sr.resolution[name]; ok {
+		if isBuiltinArtifact(dep) && sr.composite.HasBase(dep.ArtifactName()) {
+			return true
+		}
 		return sr.hasExternal(dep)
 	}
 	return sr.composite.HasBase(name)
@@ -58,6 +61,17 @@ func (sr *ExecutionRegistry[T]) GetWithInfo(name string) (p provider.Provider, v
 		return nil, "", "", false
 	}
 	if dep, ok := sr.resolution[name]; ok {
+		if isBuiltinArtifact(dep) && sr.composite.HasBase(dep.ArtifactName()) {
+			p, ok := sr.composite.GetBase(dep.ArtifactName())
+			if !ok || p == nil {
+				return nil, "", "", false
+			}
+			version, source = provider.InfoFromInstance(dep.ArtifactName(), p)
+			if source == "" {
+				source = provider.SourceBuiltin
+			}
+			return p, version, source, true
+		}
 		p, regVer, ok := sr.composite.GetExternalWithVersion(
 			dep.ArtifactName(),
 			provider.WithCatalogName(dep.CatalogName()),
@@ -122,6 +136,12 @@ func artifactSource[T PluginArtifact](dep T) string {
 func (sr *ExecutionRegistry[T]) DescriptorLookup() provider.DescriptorLookup {
 	return func(name string) *provider.Descriptor {
 		if dep, ok := sr.resolution[name]; ok {
+			if isBuiltinArtifact(dep) && sr.composite.HasBase(dep.ArtifactName()) {
+				if p, ok := sr.composite.GetBase(dep.ArtifactName()); ok {
+					return p.Descriptor()
+				}
+				return nil
+			}
 			if p, ok := sr.getExternal(dep); ok {
 				return p.Descriptor()
 			}
@@ -135,18 +155,33 @@ func (sr *ExecutionRegistry[T]) DescriptorLookup() provider.DescriptorLookup {
 
 func (sr *ExecutionRegistry[T]) List() []provider.Provider {
 	builtins := sr.composite.ListBase()
-	providers := make([]provider.Provider, 0, len(builtins)+len(sr.resolution))
+	providers := make([]provider.Provider, 0, len(builtins))
 	for _, name := range builtins {
 		if p, ok := sr.composite.GetBase(name); ok {
 			providers = append(providers, p)
 		}
 	}
 	for _, dep := range sr.resolution {
+		if isBuiltinArtifact(dep) && sr.composite.HasBase(dep.ArtifactName()) {
+			continue
+		}
 		if p, ok := sr.getExternal(dep); ok {
 			providers = append(providers, p)
 		}
 	}
 	return providers
+}
+
+func isBuiltinArtifact[T PluginArtifact](dep T) bool {
+	hasBuilt := false
+	if b, ok := any(dep).(interface{ HasBuilt() bool }); ok {
+		hasBuilt = b.HasBuilt()
+	}
+	hasRegistry := false
+	if r, ok := any(dep).(interface{ HasRegistry() bool }); ok {
+		hasRegistry = r.HasRegistry()
+	}
+	return provider.IsBuiltinProviderDependency("provider", dep.ArtifactName(), dep.CatalogName(), hasBuilt, hasRegistry)
 }
 
 // ResolvedNames returns the raw provider names (as written in the solution)

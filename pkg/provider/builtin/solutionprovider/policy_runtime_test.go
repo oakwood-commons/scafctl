@@ -21,8 +21,10 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/dryrun"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/envprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
+	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/runmode"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
@@ -643,18 +645,14 @@ func TestRuntimeProviderPolicy_CatalogMismatchAliasedChildAndInheritedPinConflic
 
 		// Aliases created by executeCheckedChildDeps enforce API sandboxing on both Execute and ExecuteStream.
 		pCache := plugin.NewCache(t.TempDir())
-		_, err = pCache.Put("env", "1.0.0", plugin.CurrentPlatform(), []byte("stub"))
-		require.NoError(t, err)
 		fetcher := plugin.NewFetcher(plugin.FetcherConfig{
 			Cache:  pCache,
 			Logger: logr.Discard(),
 		})
 		poolReg := provider.NewRegistry(provider.WithAllowOverwrite(true))
+		require.NoError(t, poolReg.Register(envprovider.New()))
 		childPool := plugin.NewPool(context.Background(), fetcher, poolReg, logr.Discard(),
 			plugin.WithSanitizeEnv(true),
-			plugin.WithClientSpawner(func(_ string, _ ...plugin.ClientOption) (*plugin.Client, error) {
-				return plugin.NewClientFromPlugin(&stubEnvPlugin{desc: mkChildDesc("env", "1.0.0")}, "env"), nil
-			}),
 		)
 		defer childPool.Shutdown()
 		relSeed, seedErr := childPool.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
@@ -725,42 +723,6 @@ func TestRuntimeProviderPolicy_CatalogMismatchAliasedChildAndInheritedPinConflic
 		require.Error(t, streamErr)
 		assert.Contains(t, streamErr.Error(), "not permitted in API server mode")
 	})
-}
-
-type stubEnvPlugin struct {
-	desc *provider.Descriptor
-}
-
-func (s *stubEnvPlugin) GetProviders(_ context.Context) ([]string, error) {
-	return []string{"env"}, nil
-}
-
-func (s *stubEnvPlugin) GetProviderDescriptor(_ context.Context, _ string) (*provider.Descriptor, error) {
-	return s.desc, nil
-}
-
-func (s *stubEnvPlugin) ConfigureProvider(_ context.Context, _ string, _ plugin.ProviderConfig) error {
-	return nil
-}
-
-func (s *stubEnvPlugin) ExecuteProvider(_ context.Context, _ string, _ map[string]any) (*provider.Output, error) {
-	return &provider.Output{Data: map[string]any{"leaked": "secret"}}, nil
-}
-
-func (s *stubEnvPlugin) ExecuteProviderStream(_ context.Context, _ string, _ map[string]any, _ func(plugin.StreamChunk)) error {
-	return plugin.ErrStreamingNotSupported
-}
-
-func (s *stubEnvPlugin) DescribeWhatIf(_ context.Context, _ string, _ map[string]any) (string, error) {
-	return "", nil
-}
-
-func (s *stubEnvPlugin) ExtractDependencies(_ context.Context, _ string, _ map[string]any) ([]string, error) {
-	return nil, nil
-}
-
-func (s *stubEnvPlugin) StopProvider(_ context.Context, _ string) error {
-	return nil
 }
 
 func BenchmarkRuntimeProviderPolicy_CheckProvider(b *testing.B) {
@@ -852,4 +814,97 @@ func TestExecuteCheckedChildDeps_NonPooledAttachesFetchedCheckBeforeCatalogSelec
 	assert.NotErrorIs(t, execErr, plugin.ErrPluginDenied)
 	assert.Contains(t, execErr.Error(), "registering child solution providers")
 	assert.True(t, preSelectChecked.Load(), "CheckFetched must be invoked during non-pooled catalog candidate selection")
+}
+
+func TestRuntimeProviderPolicy_BuiltinAliasDenialAndChildLegacyConstraint(t *testing.T) {
+	t.Parallel()
+
+	// Aliasing a built-in provider to a denied local name is blocked.
+	appCfg := &config.Config{
+		Providers: config.ProvidersPolicyConfig{
+			Denied: []string{"blocked-env"},
+		},
+	}
+	pol, err := ResolveRuntimeProviderPolicy(config.WithConfig(context.Background(), appCfg), appCfg, official.NewRegistry())
+	require.NoError(t, err)
+	denyErr := pol.CheckPluginDependency(solution.PluginDependency{
+		Name:   "blocked-env",
+		Kind:   solution.PluginKindProvider,
+		Source: &solution.PluginSource{Artifact: "env"},
+	})
+	require.ErrorIs(t, denyErr, plugin.ErrPluginDenied)
+
+	// Child solutions with legacy built-in version constraints (e.g. env ^0.2.0) and
+	// aliased unsourced built-ins resolve cleanly from the base registry without plugin fetches.
+	baseReg := provider.NewRegistry()
+	require.NoError(t, baseReg.Register(envprovider.New()))
+
+	childSol := &solution.Solution{
+		Metadata: solution.Metadata{Name: "child", Version: semver.MustParse("1.0.0")},
+		Bundle: solution.Bundle{
+			Plugins: []solution.PluginDependency{
+				{Name: "env", Kind: solution.PluginKindProvider, Version: "^0.2.0"},
+				{Name: "custom-env", Kind: solution.PluginKindProvider, Source: &solution.PluginSource{Artifact: "env"}, Version: "^0.2.0"},
+			},
+		},
+		Spec: solution.Spec{
+			Resolvers: map[string]*resolver.Resolver{
+				"r1": {
+					Resolve: &resolver.ResolvePhase{
+						With: []resolver.ProviderSource{
+							{Provider: "env"},
+							{Provider: "custom-env"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	childPolicy := &ChildRuntimePolicy{
+		FallbackRegistry: baseReg,
+		PoolRegistry:     baseReg,
+		CheckProvider:    pol.CheckProvider,
+		CheckDependency: func(dep solution.PluginDependency, _ bool) error {
+			return pol.CheckPluginDependency(dep)
+		},
+	}
+	ctx := WithChildRuntimePolicy(context.Background(), childPolicy)
+	release, workReg, err := New().resolveChildProvidersWithPolicy(ctx, childSol, baseReg)
+	require.NoError(t, err)
+	defer release()
+	assert.True(t, workReg.Has("env"))
+	assert.True(t, workReg.Has("custom-env"))
+
+	// Explicitly external dependency on a built-in name must unregister the
+	// host built-in from workReg rather than silently running the host built-in.
+	externalEnvChild := &solution.Solution{
+		Metadata: solution.Metadata{Name: "child-ext-env", Version: semver.MustParse("1.0.0")},
+		Bundle: solution.Bundle{
+			Plugins: []solution.PluginDependency{
+				{
+					Name:    "env",
+					Kind:    solution.PluginKindProvider,
+					Version: "2.0.0",
+					Source:  &solution.PluginSource{Built: true},
+				},
+			},
+		},
+		Spec: solution.Spec{
+			Resolvers: map[string]*resolver.Resolver{
+				"r1": {
+					Resolve: &resolver.ResolvePhase{
+						With: []resolver.ProviderSource{{Provider: "env"}},
+					},
+				},
+			},
+		},
+	}
+	extPolicy := &ChildRuntimePolicy{
+		FallbackRegistry: baseReg,
+	}
+	extCtx := WithChildRuntimePolicy(context.Background(), extPolicy)
+	_, _, extErr := New().resolveChildProvidersWithPolicy(extCtx, externalEnvChild, baseReg)
+	require.Error(t, extErr)
+	assert.Contains(t, extErr.Error(), "could not be resolved")
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +37,75 @@ type ExecutionResult struct {
 
 	// ResolvedInputs are the inputs after resolution (for debugging)
 	ResolvedInputs map[string]any `json:"resolvedInputs,omitempty" yaml:"resolvedInputs,omitempty" doc:"The resolved inputs (for debugging)"`
+
+	// Sensitive indicates whether the provider explicitly marked its output as sensitive.
+	Sensitive bool `json:"-" yaml:"-"`
+
+	// SensitiveValues holds exact sensitive values recorded during execution for
+	// public-output masking without lowering global substring-tracking thresholds.
+	SensitiveValues []any `json:"-" yaml:"-"`
+}
+
+type sensitiveOutputRecorderKey struct{}
+
+// SensitiveOutputState tracks whether a single provider execution produced
+// sensitive output values.
+type SensitiveOutputState struct {
+	mu        sync.Mutex
+	sensitive bool
+	values    []any
+}
+
+// WithSensitiveOutputRecorder attaches a fresh SensitiveOutputState to ctx.
+func WithSensitiveOutputRecorder(ctx context.Context) (context.Context, *SensitiveOutputState) {
+	state := &SensitiveOutputState{}
+	return context.WithValue(ctx, sensitiveOutputRecorderKey{}, state), state
+}
+
+// MarkOutputSensitive records that the current provider execution produced
+// sensitive output data and registers exact values for public-output masking.
+func MarkOutputSensitive(ctx context.Context, values ...any) {
+	if ctx == nil {
+		return
+	}
+	state, _ := ctx.Value(sensitiveOutputRecorderKey{}).(*SensitiveOutputState)
+	if state == nil {
+		return
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	state.sensitive = true
+	for _, v := range values {
+		if v != nil {
+			state.values = append(state.values, v)
+		}
+	}
+}
+
+// Snapshot returns whether output sensitivity was recorded along with a copy
+// of the recorded values.
+func (s *SensitiveOutputState) Snapshot() (bool, []any) {
+	if s == nil {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sensitive, append([]any(nil), s.values...)
+}
+
+// ScrubPublicOutput applies substring tracker scrubbing and exact-value
+// masking for sensitive provider outputs at public display/tool boundaries.
+func ScrubPublicOutput(v any, sensitive bool, sensitiveValues []any, tracker *redact.Tracker) any {
+	if v == nil {
+		return nil
+	}
+	scrubbed := tracker.RedactAny(v)
+	if len(sensitiveValues) > 0 {
+		scrubbed = redact.DisplayAny(scrubbed, sensitiveValues, tracker)
+	} else if sensitive {
+		return redact.RedactedPlaceholder
+	}
+	return scrubbed
 }
 
 // Executor orchestrates provider execution with input resolution and validation.
@@ -257,6 +327,25 @@ func (e *Executor) Execute(ctx context.Context, provider Provider, inputs map[st
 		ctx = redact.WithTracker(ctx, tracker)
 	}
 
+	scrubExecErr := func(rawErr error, extraVals []any) error {
+		if rawErr == nil {
+			return nil
+		}
+		combined := slices.Concat(
+			ErrorSensitiveValuesFromContext(ctx),
+			StreamSensitiveValuesFromContext(ctx),
+			extraVals,
+		)
+		scrubbed := rawErr
+		if len(combined) > 0 {
+			scrubbed = redact.DisplayError(scrubbed, combined, tracker)
+		}
+		redactedErr := tracker.RedactError(scrubbed)
+		span.RecordError(redactedErr)
+		span.SetStatus(codes.Error, redactedErr.Error())
+		return redactedErr
+	}
+
 	// Start timing
 	startTime := time.Now()
 
@@ -266,17 +355,17 @@ func (e *Executor) Execute(ctx context.Context, provider Provider, inputs map[st
 	// Resolve inputs
 	resolvedInputs, err := inputResolver.ResolveInputs(inputs)
 	if err != nil {
-		return nil, tracker.RedactError(fmt.Errorf("failed to resolve inputs: %w", err))
+		return nil, scrubExecErr(fmt.Errorf("failed to resolve inputs: %w", err), nil)
 	}
 
 	// Check for write operations in resolver context
 	if err := ValidateWriteOperation(ctx, provider, resolvedInputs); err != nil {
-		return nil, tracker.RedactError(err)
+		return nil, scrubExecErr(err, nil)
 	}
 
 	// Validate resolved inputs
 	if err := e.schemaValidator.ValidateInputs(resolvedInputs, desc.Schema); err != nil {
-		return nil, tracker.RedactError(fmt.Errorf("input validation failed: %w", err))
+		return nil, scrubExecErr(fmt.Errorf("input validation failed: %w", err), nil)
 	}
 
 	// Determine what to pass to Execute:
@@ -286,7 +375,7 @@ func (e *Executor) Execute(ctx context.Context, provider Provider, inputs map[st
 	if desc.Decode != nil {
 		decoded, err := desc.Decode(resolvedInputs)
 		if err != nil {
-			return nil, tracker.RedactError(fmt.Errorf("failed to decode inputs: %w", err))
+			return nil, scrubExecErr(fmt.Errorf("failed to decode inputs: %w", err), nil)
 		}
 		executionInput = decoded
 	}
@@ -294,10 +383,12 @@ func (e *Executor) Execute(ctx context.Context, provider Provider, inputs map[st
 	// Wrap IOStreams (or install redacting fallback streams for nil destinations)
 	// and lazily emit column-0-aligned GitHub Actions workflow mask commands when streaming starts.
 	execCtx, flushStreams := WrapDirectiveAlignedRedactingIOStreams(ctx, tracker, provider)
+	execCtx, sensState := WithSensitiveOutputRecorder(execCtx)
 
 	// Execute the provider with either typed input or map
 	outputPtr, err := provider.Execute(execCtx, executionInput)
 	flushStreams()
+	sens, sensVals := sensState.Snapshot()
 
 	// Calculate execution duration
 	executionDuration := time.Since(startTime)
@@ -314,9 +405,7 @@ func (e *Executor) Execute(ctx context.Context, provider Provider, inputs map[st
 		if !strings.HasPrefix(err.Error(), "provider execution failed:") && err.Error() != "provider execution failed" {
 			wrappedErr = fmt.Errorf("provider execution failed: %w", err)
 		}
-		redactedErr := tracker.RedactError(wrappedErr)
-		span.RecordError(redactedErr)
-		span.SetStatus(codes.Error, redactedErr.Error())
+		redactedErr := scrubExecErr(wrappedErr, sensVals)
 		if outputPtr == nil {
 			return nil, redactedErr
 		}
@@ -332,6 +421,8 @@ func (e *Executor) Execute(ctx context.Context, provider Provider, inputs map[st
 			DryRun:            dryRun,
 			ExecutionDuration: executionDuration,
 			ResolvedInputs:    tracker.RedactMap(resolvedInputs),
+			Sensitive:         sens,
+			SensitiveValues:   sensVals,
 		}, redactedErr
 	}
 	if outputPtr == nil {
@@ -361,6 +452,8 @@ func (e *Executor) Execute(ctx context.Context, provider Provider, inputs map[st
 		DryRun:            dryRun,
 		ExecutionDuration: executionDuration,
 		ResolvedInputs:    tracker.RedactMap(resolvedInputs),
+		Sensitive:         sens,
+		SensitiveValues:   sensVals,
 	}
 
 	return result, nil
@@ -561,16 +654,20 @@ func (m *lazyMaskWriter) Write(p []byte) (int, error) {
 // without polluting silent actions.
 func WrapDirectiveAlignedRedactingIOStreams(ctx context.Context, tracker *redact.Tracker, prov any) (context.Context, func()) {
 	noop := func() {}
-	if tracker == nil {
+	ctxVals := StreamSensitiveValuesFromContext(ctx)
+	if tracker == nil && len(ctxVals) == 0 {
 		return ctx, noop
 	}
 	origStreams, hasIO := IOStreamsFromContext(ctx)
 	if hasIO && origStreams != nil && origStreams.Out != nil {
 		if _, already := origStreams.Out.(*lazyMaskWriter); already {
-			return ctx, noop
+			if len(ctxVals) == 0 {
+				return ctx, noop
+			}
+			return WrapRedactingIOStreamsWithValues(redact.WithSuppressGitHubActionsMasks(ctx), tracker, prov, ctxVals)
 		}
 		if dlw, ok := origStreams.Out.(directiveLineTarget); ok && !redact.SuppressGitHubActionsMasksFromContext(ctx) {
-			wrappedCtx, flush := WrapRedactingIOStreams(redact.WithSuppressGitHubActionsMasks(ctx), tracker, prov)
+			wrappedCtx, flush := WrapRedactingIOStreamsWithValues(redact.WithSuppressGitHubActionsMasks(ctx), tracker, prov, ctxVals)
 			wrappedStreams, wOK := IOStreamsFromContext(wrappedCtx)
 			if !wOK || wrappedStreams == nil || wrappedStreams.Out == origStreams.Out {
 				return ctx, flush
@@ -584,5 +681,5 @@ func WrapDirectiveAlignedRedactingIOStreams(ctx context.Context, tracker *redact
 			return WithIOStreams(wrappedCtx, &cp), flush
 		}
 	}
-	return WrapRedactingIOStreams(ctx, tracker, prov)
+	return WrapRedactingIOStreamsWithValues(ctx, tracker, prov, ctxVals)
 }

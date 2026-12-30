@@ -18,7 +18,6 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
-	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
@@ -378,6 +377,73 @@ func PlanStandalonePlugins(ctx context.Context, names []string, kind, version st
 	return plans, nil
 }
 
+// PlanOfficialPlugins builds standalone install plans for all configured official
+// external providers and auth handlers, filtered optionally by kind and version.
+func PlanOfficialPlugins(ctx context.Context, kind, version string) ([]StandaloneInstallPlan, error) {
+	ctx = ensureDefaultOfficialRegistriesForLifecycle(ctx)
+	if kind != "" && !solution.PluginKind(kind).IsValid() {
+		err := fmt.Errorf("invalid plugin kind %q (valid: provider, auth-handler)", kind)
+		return nil, exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+	if version != "" && (version == "." || version == ".." || strings.ContainsAny(version, `/\`)) {
+		err := fmt.Errorf("invalid plugin version %q", version)
+		return nil, exitcode.WithCode(err, exitcode.InvalidInput)
+	}
+
+	cfg := config.FromContext(ctx)
+	provDisabled := cfg != nil && cfg.Settings.DisableOfficialProviders
+	authDisabled := cfg != nil && cfg.Settings.DisableOfficialAuthHandlers
+
+	switch solution.PluginKind(kind) {
+	case solution.PluginKindProvider:
+		if provDisabled {
+			return nil, exitcode.WithCode(errors.New("official providers are disabled in configuration"), exitcode.ConfigError)
+		}
+	case solution.PluginKindAuthHandler:
+		if authDisabled {
+			return nil, exitcode.WithCode(errors.New("official auth handlers are disabled in configuration"), exitcode.ConfigError)
+		}
+	case "":
+		if provDisabled && authDisabled {
+			return nil, exitcode.WithCode(errors.New("official providers and official auth handlers are disabled in configuration"), exitcode.ConfigError)
+		}
+	}
+
+	var plans []StandaloneInstallPlan
+	if (kind == "" || kind == string(solution.PluginKindProvider)) && !provDisabled {
+		if provReg := activeOfficialProvidersForLifecycle(ctx); provReg != nil {
+			for _, name := range provReg.Names() {
+				plans = append(plans, StandaloneInstallPlan{
+					Dependency:   buildProviderDependency(provReg, name, version),
+					Mode:         StandaloneInstallSingle,
+					ProviderName: name,
+				})
+			}
+		}
+	}
+	if (kind == "" || kind == string(solution.PluginKindAuthHandler)) && !authDisabled {
+		if authReg := authofficial.RegistryFromContext(ctx); authReg != nil {
+			for _, name := range authReg.Names() {
+				dep, _, err := handlerdep.Resolve(ctx, name)
+				if err != nil {
+					wrapped := fmt.Errorf("cannot plan official auth handler %q: %w", name, err)
+					return nil, exitcode.WithCode(wrapped, StandaloneResolveExitCode(err))
+				}
+				if version != "" {
+					dep.Version = version
+				}
+				plans = append(plans, StandaloneInstallPlan{
+					Dependency:  dep,
+					Mode:        StandaloneInstallSingle,
+					HandlerName: name,
+				})
+			}
+		}
+	}
+
+	return plans, nil
+}
+
 func buildProviderDependency(provReg *official.Registry, name, version string) solution.PluginDependency {
 	if provReg != nil {
 		if p, ok := provReg.Get(name); ok {
@@ -443,6 +509,9 @@ func InstallStandalonePlans(ctx context.Context, plans []StandaloneInstallPlan, 
 	for _, plan := range plans {
 		switch plan.Mode {
 		case StandaloneInstallSingle:
+			if isBuiltinProviderDep(plan.Dependency) {
+				continue
+			}
 			f := fetcherForKind(plan.Dependency.Kind)
 			if cfg.IfMissing {
 				cachedRes, ok, cacheErr := resolveIfMissingCached(ctx, f, plan.Dependency)
@@ -556,6 +625,9 @@ func InstallStandalonePlans(ctx context.Context, plans []StandaloneInstallPlan, 
 			}
 
 		case StandaloneInstallUnknownFallback:
+			if isBuiltinProviderDep(plan.Dependency) {
+				continue
+			}
 			if cfg.IfMissing {
 				cachedProv, okProv, cacheProvErr := resolveIfMissingCached(ctx, provFetcher, plan.Dependency)
 				if cacheProvErr != nil {
@@ -662,8 +734,7 @@ func InstallSolutionPlugins(ctx context.Context, cfg SolutionInstallConfig) ([]S
 
 	filtered := make([]solution.PluginDependency, 0, len(cfg.Dependencies))
 	for _, dep := range cfg.Dependencies {
-		kind := dep.PluginKind()
-		if kind == solution.PluginKindProvider && provider.IsBuiltinProvider(dep.LocalName()) {
+		if isBuiltinProviderDep(dep) {
 			continue
 		}
 		filtered = append(filtered, dep)

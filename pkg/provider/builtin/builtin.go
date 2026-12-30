@@ -12,11 +12,16 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/celprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/debugprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/directoryprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/envprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/fileprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/gotmplprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/httpprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/messageprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/metadataprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/parameterprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/secretprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/sleepprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/solutionprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/stateprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/staticprovider"
@@ -55,6 +60,11 @@ func registerAllToRegistry(ctx context.Context, reg *provider.Registry) error {
 		staticprovider.New(),
 		stateprovider.New(),
 		parameterprovider.NewParameterProvider(),
+		envprovider.New(),
+		metadataprovider.New(),
+		sleepprovider.New(),
+		directoryprovider.New(),
+		secretprovider.New(),
 		// solution provider is registered bare (no runtime deps). At execution
 		// time, callers inject a loader and registry via context (preferred) or
 		// via Configure() (legacy fallback). See prepare.SolutionFromLoader() which
@@ -96,6 +106,11 @@ func ProviderNames() []string {
 		"static",
 		"state",
 		"parameter",
+		"env",
+		"metadata",
+		"sleep",
+		"directory",
+		"secret",
 		"solution",
 	}
 }

@@ -245,12 +245,27 @@ func RunProvider(ctx context.Context, opts RunOptions) (*RunResult, error) {
 		return nil, tracker.RedactError(fmt.Errorf("provider execution failed: %w", err))
 	}
 
+	warnings := result.Output.Warnings
+	metadata := result.Output.Metadata
+	if len(result.SensitiveValues) > 0 {
+		if len(warnings) > 0 {
+			if scrubbed, ok := redact.DisplayAny(warnings, result.SensitiveValues, tracker).([]string); ok {
+				warnings = scrubbed
+			}
+		}
+		if len(metadata) > 0 {
+			if scrubbed, ok := redact.DisplayAny(metadata, result.SensitiveValues, tracker).(map[string]any); ok {
+				metadata = scrubbed
+			}
+		}
+	}
+
 	return &RunResult{
 		Provider:   desc.Name,
 		Capability: string(capability),
-		Data:       tracker.RedactAny(result.Output.Data),
-		Warnings:   result.Output.Warnings,
-		Metadata:   result.Output.Metadata,
+		Data:       ScrubPublicOutput(result.Output.Data, result.Sensitive, result.SensitiveValues, tracker),
+		Warnings:   warnings,
+		Metadata:   metadata,
 		DryRun:     result.DryRun,
 		Duration:   elapsed.String(),
 	}, nil

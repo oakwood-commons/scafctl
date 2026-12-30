@@ -13,6 +13,7 @@ import (
 	"github.com/Masterminds/semver/v3"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 )
 
@@ -198,8 +199,13 @@ func VendorAllPlugins(ctx context.Context, plugins []solution.PluginDependency, 
 	if opts.Platform == "" {
 		return nil, fmt.Errorf("plugin vendoring requires a build platform")
 	}
+	lgr := logger.FromContext(ctx)
 	var result VendorPluginsResult
 	for _, p := range plugins {
+		if provider.IsBuiltinProviderDependency(string(p.PluginKind()), p.ArtifactName(), p.CatalogName(), p.HasBuilt(), p.HasRegistry()) {
+			lgr.V(1).Info("skipping built-in provider during vendoring", "name", p.DisplayName())
+			continue
+		}
 		if err := p.ValidateSource(); err != nil {
 			return nil, err
 		}

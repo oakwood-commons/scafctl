@@ -364,3 +364,78 @@ func TestTracker_TypedMapSliceWalkers(t *testing.T) {
 	assert.Nil(t, gotHeaders[1])
 	assert.False(t, tr.ContainsTracked(redactedMap))
 }
+
+func TestUnredactedErrorMessage(t *testing.T) {
+	t.Parallel()
+
+	tr := NewTracker()
+	tr.Track("alpha-secret-1111")
+	tr.Track("beta-secret-2222")
+
+	t.Run("nil error returns empty string", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, UnredactedErrorMessage(nil))
+	})
+
+	t.Run("unredacted single and multi-wrapped errors preserve exact message", func(t *testing.T) {
+		t.Parallel()
+		retryErr := errors.New("expression invalid")
+		origErr := errors.New("plain failure")
+		multi := fmt.Errorf("action failed and retryIf evaluation failed: %w (original error: %w)", retryErr, origErr)
+		assert.Equal(t, multi.Error(), UnredactedErrorMessage(multi))
+
+		single := fmt.Errorf("outer context: %w (tail)", origErr)
+		assert.Equal(t, single.Error(), UnredactedErrorMessage(single))
+	})
+
+	t.Run("direct and nested RedactedError unwrap to raw message", func(t *testing.T) {
+		t.Parallel()
+		raw := errors.New("boom alpha-secret-1111")
+		redacted := tr.RedactError(raw)
+		assert.Equal(t, "boom [REDACTED]", redacted.Error())
+		assert.Equal(t, "boom alpha-secret-1111", UnredactedErrorMessage(redacted))
+
+		nested := tr.RedactError(fmt.Errorf("wrapped: %w", redacted))
+		assert.Equal(t, "wrapped: boom [REDACTED]", nested.Error())
+		assert.Equal(t, "wrapped: boom alpha-secret-1111", UnredactedErrorMessage(nested))
+	})
+
+	t.Run("multi-wrapped retryIf error preserves enclosing formatting", func(t *testing.T) {
+		t.Parallel()
+		retryErr := errors.New("cel eval failed")
+		origErr := tr.RedactError(errors.New("token=alpha-secret-1111"))
+		multi := fmt.Errorf("action failed and retryIf evaluation failed: %w (original error: %w)", retryErr, origErr)
+
+		assert.Equal(t, "action failed and retryIf evaluation failed: cel eval failed (original error: token=[REDACTED])", multi.Error())
+		assert.Equal(t, "action failed and retryIf evaluation failed: cel eval failed (original error: token=alpha-secret-1111)", UnredactedErrorMessage(multi))
+	})
+
+	t.Run("multi-wrapped error with identically scrubbed children restores both in order", func(t *testing.T) {
+		t.Parallel()
+		errA := tr.RedactError(errors.New("alpha-secret-1111"))
+		errB := tr.RedactError(errors.New("beta-secret-2222"))
+		multi := fmt.Errorf("first=%w second=%w", errA, errB)
+
+		assert.Equal(t, "first=[REDACTED] second=[REDACTED]", multi.Error())
+		assert.Equal(t, "first=alpha-secret-1111 second=beta-secret-2222", UnredactedErrorMessage(multi))
+	})
+
+	t.Run("single-wrapped error with matching prefix preserves outer context via LastIndex", func(t *testing.T) {
+		t.Parallel()
+		inner := tr.RedactError(errors.New("alpha-secret-1111"))
+		wrapped := fmt.Errorf("prefix [REDACTED] (%w): retryable", inner)
+
+		assert.Equal(t, "prefix [REDACTED] ([REDACTED]): retryable", wrapped.Error())
+		assert.Equal(t, "prefix [REDACTED] (alpha-secret-1111): retryable", UnredactedErrorMessage(wrapped))
+	})
+
+	t.Run("errors.Join restores only redacted branches", func(t *testing.T) {
+		t.Parallel()
+		joined := errors.Join(
+			errors.New("first plain"),
+			tr.RedactError(errors.New("second alpha-secret-1111")),
+		)
+		assert.Equal(t, "first plain\nsecond [REDACTED]", joined.Error())
+		assert.Equal(t, "first plain\nsecond alpha-secret-1111", UnredactedErrorMessage(joined))
+	})
+}

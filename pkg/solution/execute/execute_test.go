@@ -17,7 +17,10 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/celexp"
 	"github.com/oakwood-commons/scafctl/pkg/config"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/debugprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/staticprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
+	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/runmode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -687,4 +690,96 @@ func TestActions_LineBufferUnsynchronizedBuffer(t *testing.T) {
 	for _, line := range lines {
 		assert.Regexp(t, `^(alpha|beta)-part1-part2-[0-4]$`, line)
 	}
+}
+
+type partialForEachEchoProvider struct{}
+
+func (partialForEachEchoProvider) Descriptor() *provider.Descriptor {
+	return &provider.Descriptor{
+		Name:         "partial-foreach-echo",
+		DisplayName:  "PartialForEachEcho",
+		Description:  "Mock provider returning values and partial failures",
+		APIVersion:   "v1",
+		Version:      semver.MustParse("1.0.0"),
+		Capabilities: []provider.Capability{provider.CapabilityFrom},
+		Schema: schemahelper.ObjectSchema(nil, map[string]*jsonschema.Schema{
+			"val": schemahelper.StringProp("val"),
+		}),
+		OutputSchemas: map[provider.Capability]*jsonschema.Schema{
+			provider.CapabilityFrom: schemahelper.AnyProp("val"),
+		},
+	}
+}
+
+func (partialForEachEchoProvider) Execute(_ context.Context, input any) (*provider.Output, error) {
+	m, _ := input.(map[string]any)
+	val, _ := m["val"].(string)
+	if val == "fail" {
+		return nil, errors.New("failed item 456")
+	}
+	return &provider.Output{Data: map[string]any{"pin": val}}, nil
+}
+
+func TestActions_SensitiveForEachIterationResultMaskedInDebugStream(t *testing.T) {
+	t.Parallel()
+
+	reg := provider.NewRegistry()
+	require.NoError(t, reg.Register(staticprovider.New()))
+	require.NoError(t, reg.Register(debugprovider.NewDebugProvider()))
+	require.NoError(t, reg.Register(partialForEachEchoProvider{}))
+
+	itemExpr := celexp.Expression("item")
+	sol := &solution.Solution{
+		Metadata: solution.Metadata{Name: "sensitive-foreach-debug"},
+		Spec: solution.Spec{
+			Resolvers: map[string]*resolver.Resolver{
+				"loop": {
+					Name:      "loop",
+					Sensitive: true,
+					Resolve: &resolver.ResolvePhase{
+						With: []resolver.ProviderSource{
+							{
+								Provider: "partial-foreach-echo",
+								OnError:  resolver.ErrorBehaviorContinue,
+								ForEach: &resolver.ForEachClause{
+									Item: "item",
+									In:   &spec.ValueRef{Literal: []any{"123", "fail"}},
+								},
+								Inputs: map[string]*spec.ValueRef{
+									"val": {Expr: &itemExpr},
+								},
+							},
+						},
+					},
+				},
+			},
+			Workflow: &action.Workflow{
+				Actions: map[string]*action.Action{
+					"printPin": {
+						Provider: "debug",
+						Inputs: map[string]*spec.ValueRef{
+							"format":      {Literal: "json"},
+							"destination": {Literal: "stdout"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	ctx := redact.WithSuppressGitHubActionsMasks(context.Background())
+	resOut, err := Resolvers(ctx, sol, nil, reg, ResolverExecutionConfig{})
+	require.NoError(t, err)
+
+	var outBuf, errBuf bytes.Buffer
+	_, actErr := Actions(ctx, sol, resOut.Data, reg, ActionExecutionConfig{
+		ResolverContext: resOut.Context,
+		IOStreams: &provider.IOStreams{
+			Out:    &outBuf,
+			ErrOut: &errBuf,
+		},
+	})
+	require.NoError(t, actErr)
+	assert.NotContains(t, outBuf.String(), "123")
+	assert.Contains(t, outBuf.String(), redact.RedactedPlaceholder)
 }

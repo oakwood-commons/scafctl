@@ -3251,7 +3251,7 @@ func TestFetcher_WrapOfflineHint(t *testing.T) {
 			NoCache:        true,
 			Logger:         logr.Discard(),
 		})
-		wantHint := "(hint: run 'scafctl plugins install' while online or pre-populate the plugin cache for offline environments)"
+		wantHint := "(hint: run 'scafctl plugins install' while online or 'scafctl plugins install --official --if-missing' to pre-fetch official plugins, configure an OCI mirror in 'scafctl config' catalogs, or use a vendored solution bundle)"
 
 		_, err := f.FetchPlugin(ctx, dep, nil)
 		require.ErrorIs(t, err, catalog.ErrCatalogUnreachable)
@@ -3280,12 +3280,32 @@ func TestFetcher_WrapOfflineHint(t *testing.T) {
 			BinaryName:     "mycli",
 			Logger:         logr.Discard(),
 		})
-		wantHint := "(hint: run 'mycli plugins install' while online or pre-populate the plugin cache for offline environments)"
+		wantHint := "(hint: run 'mycli plugins install' while online or 'mycli plugins install --official --if-missing' to pre-fetch official plugins, configure an OCI mirror in 'mycli config' catalogs, or use a vendored solution bundle)"
 
 		_, err := f.FetchPlugins(ctx, []solution.PluginDependency{dep}, nil)
 		require.ErrorIs(t, err, catalog.ErrCatalogUnreachable)
 		assert.Contains(t, err.Error(), wantHint)
 		assert.NotContains(t, err.Error(), "scafctl plugins install")
+		assert.NotContains(t, err.Error(), "scafctl config")
+	})
+
+	t.Run("builtin provider skips catalog fetch cleanly", func(t *testing.T) {
+		t.Parallel()
+		f := NewFetcher(FetcherConfig{
+			CatalogFetcher: &unreachableCatalogFetcher{err: unreach},
+			Cache:          NewCache(t.TempDir()),
+			Platform:       "linux/amd64",
+			NoCache:        true,
+			Logger:         logr.Discard(),
+		})
+		res, err := f.FetchPlugin(ctx, solution.PluginDependency{
+			Name:    "env",
+			Kind:    solution.PluginKindProvider,
+			Version: "latest",
+		}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, provider.SourceBuiltin, res.Catalog)
+		assert.Empty(t, res.Path)
 	})
 
 	t.Run("non-unreachable error is returned without offline hint", func(t *testing.T) {
