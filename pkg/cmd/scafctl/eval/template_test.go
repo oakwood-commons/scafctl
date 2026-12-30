@@ -195,3 +195,16 @@ func TestCommandTemplate_RequestMetadataBinding(t *testing.T) {
 	require.NoError(t, cmd.Execute())
 	assert.Contains(t, out.String(), `"output": "cli-tmpl"`)
 }
+
+func TestCommandTemplate_ReferencesLineSeparation(t *testing.T) {
+	cliParams := settings.NewCliParams()
+	ioStreams, out, _ := terminal.NewTestIOStreams()
+
+	cmd := CommandTemplate(cliParams, ioStreams, "scafctl/eval")
+	cmd.SetArgs([]string{"-t", "hello {{ .name }}", "-d", `{"name":"world"}`, "--show-refs"})
+	require.NoError(t, cmd.Execute())
+
+	got := out.String()
+	assert.Contains(t, got, "hello world\n\n")
+	assert.Contains(t, got, "Referenced variables:")
+}

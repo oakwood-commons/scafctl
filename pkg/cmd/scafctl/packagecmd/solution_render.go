@@ -17,6 +17,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/cmd/cmdutil"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
+	provdetail "github.com/oakwood-commons/scafctl/pkg/provider/detail"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/builder"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
@@ -127,14 +128,30 @@ func (r *packageRenderer) cacheHit(res *builder.PackageResult) error {
 
 // dryRun prints what would be built.
 func (r *packageRenderer) dryRun(res *builder.PackageResult) error {
-	if !r.opts.shouldUseKvx(r.ctx) && res.Build != nil && res.Build.Discovery != nil {
-		printDryRunOutput(r.w, dryRunView{
+	kvxOpts := r.opts.kvxOptions(r.ctx)
+	hasDiscovery := res.Build != nil && res.Build.Discovery != nil
+	if hasDiscovery {
+		view := dryRunView{
 			file:      r.sourceName(),
 			solution:  r.src.Solution,
 			compose:   r.src.ComposeFiles(),
 			discovery: res.Build.Discovery,
 			noVendor:  r.opts.NoVendor,
-		})
+		}
+		switch {
+		case !cmdutil.ShouldUseKvx(kvxOpts):
+			printDryRunOutputWithBorder(r.w, view, false)
+			r.w.Infof("Dry run: would build %s@%s", r.id.Ref.Name, r.id.Ref.Version)
+			return nil
+		case kvxOpts.Format == kvx.OutputFormatCard && !r.opts.Interactive && r.opts.Expression == "" && r.opts.Where == "":
+			printDryRunOutputWithBorder(r.w, view, true)
+			r.w.PlainStderrf("Dry run: would build %s@%s", r.id.Ref.Name, r.id.Ref.Version)
+			return nil
+		case r.opts.Interactive && (kvxOpts.Format == kvx.OutputFormatAuto || kvxOpts.Format == kvx.OutputFormatCard) && r.opts.Expression == "" && r.opts.Where == "":
+			warnUncoveredDynamicPaths(r.w, view.solution)
+			kvxOpts.DisplaySchemaJSON = dryRunSchemaJSON
+			return cmdutil.WriteKvxResult(kvxOpts, buildDryRunCardData(view))
+		}
 	}
 	r.w.Infof("Dry run: would build %s@%s", r.id.Ref.Name, r.id.Ref.Version)
 	return emitPackageReport(r.ctx, r.opts, r.reportInput(res))
@@ -217,9 +234,13 @@ type dryRunView struct {
 	noVendor bool
 }
 
-// printDryRunOutput renders a theme-aware, NoColor-safe kvx detail card of what
-// would be bundled and emits any dynamic-path warnings to stderr.
+// printDryRunOutput renders a theme-aware, NoColor-safe kvx detail card without
+// an outer box border and emits uncovered dynamic-path warnings to stderr.
 func printDryRunOutput(w *writer.Writer, v dryRunView) {
+	printDryRunOutputWithBorder(w, v, false)
+}
+
+func printDryRunOutputWithBorder(w *writer.Writer, v dryRunView, bordered bool) {
 	if w == nil {
 		return
 	}
@@ -229,26 +250,40 @@ func printDryRunOutput(w *writer.Writer, v dryRunView) {
 		w.Warningf("failed to parse dry-run display schema: %v", err)
 	} else {
 		card, renderErr := kvx.RenderCard(buildDryRunCardData(v), tui.TableOptions{
-			Schema:  ds,
-			NoColor: kvx.ShouldDisableColor(w),
+			Schema:     ds,
+			NoColor:    kvx.ShouldDisableColor(w),
+			Bordered:   bordered,
+			Borderless: !bordered,
 		})
-		if renderErr != nil {
+		switch {
+		case renderErr != nil:
 			w.Warningf("failed to render dry-run summary card: %v", renderErr)
-		} else {
+		case bordered:
+			w.Data(card)
+		default:
 			w.Plain(card)
 		}
 	}
 
-	if v.solution != nil {
-		dynamicWarnings := bundler.DetectDynamicPaths(v.solution)
-		if len(dynamicWarnings) > 0 {
-			w.Warningf("Dynamic paths detected (ensure these are covered by bundle.include):")
-			for _, dw := range dynamicWarnings {
-				w.PlainStderrf("    %s: %s in %s", dw.Location, dw.Kind, dw.Expression)
-			}
-			w.PlainStderr("")
-		}
+	warnUncoveredDynamicPaths(w, v.solution)
+}
+
+func warnUncoveredDynamicPaths(w *writer.Writer, sol *solution.Solution) {
+	if w == nil || sol == nil {
+		return
 	}
+	uncovered := bundler.UncoveredDynamicPaths(sol, bundler.DetectDynamicPaths(sol))
+	if len(uncovered) == 0 {
+		return
+	}
+	w.Warningf("Dynamic paths detected (ensure these are covered by bundle.include):")
+	for _, dw := range uncovered {
+		loc := provdetail.SanitizeInlineText(dw.Location)
+		kind := provdetail.SanitizeInlineText(dw.Kind)
+		expr := provdetail.SanitizeInlineText(dw.Expression)
+		w.PlainStderrf("    %s: %s in %s", loc, kind, expr)
+	}
+	w.PlainStderr("")
 }
 
 func buildDryRunCardData(v dryRunView) map[string]any {
@@ -320,6 +355,17 @@ func buildDryRunCardData(v dryRunView) map[string]any {
 			plugins = append(plugins, fmt.Sprintf("%s (%s) %s%s", p.DisplayName(), p.Kind, p.Version, defaults))
 		}
 		card["plugins"] = plugins
+	}
+
+	if v.solution != nil {
+		dynamicWarnings := bundler.DetectDynamicPaths(v.solution)
+		if len(dynamicWarnings) > 0 {
+			paths := make([]string, 0, len(dynamicWarnings))
+			for _, dw := range dynamicWarnings {
+				paths = append(paths, fmt.Sprintf("%s: %s in %s", dw.Location, dw.Kind, dw.Expression))
+			}
+			card["dynamicPaths"] = paths
+		}
 	}
 
 	summaryParts := []string{fmt.Sprintf("%d bundled file(s)", totalFiles)}

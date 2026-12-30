@@ -327,10 +327,10 @@ func printFileList(w *writer.Writer, files []bundler.BundleFileEntry, resolvers,
 
 	var totalSize int64
 	for _, f := range files {
-		w.Plain(fmt.Sprintf("  %-40s (%s)", f.Path, bundler.FormatSize(f.Size)))
+		w.Plainlnf("  %-40s (%s)", f.Path, bundler.FormatSize(f.Size))
 		totalSize += f.Size
 	}
 
-	w.Plain("")
+	w.Plainln("")
 	w.Infof("Total: %d file(s), %s", len(files), bundler.FormatSize(totalSize))
 }

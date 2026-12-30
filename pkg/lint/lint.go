@@ -247,6 +247,7 @@ func SolutionWithContext(ctx context.Context, sol *solution.Solution, filePath s
 		lintDeprecatedFields(sol, result)
 		lintBundlePlugins(sol, result)
 		lintExecFallbackSources(sol, result)
+		lintEnvFallbackSources(sol, result)
 		lintPreferProviderOverExec(sol, result)
 		lintPreferParameterDefault(sol, result)
 		lintChildSolutions(ctx, sol, filePath, result, registry)

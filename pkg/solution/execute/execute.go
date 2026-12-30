@@ -869,8 +869,19 @@ func Actions(
 	if cfg.ProgressCallback != nil {
 		executorOpts = append(executorOpts, action.WithProgressCallback(cfg.ProgressCallback))
 	}
+	var flushStreams func() error
 	if cfg.IOStreams != nil {
+		var perActionOpt action.ExecutorOption
+		perActionOpt, flushStreams = action.NewPerActionLineBufferedStreams(cfg.IOStreams)
+		defer func() {
+			if flushStreams != nil {
+				_ = flushStreams()
+			}
+		}()
 		executorOpts = append(executorOpts, action.WithIOStreams(cfg.IOStreams))
+		if perActionOpt != nil {
+			executorOpts = append(executorOpts, perActionOpt)
+		}
 	}
 	if runmode.FromContext(ctx) == runmode.API {
 		executorOpts = append(executorOpts, action.WithCwd(""))
@@ -900,6 +911,14 @@ func Actions(
 	}
 
 	result, err := executor.Execute(ctx, workflow)
+	if flushStreams != nil {
+		if flushErr := flushStreams(); flushErr != nil {
+			err = errors.Join(err, fmt.Errorf("flushing action output: %w", flushErr))
+			if result != nil && result.FinalStatus != action.ExecutionCancelled {
+				result.FinalStatus = action.ExecutionFailed
+			}
+		}
+	}
 	if err == nil && result != nil && result.FinalStatus == action.ExecutionCancelled && ctx.Err() != nil {
 		err = ctx.Err()
 	}

@@ -187,10 +187,10 @@ func (o *TemplateOptions) Run(ctx context.Context) error {
 	w.Plainf("%s\n", result.Output)
 
 	if o.ShowRefs && len(tmplResult.References) > 0 {
-		w.Plain("")
+		w.Plainln("")
 		w.Infof("Referenced variables:")
 		for _, ref := range tmplResult.References {
-			w.Plainf("  %s (at position %s)\n", ref.Path, ref.Position)
+			w.Plainlnf("  %s (at position %s)", ref.Path, ref.Position)
 		}
 	}
 

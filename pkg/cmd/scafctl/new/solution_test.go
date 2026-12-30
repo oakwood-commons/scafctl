@@ -221,7 +221,11 @@ func TestCommandSolution_Execution(t *testing.T) {
 		cmd.SetArgs([]string{"file-app", "-d", "Written to disk", "--output-file", outFile})
 
 		require.NoError(t, cmd.Execute())
-		assert.Contains(t, out.String(), "Solution written to")
+		got := out.String()
+		assert.Contains(t, got, "Solution written to")
+		assert.NotContains(t, got, outFile+"\n\n\n", "must not double trailing newlines before Next steps")
+		assert.Contains(t, got, "\n\n")
+		assert.Contains(t, got, "Next steps:\n")
 		data, err := os.ReadFile(outFile)
 		require.NoError(t, err)
 		assert.Contains(t, string(data), "name: file-app")

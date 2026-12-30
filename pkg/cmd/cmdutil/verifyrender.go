@@ -43,8 +43,8 @@ func RenderVerifyResult(w *writer.Writer, result *bundler.VerifyResult, errorsAs
 	for _, s := range result.Successes {
 		if !strings.HasPrefix(s, "glob:") && !strings.HasPrefix(s, "plugin:") {
 			if !hasStatic {
-				w.Plain("")
-				w.Plain("  Static paths:")
+				w.Plainln("")
+				w.Plainln("  Static paths:")
 				hasStatic = true
 			}
 			w.Successf("    ✓ %s", s)
@@ -53,8 +53,8 @@ func RenderVerifyResult(w *writer.Writer, result *bundler.VerifyResult, errorsAs
 	for _, e := range result.Errors {
 		if !strings.HasPrefix(e.Path, "glob:") && !strings.HasPrefix(e.Path, "plugin:") {
 			if !hasStatic {
-				w.Plain("")
-				w.Plain("  Static paths:")
+				w.Plainln("")
+				w.Plainln("  Static paths:")
 				hasStatic = true
 			}
 			renderFail("    ✗ %s -- %s", e.Path, e.Reason)
@@ -66,8 +66,8 @@ func RenderVerifyResult(w *writer.Writer, result *bundler.VerifyResult, errorsAs
 	for _, s := range result.Successes {
 		if strings.HasPrefix(s, "glob:") {
 			if !hasGlob {
-				w.Plain("")
-				w.Plain("  Bundle includes (glob coverage):")
+				w.Plainln("")
+				w.Plainln("  Bundle includes (glob coverage):")
 				hasGlob = true
 			}
 			w.Successf("    ✓ %s", s[len("glob:"):])
@@ -76,8 +76,8 @@ func RenderVerifyResult(w *writer.Writer, result *bundler.VerifyResult, errorsAs
 	for _, warning := range result.Warnings {
 		if strings.HasPrefix(warning, "pattern ") {
 			if !hasGlob {
-				w.Plain("")
-				w.Plain("  Bundle includes (glob coverage):")
+				w.Plainln("")
+				w.Plainln("  Bundle includes (glob coverage):")
 				hasGlob = true
 			}
 			w.Warningf("    ⚠ %s", warning)
@@ -89,8 +89,8 @@ func RenderVerifyResult(w *writer.Writer, result *bundler.VerifyResult, errorsAs
 	for _, s := range result.Successes {
 		if strings.HasPrefix(s, "plugin:") {
 			if !hasPlugin {
-				w.Plain("")
-				w.Plain("  Plugins:")
+				w.Plainln("")
+				w.Plainln("  Plugins:")
 				hasPlugin = true
 			}
 			w.Successf("    ✓ %s", s[len("plugin:"):])

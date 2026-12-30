@@ -257,6 +257,14 @@ func (o *SolutionOptions) executeWorkflowLiveInteractive(
 		kvx.WithOutputAppName(appName),
 		kvx.WithOutputUpdates(adapter.Updates()),
 		kvx.WithOutputDisplaySchemaJSON(graphview.SchemaJSON()),
+		kvx.WithOutputSummaryFooter(graphview.LiveNavigationHint),
+		kvx.WithOutputHelp(appName, []string{
+			"Live Execution Graph",
+			"",
+			graphview.LiveNavigationHint,
+			"Navigate: ↑↓ arrows or Tab | Inspect node: Enter",
+			"Filter: type or / | Back: ← | Quit: q or F10",
+		}),
 	)
 
 	initialSnapshot := adapter.InitialSnapshot()
@@ -654,9 +662,11 @@ func (o *ResolverOptions) executeResolversLiveInteractive(
 		kvx.WithOutputAutoDecode(kvx.AutoDecodeLazy),
 		kvx.WithOutputUpdates(adapter.Updates()),
 		kvx.WithOutputDisplaySchemaJSON(graphview.SchemaJSON()),
+		kvx.WithOutputSummaryFooter(graphview.LiveNavigationHint),
 		kvx.WithOutputHelp(appName, []string{
 			"Resolver Results Viewer",
 			"",
+			graphview.LiveNavigationHint,
 			"Navigate: ↑↓ arrows | Back: ← | Enter: →",
 			"Search: / or F3 | Expression: F6",
 			"Copy path: F5 | Quit: q or F10",

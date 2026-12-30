@@ -232,7 +232,11 @@ func (o *sharedResolverOptions) promptMissingParams(
 		return nil, false, o.exitWithCode(ctx, kvx.ErrCancelled, exitcode.Interrupted)
 	}
 
-	return formschema.MergeFormValuesWithAliases(req.params, res.Values, scopedParams, aliasUsed), true, nil
+	merged, mErr := formschema.MergeFormValuesValidated(req.params, res.Values, scopedParams, aliasUsed)
+	if mErr != nil {
+		return nil, false, o.exitWithCode(ctx, mErr, exitcode.InvalidInput)
+	}
+	return merged, true, nil
 }
 
 func (o *sharedResolverOptions) paramPromptGate(allRawParams []string) kvx.PromptGateOptions {

@@ -179,6 +179,11 @@ func TestPrintFileList(t *testing.T) {
 			for _, absent := range tc.wantAbsent {
 				assert.NotContains(t, out, absent)
 			}
+			if len(tc.files) > 1 {
+				assert.Contains(t, out, "templates/main.tf.tmpl")
+				assert.NotContains(t, out, ")  scripts/setup.sh", "file entries must be separated by newlines")
+				assert.Contains(t, out, "\n\n[info] Total: 2 file(s)")
+			}
 		})
 	}
 }

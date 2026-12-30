@@ -1541,7 +1541,7 @@ func TestExecute_InheritsParentExecutorConfig(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, action.ExecutionSucceeded, res.FinalStatus)
 		assert.Equal(t, int32(1), maxInFlight.Load(), "child workflow must respect parent MaxConcurrency=1")
-		assert.Equal(t, "xxx", streamBuf.String(), "child actions must inherit parent IOStreams")
+		assert.Equal(t, "x\nx\nx", streamBuf.String(), "child actions must inherit parent IOStreams")
 		assert.Equal(t, "/inherited/parent/cwd", observedCwd, "child actions must inherit parent Cwd")
 
 		assert.Contains(t, rec.events, "start:invoke-child")

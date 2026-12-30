@@ -26,6 +26,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/oakwood-commons/scafctl/pkg/telemetry"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/output"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -201,6 +202,28 @@ func WithPerActionStreams(fn func(actionName string) *provider.IOStreams) Execut
 	return func(e *Executor) {
 		e.perActionStreams = fn
 	}
+}
+
+// NewPerActionLineBufferedStreams allocates per-action (and per-forEach
+// iteration) line-buffered IOStreams backed by base, returning an
+// ExecutorOption and a FlushAll cleanup function. Complete newline-terminated
+// lines flush atomically without sub-line interleaving across concurrent actions.
+func NewPerActionLineBufferedStreams(base *provider.IOStreams) (ExecutorOption, func() error) {
+	if base == nil {
+		return nil, func() error { return nil }
+	}
+	group := output.NewLineStreamGroup(base.Out, base.ErrOut)
+	opt := WithPerActionStreams(func(actionName string) *provider.IOStreams {
+		outW, errW := group.StreamsFor(actionName)
+		if outW == nil && errW == nil {
+			return nil
+		}
+		return &provider.IOStreams{
+			Out:    outW,
+			ErrOut: errW,
+		}
+	})
+	return opt, group.FlushAll
 }
 
 // WithCwd sets the original working directory for the executor.
@@ -1086,18 +1109,31 @@ func (e *Executor) executePhase(ctx context.Context, graph *Graph, actionNames [
 
 			// Inject IOStreams into context for streaming providers
 			actionCtx := ctx
+			var actionErr error
 			if streams := e.streamsForAction(actionName); streams != nil {
 				actionCtx = provider.WithIOStreams(ctx, streams)
 				if inherited, ok := InheritedExecutorConfigFromContext(actionCtx); ok {
 					inherited.IOStreams = streams
 					actionCtx = WithInheritedExecutorConfig(actionCtx, inherited)
 				}
+				defer func(s *provider.IOStreams) {
+					if flushErr := flushIOStreams(s); flushErr != nil && actionErr == nil {
+						if ar, ok := e.actionContext.GetResult(actionName); ok && ar.Status == StatusFailed {
+							return
+						}
+						e.actionContext.MarkFailed(actionName, flushErr.Error())
+						if cb != nil {
+							cb.OnActionFailed(actionName, flushErr)
+						}
+						errChan <- fmt.Errorf("action %q: flushing output: %w", actionName, flushErr)
+					}
+				}(streams)
 			}
 
 			// Execute the action
-			err := e.executeAction(actionCtx, graph, actionName)
-			if err != nil {
-				errChan <- fmt.Errorf("action %q: %w", actionName, err)
+			actionErr = e.executeAction(actionCtx, graph, actionName)
+			if actionErr != nil {
+				errChan <- fmt.Errorf("action %q: %w", actionName, actionErr)
 			}
 		}(name)
 	}
@@ -1470,31 +1506,38 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 
 	// Handle results
 	if actionCtx.Err() == context.DeadlineExceeded {
-		failedResults, streamed := e.flushFinalActionOutput(ctx, output, lastCapturedLogs, lastAttemptCapture, lastOrigStreamed, actionTracker)
+		failedResults, streamed, writeErr := e.flushFinalActionOutput(ctx, output, lastCapturedLogs, lastAttemptCapture, lastOrigStreamed, actionTracker)
 		if output != nil {
 			if sensKeys := sensOutputSink.keys(); len(sensKeys) > 0 {
 				failedResults, _ = splitSensitiveChildOutputs(failedResults, output.Data, sensKeys)
 			}
 		}
 		e.actionContext.RecordOutput(actionName, failedResults, streamed)
+		flushErr := errors.Join(writeErr, flushIOStreams(e.actionStreamsFromContext(ctx)))
 		e.actionContext.MarkTimeout(actionName)
 		if cb != nil {
 			cb.OnActionTimeout(actionName, timeout)
 		}
 		timeoutErr := fmt.Errorf("action timed out after %v", timeout)
+		if flushErr != nil {
+			timeoutErr = errors.Join(timeoutErr, actionTracker.RedactError(flushErr))
+		}
 		span.RecordError(timeoutErr)
 		span.SetStatus(codes.Error, timeoutErr.Error())
 		return timeoutErr
 	}
 
 	if err != nil {
-		failedResults, streamed := e.flushFinalActionOutput(ctx, output, lastCapturedLogs, lastAttemptCapture, lastOrigStreamed, actionTracker)
+		failedResults, streamed, writeErr := e.flushFinalActionOutput(ctx, output, lastCapturedLogs, lastAttemptCapture, lastOrigStreamed, actionTracker)
 		if output != nil {
 			if sensKeys := sensOutputSink.keys(); len(sensKeys) > 0 {
 				failedResults, _ = splitSensitiveChildOutputs(failedResults, output.Data, sensKeys)
 			}
 		}
 		e.actionContext.RecordOutput(actionName, failedResults, streamed)
+		if flushErr := errors.Join(writeErr, flushIOStreams(e.actionStreamsFromContext(ctx))); flushErr != nil {
+			err = errors.Join(err, actionTracker.RedactError(flushErr))
+		}
 
 		// Evaluate continueOnError before recording/reporting the failure so any
 		// expression evaluation error (decideErr) is included in ActionResult.Error
@@ -1538,13 +1581,16 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 				validationErr = actionTracker.RedactError(validationErr)
 				switch mode {
 				case ResultSchemaModeError:
-					failedResults, streamed := e.flushFinalActionOutput(ctx, output, lastCapturedLogs, lastAttemptCapture, lastOrigStreamed, actionTracker)
+					failedResults, streamed, writeErr := e.flushFinalActionOutput(ctx, output, lastCapturedLogs, lastAttemptCapture, lastOrigStreamed, actionTracker)
 					if output != nil {
 						if sensKeys := sensOutputSink.keys(); len(sensKeys) > 0 {
 							failedResults, _ = splitSensitiveChildOutputs(failedResults, output.Data, sensKeys)
 						}
 					}
 					e.actionContext.RecordOutput(actionName, failedResults, streamed)
+					if flushErr := errors.Join(writeErr, flushIOStreams(e.actionStreamsFromContext(ctx))); flushErr != nil {
+						validationErr = errors.Join(validationErr, actionTracker.RedactError(flushErr))
+					}
 					cont, decideErr := e.actionShouldContinue(ctx, action, validationErr, attempts, maxAttempts)
 					reportErr := validationErr
 					retErr := fmt.Errorf("result schema validation failed: %w", validationErr)
@@ -1574,12 +1620,34 @@ func (e *Executor) executeAction(ctx context.Context, graph *Graph, actionName s
 		}
 	}
 
-	results, streamed := e.flushFinalActionOutput(ctx, output, lastCapturedLogs, lastAttemptCapture, lastOrigStreamed, actionTracker)
+	results, streamed, writeErr := e.flushFinalActionOutput(ctx, output, lastCapturedLogs, lastAttemptCapture, lastOrigStreamed, actionTracker)
 
 	var namespaceResults any
 	sensKeys := sensOutputSink.keys()
 	if len(sensKeys) > 0 {
 		results, namespaceResults = splitSensitiveChildOutputs(results, rawResults, sensKeys)
+	}
+
+	if flushErr := errors.Join(writeErr, flushIOStreams(e.actionStreamsFromContext(ctx))); flushErr != nil {
+		flushErr = actionTracker.RedactError(fmt.Errorf("flushing action output: %w", flushErr))
+		e.actionContext.RecordOutput(actionName, results, streamed)
+		cont, decideErr := e.actionShouldContinue(ctx, action, flushErr, attempts, maxAttempts)
+		reportErr := flushErr
+		if decideErr != nil {
+			decideErr = actionTracker.RedactError(decideErr)
+			reportErr = errors.Join(flushErr, decideErr)
+			cont = false
+		}
+		e.actionContext.MarkFailed(actionName, reportErr.Error())
+		if cb != nil {
+			cb.OnActionFailed(actionName, reportErr)
+		}
+		if cont {
+			return nil
+		}
+		span.RecordError(reportErr)
+		span.SetStatus(codes.Error, reportErr.Error())
+		return reportErr
 	}
 
 	e.actionContext.MarkSucceededWithNamespace(actionName, results, namespaceResults, sensKeys)
@@ -1753,7 +1821,7 @@ func (e *Executor) flushFinalActionOutput(
 	attemptCapture *attemptStreamCapture,
 	origStreamed bool,
 	actionTracker *redact.Tracker,
-) (any, bool) {
+) (any, bool, error) {
 	if attemptCapture == nil || attemptCapture.empty() {
 		return e.flushBufferedActionOutput(ctx, output, capturedLogs, actionTracker)
 	}
@@ -1792,20 +1860,28 @@ func (e *Executor) flushFinalActionOutput(
 		wrappedStreams = streams
 	}
 
-	var flushedOut, flushedErr bool
+	var (
+		flushedOut bool
+		flushedErr bool
+		writeErrs  []error
+	)
 	for _, ch := range chunks {
 		if ch.data == "" {
 			continue
 		}
 		if ch.stderr {
 			if streams.ErrOut != nil && wrappedStreams.ErrOut != nil {
-				_, _ = io.WriteString(wrappedStreams.ErrOut, ch.data)
+				if _, err := io.WriteString(wrappedStreams.ErrOut, ch.data); err != nil {
+					writeErrs = append(writeErrs, err)
+				}
 				flushedErr = true
 			}
 			continue
 		}
 		if streams.Out != nil && wrappedStreams.Out != nil {
-			_, _ = io.WriteString(wrappedStreams.Out, ch.data)
+			if _, err := io.WriteString(wrappedStreams.Out, ch.data); err != nil {
+				writeErrs = append(writeErrs, err)
+			}
 			flushedOut = true
 		}
 	}
@@ -1816,7 +1892,9 @@ func (e *Executor) flushFinalActionOutput(
 			tailOut = capturedLogs.Stdout
 		}
 		if tailOut != "" && streams.Out != nil && wrappedStreams.Out != nil {
-			_, _ = io.WriteString(wrappedStreams.Out, tailOut)
+			if _, err := io.WriteString(wrappedStreams.Out, tailOut); err != nil {
+				writeErrs = append(writeErrs, err)
+			}
 			flushedOut = true
 		}
 
@@ -1825,7 +1903,9 @@ func (e *Executor) flushFinalActionOutput(
 			tailErr = capturedLogs.Stderr
 		}
 		if tailErr != "" && streams.ErrOut != nil && wrappedStreams.ErrOut != nil {
-			_, _ = io.WriteString(wrappedStreams.ErrOut, tailErr)
+			if _, err := io.WriteString(wrappedStreams.ErrOut, tailErr); err != nil {
+				writeErrs = append(writeErrs, err)
+			}
 			flushedErr = true
 		}
 	}
@@ -1834,7 +1914,8 @@ func (e *Executor) flushFinalActionOutput(
 	flushDisplay()
 
 	if !flushedOut && !flushedErr {
-		return e.flushBufferedActionOutput(ctx, output, capturedLogs, actionTracker)
+		res, streamed, bufErr := e.flushBufferedActionOutput(ctx, output, capturedLogs, actionTracker)
+		return res, streamed, errors.Join(append(writeErrs, bufErr)...)
 	}
 
 	var marked provider.Output
@@ -1842,8 +1923,8 @@ func (e *Executor) flushFinalActionOutput(
 		marked = *output
 	}
 	marked.Streamed = true
-	results, _ := e.flushBufferedActionOutput(ctx, &marked, capturedLogs, actionTracker)
-	return results, true
+	results, _, bufErr := e.flushBufferedActionOutput(ctx, &marked, capturedLogs, actionTracker)
+	return results, true, errors.Join(append(writeErrs, bufErr)...)
 }
 
 // flushBufferedActionOutput scrubs output.Data via actionTracker, merges any
@@ -1857,9 +1938,9 @@ func (e *Executor) flushBufferedActionOutput(
 	output *provider.Output,
 	capturedLogs provider.CapturedStreamLogs,
 	actionTracker *redact.Tracker,
-) (any, bool) {
+) (any, bool, error) {
 	if output == nil && capturedLogs.Empty() {
-		return nil, false
+		return nil, false, nil
 	}
 
 	var streamed bool
@@ -1880,32 +1961,37 @@ func (e *Executor) flushBufferedActionOutput(
 
 	streams := e.actionStreamsFromContext(ctx)
 	if streamed || streams == nil {
-		return results, streamed
+		return results, streamed, nil
 	}
 	if cliParams, ok := settings.FromContext(ctx); ok && cliParams != nil && cliParams.IsQuiet {
-		return results, streamed
+		return results, streamed, nil
 	}
 
 	resMap, ok := results.(map[string]any)
 	if !ok {
-		return results, false
+		return results, false, nil
 	}
 
 	stdout, _ := resMap["stdout"].(string)
 	stderr, _ := resMap["stderr"].(string)
 	if stdout == "" && stderr == "" {
-		return results, false
+		return results, false, nil
 	}
 
 	dt := DisplayTrackerFromContext(ctx)
+	var writeErrs []error
 	if stdout != "" && streams.Out != nil {
-		_, _ = io.WriteString(streams.Out, dt.RedactString(stdout))
+		if _, err := io.WriteString(streams.Out, dt.RedactString(stdout)); err != nil {
+			writeErrs = append(writeErrs, err)
+		}
 	}
 	if stderr != "" && streams.ErrOut != nil {
-		_, _ = io.WriteString(streams.ErrOut, dt.RedactString(stderr))
+		if _, err := io.WriteString(streams.ErrOut, dt.RedactString(stderr)); err != nil {
+			writeErrs = append(writeErrs, err)
+		}
 	}
 
-	return results, true
+	return results, true, errors.Join(writeErrs...)
 }
 
 // resolveFingerprintInputs evaluates action inputs against FingerprintCredentialResolver
@@ -2494,6 +2580,17 @@ func (s *syncWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// Flush flushes any buffered bytes in the wrapped writer when it implements
+// a Flush() error method.
+func (s *syncWriter) Flush() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if flusher, ok := s.w.(interface{ Flush() error }); ok {
+		return flusher.Flush()
+	}
+	return nil
+}
+
 // WriteDirectiveLine writes a CI workflow directive on its own line, inserting
 // a leading newline first when preceding output did not end with '\n'.
 func (s *syncWriter) WriteDirectiveLine(line string) error {
@@ -2551,6 +2648,26 @@ func synchronizeIOStreams(streams *provider.IOStreams) *provider.IOStreams {
 		Out:    syncOut,
 		ErrOut: syncErr,
 	}
+}
+
+func flushIOStreams(streams *provider.IOStreams) error {
+	if streams == nil {
+		return nil
+	}
+	var errs []error
+	if flusher, ok := streams.Out.(interface{ Flush() error }); ok {
+		if err := flusher.Flush(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if streams.ErrOut != nil && !sameUnderlyingWriter(streams.Out, streams.ErrOut) {
+		if flusher, ok := streams.ErrOut.(interface{ Flush() error }); ok {
+			if err := flusher.Flush(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (e *Executor) streams() *provider.IOStreams {

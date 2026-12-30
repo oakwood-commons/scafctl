@@ -55,6 +55,7 @@ func BuildKvxFormSchema(usage *inspect.UsageInfo, kvxCfg KvxFormConfig, opts ...
 	if err != nil {
 		return nil, err
 	}
+	normalizeStructuredFormProperties(doc)
 
 	title, _ := doc["title"].(string)
 	if title == "" {

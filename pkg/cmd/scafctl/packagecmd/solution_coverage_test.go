@@ -12,7 +12,9 @@ import (
 	"testing"
 
 	"github.com/adrg/xdg"
+	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
+	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
@@ -614,7 +616,146 @@ func TestPrintDryRunOutput_NoColorAndSchemaAndSortedDefaults(t *testing.T) {
 	output := buf.String()
 	assert.Contains(t, output, "Bundle analysis for solution.yaml")
 	assert.Contains(t, output, "defaults: alpha, zeta")
+	assert.NotContains(t, output, "╭")
 	assert.NotContains(t, output, "\x1b[")
+}
+
+func TestPrintDryRunOutput_BorderedAndDynamicPathCoverage(t *testing.T) {
+	t.Parallel()
+
+	tmplVal := gotmpl.GoTemplatingContent("configs/{{ .env }}.yaml")
+	solCovered := &solution.Solution{}
+	solCovered.Bundle.Include = []string{"configs/**/*.yaml"}
+	solCovered.Spec.Workflow = &action.Workflow{
+		Actions: map[string]*action.Action{
+			"load": {
+				Provider: "file",
+				Inputs: map[string]*spec.ValueRef{
+					"path": {Tmpl: &tmplVal},
+				},
+			},
+		},
+	}
+
+	var outBuf, errBuf bytes.Buffer
+	ioStreams := terminal.NewIOStreams(nil, &outBuf, &errBuf, false)
+	params := settings.NewCliParams()
+	params.NoColor = true
+	w := writer.New(ioStreams, params)
+
+	printDryRunOutputWithBorder(w, dryRunView{
+		file:      "solution.yaml",
+		solution:  solCovered,
+		discovery: &bundler.DiscoveryResult{},
+	}, false)
+
+	assert.Contains(t, outBuf.String(), "Dynamic paths detected")
+	assert.Contains(t, outBuf.String(), "configs/{{ .env }}.yaml")
+	assert.NotContains(t, outBuf.String(), "╭")
+	assert.Empty(t, errBuf.String(), "covered dynamic path must not emit stderr warning")
+
+	var outUncovered, errUncovered bytes.Buffer
+	ioUncovered := terminal.NewIOStreams(nil, &outUncovered, &errUncovered, false)
+	wUncovered := writer.New(ioUncovered, params)
+	solUncovered := &solution.Solution{}
+	solUncovered.Spec.Workflow = solCovered.Spec.Workflow
+
+	printDryRunOutputWithBorder(wUncovered, dryRunView{
+		file:      "solution.yaml",
+		solution:  solUncovered,
+		discovery: &bundler.DiscoveryResult{},
+	}, true)
+
+	assert.Contains(t, outUncovered.String(), "╭")
+	assert.Contains(t, outUncovered.String(), "Dynamic paths detected")
+	assert.Contains(t, errUncovered.String(), "Dynamic paths detected")
+
+	var outSingleStar, errSingleStar bytes.Buffer
+	wSingleStar := writer.New(terminal.NewIOStreams(nil, &outSingleStar, &errSingleStar, false), params)
+	solSingleStar := &solution.Solution{
+		Bundle: solution.Bundle{Include: []string{"configs/*.yaml"}},
+		Spec:   solCovered.Spec,
+	}
+	printDryRunOutputWithBorder(wSingleStar, dryRunView{
+		file:      "solution.yaml",
+		solution:  solSingleStar,
+		discovery: &bundler.DiscoveryResult{},
+	}, false)
+	assert.Contains(t, errSingleStar.String(), "Dynamic paths detected", "single-segment include must retain warning for unconstrained dynamic segment")
+}
+
+func TestRunPackageSolution_DryRunCardStdoutAndSanitizedWarning(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	solFile := filepath.Join(tmpDir, "solution.yaml")
+	const solYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: card-stream-test
+  version: 1.0.0
+spec:
+  resolvers:
+    env:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: dev
+  workflow:
+    actions:
+      load:
+        provider: file
+        inputs:
+          operation: read
+          path:
+            tmpl: "configs/{{ .env }}.yaml"
+`
+	require.NoError(t, os.WriteFile(solFile, []byte(solYAML), 0o600))
+
+	opts, outBuf, errBuf := dryRunOpts(t, solFile, "card")
+	opts.CliParams.NoColor = true
+	w := writer.New(opts.IOStreams, opts.CliParams)
+	ctx := writer.WithWriter(t.Context(), w)
+	require.NoError(t, runPackageSolution(ctx, opts))
+
+	assert.Contains(t, outBuf.String(), "╭", "-o card must write card to stdout")
+	assert.Contains(t, outBuf.String(), "Bundle analysis")
+	assert.Contains(t, errBuf.String(), "Dry run:")
+	assert.NotContains(t, errBuf.String(), "╭", "stderr must not receive the primary bordered card")
+
+	// Control characters inside dynamic expressions must be sanitized in stderr warnings.
+	var sanitizeOut, sanitizeErr bytes.Buffer
+	sw := writer.New(terminal.NewIOStreams(nil, &sanitizeOut, &sanitizeErr, false), settings.NewCliParams())
+	warnUncoveredDynamicPaths(sw, &solution.Solution{
+		Spec: solution.Spec{
+			Workflow: &action.Workflow{
+				Actions: map[string]*action.Action{
+					"bad": {
+						Provider: "file",
+						Inputs: map[string]*spec.ValueRef{
+							"path": {Tmpl: func() *gotmpl.GoTemplatingContent {
+								v := gotmpl.GoTemplatingContent("evil\x1b[31m\nfake/{{ .x }}")
+								return &v
+							}()},
+						},
+					},
+				},
+			},
+		},
+	})
+	assert.NotContains(t, sanitizeErr.String(), "\x1b")
+	assert.NotContains(t, sanitizeErr.String(), "\nfake/")
+
+	// Interactive dry-run configures dryRunSchemaJSON and hits terminal requirement in non-TTY tests.
+	iOpts, _, _ := dryRunOpts(t, solFile, "auto")
+	iOpts.Interactive = true
+	iOpts.CliParams.NoColor = true
+	iw := writer.New(iOpts.IOStreams, iOpts.CliParams)
+	iErr := runPackageSolution(writer.WithWriter(t.Context(), iw), iOpts)
+	require.Error(t, iErr)
+	assert.Contains(t, iErr.Error(), "interactive mode requires a terminal")
 }
 
 // Benchmarks

@@ -197,10 +197,6 @@ func (o *SolutionOptions) kvxOptions(ctx context.Context) *kvx.OutputOptions {
 	)
 }
 
-func (o *SolutionOptions) shouldUseKvx(ctx context.Context) bool {
-	return cmdutil.ShouldUseKvx(o.kvxOptions(ctx))
-}
-
 // validate checks every flag that can be checked without I/O and returns the
 // parsed values.
 func (o *SolutionOptions) validate() (packageInputs, error) {

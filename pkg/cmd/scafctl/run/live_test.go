@@ -194,6 +194,8 @@ func headlessLiveTUIRunner(
 			kvx.WithDimensions(120, 28),
 			kvx.WithAppName(kvxOpts.AppName),
 			kvx.WithDisplaySchemaJSON(kvxOpts.DisplaySchemaJSON),
+			kvx.WithSummaryFooter(kvxOpts.SummaryFooter),
+			kvx.WithHelp(kvxOpts.HelpTitle, kvxOpts.HelpLines),
 			kvx.WithUpdates(kvxOpts.Updates),
 			kvx.WithProgramOptions(
 				tea.WithoutRenderer(),
@@ -767,6 +769,8 @@ spec:
 		ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
 
 		var initialPayload, finalPayload any
+		var resolverFooter string
+		var resolverHelp []string
 		opts := &ResolverOptions{
 			BinaryName: "scafctl",
 			sharedResolverOptions: sharedResolverOptions{
@@ -782,6 +786,8 @@ spec:
 				},
 				liveTUIRunner: func(kvxOpts *kvx.OutputOptions, initial any) error {
 					require.NotNil(t, kvxOpts.Updates)
+					resolverFooter = kvxOpts.SummaryFooter
+					resolverHelp = kvxOpts.HelpLines
 					initialPayload = initial
 					for upd := range kvxOpts.Updates {
 						finalPayload = upd
@@ -792,6 +798,8 @@ spec:
 		}
 
 		require.NoError(t, opts.Run(ctx))
+		assert.Equal(t, graphview.LiveNavigationHint, resolverFooter)
+		assert.Contains(t, resolverHelp, graphview.LiveNavigationHint)
 		assert.Empty(t, outBuf.String())
 		assert.Empty(t, errBuf.String(), "resolver provider streams must not leak to stderr during live -o graph -i")
 
@@ -2215,4 +2223,115 @@ spec:
 		require.Len(t, finalView.Nodes[0].Resolvers, 1)
 		assert.Equal(t, redact.RedactedPlaceholder, finalView.Nodes[0].Resolvers[0].Value)
 	})
+}
+
+func TestRunSolution_LiveGraphInteractive_FastCompletionBannerAndHelpHints(t *testing.T) {
+	solDir := t.TempDir()
+	solPath := filepath.Join(solDir, "fast.yaml")
+	const solYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: fast-live-demo
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      step1:
+        provider: message
+        inputs:
+          message: quick
+      step2:
+        when: "false"
+        provider: message
+        inputs:
+          message: skipped
+`
+	require.NoError(t, os.WriteFile(solPath, []byte(solYAML), 0o600))
+
+	reg := newTestRegistryWithSlow(t, nil)
+	var outBuf, errBuf bytes.Buffer
+	ioStreams := terminal.NewIOStreams(io.NopCloser(strings.NewReader("")), &outBuf, &errBuf, false)
+	cliParams := &settings.Run{BinaryName: "mycli", NoColor: true}
+	ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
+
+	var frames []string
+	var framesMu sync.Mutex
+	var gotSummaryFooter, gotHelpTitle string
+	var gotHelpLines []string
+	var finalView *graphview.View
+	forwardDone := make(chan struct{})
+	delegateRunner := headlessLiveTUIRunner(t,
+		func(view string) {
+			framesMu.Lock()
+			frames = append(frames, view)
+			framesMu.Unlock()
+		},
+		func(view string) bool {
+			return strings.Contains(view, "Run Complete") && strings.Contains(view, graphview.LiveNavigationHint)
+		},
+	)
+
+	opts := &SolutionOptions{
+		BinaryName:    "mycli",
+		ActionTimeout: settings.DefaultActionTimeout,
+		sharedResolverOptions: sharedResolverOptions{
+			IOStreams:       ioStreams,
+			CliParams:       cliParams,
+			File:            solPath,
+			registry:        reg,
+			ResolverTimeout: settings.DefaultResolverTimeout,
+			PhaseTimeout:    settings.DefaultPhaseTimeout,
+			KvxOutputFlags: cmdflags.KvxOutputFlags{
+				Interactive: true,
+				Output:      "graph",
+			},
+			liveTUIRunner: func(kvxOpts *kvx.OutputOptions, initial any) error {
+				gotSummaryFooter = kvxOpts.SummaryFooter
+				gotHelpTitle = kvxOpts.HelpTitle
+				gotHelpLines = kvxOpts.HelpLines
+				intercepted := make(chan any, 16)
+				origUpdates := kvxOpts.Updates
+				go func() {
+					defer close(forwardDone)
+					defer close(intercepted)
+					for upd := range origUpdates {
+						if uv, ok := upd.(*graphview.View); ok {
+							finalView = uv
+						}
+						intercepted <- upd
+					}
+				}()
+				kvxCopy := *kvxOpts
+				kvxCopy.Updates = intercepted
+				err := delegateRunner(&kvxCopy, initial)
+				<-forwardDone
+				return err
+			},
+		},
+	}
+
+	require.NoError(t, opts.Run(ctx))
+	assert.Equal(t, graphview.LiveNavigationHint, gotSummaryFooter)
+	assert.Contains(t, gotHelpTitle, "mycli run solution")
+	assert.Contains(t, gotHelpLines, graphview.LiveNavigationHint)
+	require.NotNil(t, finalView)
+	assert.Contains(t, finalView.Banner, "Completed in")
+	assert.Contains(t, finalView.Banner, "1 succeeded, 1 skipped")
+	framesMu.Lock()
+	require.NotEmpty(t, frames)
+	lastFrame := frames[len(frames)-1]
+	framesMu.Unlock()
+	assert.Contains(t, lastFrame, "Run Complete")
+	assert.Contains(t, lastFrame, graphview.LiveNavigationHint)
+
+	// Snapshot focused on the terminal Summary node displays the unclipped banner in Detail.
+	termSnap, snapErr := kvx.Snapshot(finalView.Nodes[len(finalView.Nodes)-1],
+		kvx.WithAppName("mycli run solution"),
+		kvx.WithDisplaySchemaJSON(graphview.SchemaJSON()),
+		kvx.WithDimensions(100, 24),
+		kvx.WithNoColor(true),
+	)
+	require.NoError(t, snapErr)
+	assert.Contains(t, termSnap, "Completed in")
+	assert.Contains(t, termSnap, "1 succeeded, 1 skipped")
 }

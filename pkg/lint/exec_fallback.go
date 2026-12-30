@@ -87,13 +87,7 @@ func lintExecFallbackSources(sol *solution.Solution, result *Result) {
 // Runtime provider registration keys providers by the name returned from the
 // plugin binary's GetProviders RPC ("exec") rather than the OCI artifact leaf.
 func execPluginDefaults(sol *solution.Solution) map[string]*spec.ValueRef {
-	var defaults map[string]*spec.ValueRef
-	for _, p := range sol.Bundle.Plugins {
-		if (p.Kind == "" || p.Kind == solution.PluginKindProvider) && p.LocalName() == execProviderName && len(p.Defaults) > 0 {
-			defaults = p.Defaults
-		}
-	}
-	return defaults
+	return providerPluginDefaults(sol, execProviderName)
 }
 
 // execFailOnErrorSatisfied reports whether vr configures failOnError to a

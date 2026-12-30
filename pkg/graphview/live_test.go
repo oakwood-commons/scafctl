@@ -512,6 +512,10 @@ func TestLiveResolverAdapter_TransitionsAndFinalView(t *testing.T) {
 	assert.Equal(t, 3, term.Phase)
 	assert.Equal(t, "succeeded", term.Status)
 	assert.Contains(t, term.Subtitle, "1/2 succeeded")
+	assert.Contains(t, fv.Banner, "Completed in")
+	assert.Contains(t, fv.Banner, "1 succeeded, 1 skipped")
+	assert.Equal(t, fv.Banner, fv.Summary["banner"])
+	assert.Equal(t, fv.Banner, term.RunStatus)
 
 	adapter.Finish(fv)
 	var last any
