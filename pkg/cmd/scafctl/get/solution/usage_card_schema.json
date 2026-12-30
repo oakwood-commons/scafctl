@@ -6,7 +6,7 @@
 
   "x-kvx-detail": {
     "titleField": "title",
-    "hiddenFields": ["title", "name", "version"],
+    "hiddenFields": [],
     "sections": [
       {
         "title": "",
@@ -56,8 +56,6 @@
 
   "properties": {
     "title": { "type": "string", "title": "Title" },
-    "name": { "type": "string", "title": "Name" },
-    "version": { "type": "string", "title": "Version" },
     "synopsis": { "type": "string", "title": "Synopsis" },
     "tags": {
       "type": "array",

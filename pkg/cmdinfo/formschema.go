@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	provdetail "github.com/oakwood-commons/scafctl/pkg/provider/detail"
+	"github.com/oakwood-commons/scafctl/pkg/shellquote"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -356,8 +357,15 @@ func FormatCommandFromFormValues(cmd *cobra.Command, values map[string]any) stri
 	return f.FormatCommand(values)
 }
 
-// FormatCommand formats submitted form values into a shell-safe command string.
+// FormatCommand formats submitted form values into a shell-safe command string
+// using the auto-detected shell dialect.
 func (f *CommandFormFormatter) FormatCommand(values map[string]any) string {
+	return f.FormatCommandWithDialect(values, shellquote.DialectAuto)
+}
+
+// FormatCommandWithDialect formats submitted form values into a shell-safe
+// command string targeting dialect.
+func (f *CommandFormFormatter) FormatCommandWithDialect(values map[string]any, dialect shellquote.Dialect) string {
 	if f == nil {
 		return ""
 	}
@@ -368,20 +376,20 @@ func (f *CommandFormFormatter) FormatCommand(values map[string]any) string {
 		if !exists || val == nil {
 			continue
 		}
-		tokens = appendFormattedFlagTokens(tokens, meta, val)
+		tokens = appendFormattedFlagTokens(tokens, meta, val, dialect)
 	}
 
 	return strings.Join(tokens, " ")
 }
 
-func appendFormattedFlagTokens(tokens []string, meta commandFlagMeta, val any) []string {
+func appendFormattedFlagTokens(tokens []string, meta commandFlagMeta, val any, dialect shellquote.Dialect) []string {
 	flagToken := "--" + provdetail.SanitizeInlineText(meta.Name)
 
 	if meta.Sensitive {
 		if isEmptyFormValue(val) {
 			return tokens
 		}
-		return append(tokens, flagToken, maskedSecretPlaceholder)
+		return append(tokens, flagToken, quoteFlagArg(maskedSecretPlaceholder, dialect))
 	}
 
 	switch {
@@ -405,7 +413,7 @@ func appendFormattedFlagTokens(tokens []string, meta commandFlagMeta, val any) [
 			return tokens
 		}
 		for _, elem := range elems {
-			tokens = append(tokens, flagToken, shellQuotePOSIX(elem))
+			tokens = append(tokens, flagToken, quoteFlagArg(elem, dialect))
 		}
 		return tokens
 
@@ -414,14 +422,14 @@ func appendFormattedFlagTokens(tokens []string, meta commandFlagMeta, val any) [
 		if len(elems) == 0 || slicesEqualDefault(elems, meta.DefValue) {
 			return tokens
 		}
-		return append(tokens, flagToken, shellQuotePOSIX(strings.Join(elems, ",")))
+		return append(tokens, flagToken, quoteFlagArg(strings.Join(elems, ","), dialect))
 
 	default:
 		s := formatFormScalar(val)
 		if s == "" || s == meta.DefValue {
 			return tokens
 		}
-		return append(tokens, flagToken, shellQuotePOSIX(s))
+		return append(tokens, flagToken, quoteFlagArg(s, dialect))
 	}
 }
 
@@ -445,7 +453,7 @@ func coerceStringSlice(val any) []string {
 	case []string:
 		out := make([]string, 0, len(v))
 		for _, s := range v {
-			if cleaned := provdetail.SanitizeInlineText(s); cleaned != "" {
+			if cleaned := shellquote.StripControlRunes(s); cleaned != "" {
 				out = append(out, cleaned)
 			}
 		}
@@ -453,13 +461,13 @@ func coerceStringSlice(val any) []string {
 	case []any:
 		out := make([]string, 0, len(v))
 		for _, item := range v {
-			if s := provdetail.SanitizeInlineText(formatFormScalar(item)); s != "" {
+			if s := shellquote.StripControlRunes(formatFormScalar(item)); s != "" {
 				out = append(out, s)
 			}
 		}
 		return out
 	case string:
-		if cleaned := provdetail.SanitizeInlineText(v); cleaned != "" {
+		if cleaned := shellquote.StripControlRunes(v); cleaned != "" {
 			return []string{cleaned}
 		}
 		return nil
@@ -484,7 +492,7 @@ func slicesEqualDefault(elems []string, defRaw string) bool {
 func formatFormScalar(val any) string {
 	switch v := val.(type) {
 	case string:
-		return provdetail.SanitizeInlineText(v)
+		return shellquote.StripControlRunes(v)
 	case bool:
 		return strconv.FormatBool(v)
 	case int:
@@ -498,26 +506,10 @@ func formatFormScalar(val any) string {
 	case json.Number:
 		return v.String()
 	default:
-		return provdetail.SanitizeInlineText(fmt.Sprintf("%v", v))
+		return shellquote.StripControlRunes(fmt.Sprintf("%v", v))
 	}
 }
 
-func isSafeShellByte(c byte) bool {
-	return (c >= 'a' && c <= 'z') ||
-		(c >= 'A' && c <= 'Z') ||
-		(c >= '0' && c <= '9') ||
-		c == '_' || c == '-' || c == '.' || c == '/' || c == ':' || c == '=' || c == '@' || c == ',' || c == '+'
-}
-
-func shellQuotePOSIX(s string) string {
-	s = provdetail.SanitizeInlineText(s)
-	if s == "" {
-		return "''"
-	}
-	for i := 0; i < len(s); i++ {
-		if !isSafeShellByte(s[i]) {
-			return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-		}
-	}
-	return s
+func quoteFlagArg(s string, dialect shellquote.Dialect) string {
+	return shellquote.QuoteWithDialect(shellquote.StripControlRunes(s), dialect)
 }

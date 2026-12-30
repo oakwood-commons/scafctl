@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/MakeNowJust/heredoc/v2"
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
@@ -17,6 +18,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/shellquote"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
@@ -35,6 +37,9 @@ type Options struct {
 	flags.KvxOutputFlags
 
 	Category string
+
+	startKeys      []string
+	programOptions []tea.ProgramOption
 }
 
 // CommandExamples creates the get examples command.
@@ -148,17 +153,18 @@ func (o *Options) runList(ctx context.Context) error {
 		return nil
 	}
 
-	if err := outputOpts.Write(items); err != nil {
+	res, err := outputOpts.WriteWithResult(items)
+	if err != nil {
 		return err
 	}
 
 	// Tip: the list shows metadata, but the content lives in the embedded FS.
-	// Tell the user how to view a specific example.
-	if !structured && !quiet {
+	// Tell the user how to view a specific example when running non-interactively.
+	if !structured && !quiet && !outputOpts.Interactive && !res.PrintedToStdout {
 		bin := o.binaryName()
 		w.PlainStderrf("")
 		w.PlainStderrf("Tip: run '%s get examples <name>' to view an example (e.g. '%s get examples %s').",
-			bin, bin, items[0].Name)
+			bin, bin, shellquote.Quote(items[0].Name))
 	}
 	return nil
 }
@@ -168,11 +174,11 @@ func (o *Options) runList(ctx context.Context) error {
 // hints tune the plain table so name, category, and description fit cleanly.
 func (o *Options) listOutputOpts(ctx context.Context) *kvx.OutputOptions {
 	noColor := o.CliParams != nil && o.CliParams.NoColor
-	return flags.ToKvxOutputOptions(&o.KvxOutputFlags,
+	kvxOpts := []kvx.OutputOption{
 		kvx.WithIOStreams(o.IOStreams),
 		kvx.WithOutputContext(ctx),
 		kvx.WithOutputNoColor(noColor),
-		kvx.WithOutputAppName(o.binaryName()+" get examples"),
+		kvx.WithOutputAppName(o.binaryName() + " get examples"),
 		kvx.WithOutputDisplaySchemaJSON(examplesSchemaJSON),
 		kvx.WithOutputColumnOrder([]string{"name", "category", "description"}),
 		kvx.WithOutputColumnHints(map[string]tui.ColumnHint{
@@ -192,7 +198,14 @@ func (o *Options) listOutputOpts(ctx context.Context) *kvx.OutputOptions {
 			"path":        {Hidden: true},
 			"content":     {Hidden: true},
 		}),
-	)
+	}
+	if len(o.startKeys) > 0 {
+		kvxOpts = append(kvxOpts, kvx.WithOutputStartKeys(o.startKeys))
+	}
+	if len(o.programOptions) > 0 {
+		kvxOpts = append(kvxOpts, kvx.WithOutputProgramOptions(o.programOptions...))
+	}
+	return flags.ToKvxOutputOptions(&o.KvxOutputFlags, kvxOpts...)
 }
 
 func (o *Options) runGet(ctx context.Context, query string) error {

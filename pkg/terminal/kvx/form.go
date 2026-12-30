@@ -23,6 +23,8 @@ type (
 	FormSubmitFunc = tui.FormSubmitFunc
 	// FormPreviewFunc computes a live preview payload from raw form values.
 	FormPreviewFunc = tui.FormPreviewFunc
+	// ShellDialect selects the target shell quoting dialect for x-kvx-form commands.
+	ShellDialect = tui.ShellDialect
 )
 
 const (
@@ -32,9 +34,26 @@ const (
 	FormArgStyleFlags = tui.FormArgStyleFlags
 	// FormArgStyleJSON renders arguments as a JSON payload.
 	FormArgStyleJSON = tui.FormArgStyleJSON
+	// ShellDialectAuto auto-detects the target shell quoting dialect from the environment.
+	ShellDialectAuto = tui.ShellDialectAuto
+	// ShellDialectPOSIX targets POSIX shells (Bash, Zsh, sh).
+	ShellDialectPOSIX = tui.ShellDialectPOSIX
+	// ShellDialectPowerShell targets PowerShell.
+	ShellDialectPowerShell = tui.ShellDialectPowerShell
 	// MaskedSecretPlaceholder replaces secret field values in preview/copy output.
 	MaskedSecretPlaceholder = tui.MaskedSecretPlaceholder
 )
+
+// DetectShellDialect inspects the current OS and shell environment variables
+// to infer whether generated commands should target POSIX shells or PowerShell.
+func DetectShellDialect() ShellDialect {
+	return tui.DetectShellDialect()
+}
+
+// ShellQuote quotes s for safe literal interpolation in the target shell dialect.
+func ShellQuote(s string, dialect ShellDialect) string {
+	return tui.ShellQuote(s, dialect)
+}
 
 // RedactFormSecrets returns a shallow copy of values with secret fields masked.
 func RedactFormSecrets(fc *FormDisplayConfig, values map[string]any) map[string]any {
@@ -62,11 +81,10 @@ func RunForm(initialValues map[string]any, schemaJSON []byte, opts ...Option) (*
 	}
 
 	teaOpts := make([]tea.ProgramOption, 0, len(options.ProgramOptions)+2)
-	if len(options.ProgramOptions) > 0 {
-		teaOpts = append(teaOpts, options.ProgramOptions...)
-	} else if options.In != nil && options.Out != nil {
+	if options.In != nil && options.Out != nil {
 		teaOpts = append(teaOpts, tui.WithIO(options.In, options.Out)...)
 	}
+	teaOpts = append(teaOpts, options.ProgramOptions...)
 
 	return tui.RunForm(initialValues, schemaJSON, cfg, teaOpts...)
 }

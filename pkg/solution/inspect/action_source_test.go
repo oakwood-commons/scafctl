@@ -34,7 +34,7 @@ func TestBuildActionSourceFlags(t *testing.T) {
 		{
 			name:      "absolute local path with spaces uses quoted -f",
 			sourceVal: "/tmp/my app/solution.yaml",
-			want:      " -f '/tmp/my app/solution.yaml'",
+			want:      ` -f "/tmp/my app/solution.yaml"`,
 		},
 		{
 			name:      "stdin uses -f -",

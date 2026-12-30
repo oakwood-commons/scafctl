@@ -13,6 +13,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/flags"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/schema/formschema"
+	"github.com/oakwood-commons/scafctl/pkg/shellquote"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
@@ -197,12 +198,14 @@ func (o *sharedResolverOptions) promptMissingParams(
 		desc = fmt.Sprintf("Missing required parameter(s): %s. Press Ctrl+S to run or Esc to cancel.", strings.Join(missingNames, ", "))
 	}
 
-	cmdPrefix := buildRunCommandPrefix(binName, req)
+	dialect := shellquote.DetectDialect()
+	cmdPrefix := buildRunCommandPrefixWithDialect(binName, req, dialect)
 	schemaJSON, err := formschema.BuildRunFormSchema(scopedParams, formschema.RunFormOptions{
 		Title:           title,
 		Description:     desc,
 		Target:          target,
 		CommandPrefix:   cmdPrefix,
+		ShellDialect:    string(dialect),
 		MissingRequired: missingNames,
 	})
 	if err != nil {
@@ -217,6 +220,7 @@ func (o *sharedResolverOptions) promptMissingParams(
 		InitialValues: initialValues,
 		SchemaJSON:    schemaJSON,
 		NoColor:       o.CliParams != nil && o.CliParams.NoColor,
+		ShellDialect:  dialect,
 	})
 	if err != nil {
 		if errors.Is(err, kvx.ErrCancelled) {
@@ -243,27 +247,34 @@ func (o *sharedResolverOptions) paramPromptGate(allRawParams []string) kvx.Promp
 }
 
 func buildRunCommandPrefix(binaryName string, req runParamPromptRequest) string {
-	parts := []string{shellQuoteArg(binaryName), req.subcommand}
+	return buildRunCommandPrefixWithDialect(binaryName, req, shellquote.DialectAuto)
+}
+
+func buildRunCommandPrefixWithDialect(binaryName string, req runParamPromptRequest, dialect shellquote.Dialect) string {
+	quote := func(s string) string {
+		return shellQuoteArgWithDialect(s, dialect)
+	}
+	parts := []string{quote(binaryName), req.subcommand}
 	src := req.source
 	if src.Ref != "" && src.Ref != "-" {
 		switch src.Kind {
 		case source.KindLocalFile, source.KindAutoDiscover, source.KindUnknown:
-			parts = append(parts, "-f", shellQuoteArg(src.Ref))
+			parts = append(parts, "-f", quote(src.Ref))
 		case source.KindStdin:
 			// stdin source is never re-emitted as a file flag
 		case source.KindURL, source.KindRemoteRef, source.KindCatalogQualified, source.KindBareName:
 			if req.subcommand == "run resolver" || req.subcommand == "validate resolver" {
-				parts = append(parts, "-s", shellQuoteArg(src.Ref))
+				parts = append(parts, "-s", quote(src.Ref))
 			} else {
-				parts = append(parts, shellQuoteArg(src.Ref))
+				parts = append(parts, quote(src.Ref))
 			}
 		}
 	}
 	if src.Catalog != "" {
-		parts = append(parts, "--catalog", shellQuoteArg(src.Catalog))
+		parts = append(parts, "--catalog", quote(src.Catalog))
 	}
 	if src.Version != "" {
-		parts = append(parts, "--version", shellQuoteArg(src.Version))
+		parts = append(parts, "--version", quote(src.Version))
 	}
 	if req.dryRun {
 		parts = append(parts, "--dry-run")
@@ -271,7 +282,7 @@ func buildRunCommandPrefix(binaryName string, req runParamPromptRequest) string 
 	if req.snapshot {
 		parts = append(parts, "--snapshot")
 		if req.snapshotFile != "" {
-			parts = append(parts, "--snapshot-file", shellQuoteArg(req.snapshotFile))
+			parts = append(parts, "--snapshot-file", quote(req.snapshotFile))
 		}
 		if req.redact {
 			parts = append(parts, "--redact")
@@ -283,40 +294,26 @@ func buildRunCommandPrefix(binaryName string, req runParamPromptRequest) string 
 	if req.subcommand == "run action" {
 		for _, a := range req.actionNames {
 			if a != "" {
-				parts = append(parts, shellQuoteArg(a))
+				parts = append(parts, quote(a))
 			}
 		}
 	} else {
 		for _, a := range req.actionNames {
 			if a != "" {
-				parts = append(parts, "-a", shellQuoteArg(a))
+				parts = append(parts, "-a", quote(a))
 			}
 		}
 	}
 	if req.subcommand == "run resolver" || req.subcommand == "validate resolver" {
 		for _, r := range req.resolverNames {
 			if r != "" {
-				parts = append(parts, shellQuoteArg(r))
+				parts = append(parts, quote(r))
 			}
 		}
 	}
 	return strings.Join(parts, " ")
 }
 
-func shellQuoteArg(s string) string {
-	if s == "" {
-		return "''"
-	}
-	for _, r := range s {
-		if isSafeShellRune(r) {
-			continue
-		}
-		return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
-	}
-	return s
-}
-
-func isSafeShellRune(r rune) bool {
-	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
-		r == '-' || r == '_' || r == '.' || r == '/' || r == ':' || r == '@' || r == '='
+func shellQuoteArgWithDialect(s string, dialect shellquote.Dialect) string {
+	return shellquote.QuoteWithDialect(s, dialect)
 }

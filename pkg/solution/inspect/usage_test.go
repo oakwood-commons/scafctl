@@ -18,6 +18,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	provdetail "github.com/oakwood-commons/scafctl/pkg/provider/detail"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
+	"github.com/oakwood-commons/scafctl/pkg/shellquote"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 )
@@ -333,7 +334,7 @@ func TestBuildUsage_ShellQuotesValues(t *testing.T) {
 	usage, err := BuildUsage(context.Background(), sol, "solution.yaml", "scafctl")
 	require.NoError(t, err)
 	require.Len(t, usage.Actions, 1)
-	assert.Equal(t, "scafctl run solution -f ./solution.yaml -r mode='dry run'", usage.Actions[0].Command)
+	assert.Equal(t, "scafctl run solution -f ./solution.yaml -r "+shellquote.QuoteKeyValue("mode", "dry run"), usage.Actions[0].Command)
 }
 
 // #345 completeness: the usage view surfaces displayName, tags, links, and
@@ -574,8 +575,8 @@ func TestBuildUsage_AllActionsExplicitAndAlias(t *testing.T) {
 		WithPreRelease(true),
 	)
 	require.Len(t, scopedEntries, 2)
-	assert.Equal(t, "scafctl run solution scoped-app --catalog official --version '^1.0.0' --pre-release", scopedEntries[0].Command)
-	assert.Equal(t, "scafctl run action release -s scoped-app --catalog official --version '^1.0.0' --pre-release", scopedEntries[1].Command)
+	assert.Equal(t, `scafctl run solution scoped-app --catalog official --version "^1.0.0" --pre-release`, scopedEntries[0].Command)
+	assert.Equal(t, `scafctl run action release -s scoped-app --catalog official --version "^1.0.0" --pre-release`, scopedEntries[1].Command)
 
 	// Paths containing spaces, trailing whitespace, and URL query metacharacters
 	// are shell-quoted consistently across default, when-gated, and explicit actions.
@@ -606,25 +607,25 @@ func TestBuildUsage_AllActionsExplicitAndAlias(t *testing.T) {
 			name:        "relative path with spaces",
 			resolved:    "/workspace/task files/actions.yaml",
 			rawPath:     "task files/actions.yaml",
-			wantCheck:   "scafctl run solution -f './task files/actions.yaml'",
-			wantDeploy:  "scafctl run solution -f './task files/actions.yaml' -r mode=prod",
-			wantRelease: "scafctl run action release -f './task files/actions.yaml'",
+			wantCheck:   `scafctl run solution -f "./task files/actions.yaml"`,
+			wantDeploy:  `scafctl run solution -f "./task files/actions.yaml" -r mode=prod`,
+			wantRelease: `scafctl run action release -f "./task files/actions.yaml"`,
 		},
 		{
 			name:        "filename with trailing whitespace",
 			resolved:    "/tmp/actions.yaml ",
 			rawPath:     "/tmp/actions.yaml ",
-			wantCheck:   "scafctl run solution -f '/tmp/actions.yaml '",
-			wantDeploy:  "scafctl run solution -f '/tmp/actions.yaml ' -r mode=prod",
-			wantRelease: "scafctl run action release -f '/tmp/actions.yaml '",
+			wantCheck:   `scafctl run solution -f "/tmp/actions.yaml "`,
+			wantDeploy:  `scafctl run solution -f "/tmp/actions.yaml " -r mode=prod`,
+			wantRelease: `scafctl run action release -f "/tmp/actions.yaml "`,
 		},
 		{
 			name:        "URL with query metacharacters",
 			resolved:    "https://example.com/actions.yaml?a=1&b=2",
 			rawPath:     "https://example.com/actions.yaml?a=1&b=2",
-			wantCheck:   "scafctl run solution 'https://example.com/actions.yaml?a=1&b=2'",
-			wantDeploy:  "scafctl run solution 'https://example.com/actions.yaml?a=1&b=2' -r mode=prod",
-			wantRelease: "scafctl run action release -s 'https://example.com/actions.yaml?a=1&b=2'",
+			wantCheck:   `scafctl run solution "https://example.com/actions.yaml?a=1&b=2"`,
+			wantDeploy:  `scafctl run solution "https://example.com/actions.yaml?a=1&b=2" -r mode=prod`,
+			wantRelease: `scafctl run action release -s "https://example.com/actions.yaml?a=1&b=2"`,
 		},
 	} {
 		s := *mixedSol
@@ -1162,10 +1163,11 @@ spec:
 	}
 	assert.Empty(t, sol.Spec.Resolvers["env"].Name, "BuildUsage must not mutate caller's Resolver structs")
 
-	// Control characters in shellQuote are encoded with ANSI-C $'...' escapes so
-	// generated commands never contain raw ESC/control bytes or lose closing quotes.
-	assert.Equal(t, "$'hello\\x1bworld'", shellQuote("hello\x1bworld"))
-	assert.Equal(t, "$'line\\rbreak\\nnext\\ttab\\\\quote\\''", shellQuote("line\rbreak\nnext\ttab\\quote'"))
+	// Control characters are stripped before quoting so generated commands never
+	// contain raw ESC/control bytes or ANSI-C bash-only $'...' escapes.
+	assert.Equal(t, "helloworld", shellQuote("hello\x1bworld"))
+	assert.Equal(t, shellquote.Quote("line\rbreak\nnext\ttab\\quote'"), shellQuote("line\rbreak\nnext\ttab\\quote'"))
+	assert.NotContains(t, shellQuote("hello\x1bworld"), "\x1b")
 
 	// Source path ending in ESC combined with a shell-metacharacter gate value
 	// preserves balanced quoting on every generated command.
@@ -1187,9 +1189,9 @@ spec:
 	}
 	escUsage, err := BuildUsage(context.Background(), escGateSol, "/tmp/sol\x1b", "scafctl")
 	require.NoError(t, err)
-	assert.Equal(t, "scafctl run solution -f $'/tmp/sol\\x1b'", escUsage.Run)
+	assert.Equal(t, "scafctl run solution -f /tmp/sol", escUsage.Run)
 	require.Len(t, escUsage.Actions, 1)
-	assert.Equal(t, "scafctl run solution -f $'/tmp/sol\\x1b' -r mode='; printf CHECK; #'", escUsage.Actions[0].Command)
+	assert.Equal(t, "scafctl run solution -f /tmp/sol -r "+shellquote.QuoteKeyValue("mode", "; printf CHECK; #"), escUsage.Actions[0].Command)
 	assert.Equal(
 		t,
 		escUsage.Actions[0].Command,
@@ -1319,4 +1321,29 @@ func BenchmarkFormatParamDefault(b *testing.B) {
 			_, _ = FormatParamDefault(v)
 		}
 	}
+}
+
+func TestBuildUsageCardData_OmitsStandaloneNameAndVersion(t *testing.T) {
+	t.Parallel()
+
+	u := &UsageInfo{
+		Name:    "demo-app",
+		Version: "1.2.3",
+		Run:     "scafctl run solution demo-app",
+		Params: []ParamUsage{
+			{Name: "env", Type: "string", Required: true},
+		},
+		Actions: []ActionUsage{
+			{Name: "deploy", Description: "Deploy app", Command: "scafctl run solution demo-app"},
+		},
+	}
+
+	card := BuildUsageCardData(u)
+	assert.Equal(t, "demo-app (1.2.3)", card["title"])
+	_, hasName := card["name"]
+	_, hasVersion := card["version"]
+	assert.False(t, hasName, "standalone name key should be omitted so nested table Name columns stay visible")
+	assert.False(t, hasVersion, "standalone version key should be omitted because version is in title")
+	assert.NotEmpty(t, card["params"])
+	assert.NotEmpty(t, card["actions"])
 }

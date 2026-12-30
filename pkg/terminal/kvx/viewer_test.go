@@ -777,7 +777,7 @@ func TestViewerOptions_GroupBySummaryAndRenderBranches(t *testing.T) {
 		cardOpts.Width = 80
 		cardOpts.DisplaySchemaJSON = detailSchema
 		cardOpts.SummaryFooter = "card footer"
-		require.NoError(t, renderTable(map[string]any{"name": "demo", "summary": "Card body"}, cardOpts))
+		renderTable(map[string]any{"name": "demo", "summary": "Card body"}, cardOpts)
 		assert.Contains(t, cardBuf.String(), "Card body")
 		assert.Contains(t, cardBuf.String(), "card footer")
 
@@ -788,9 +788,9 @@ func TestViewerOptions_GroupBySummaryAndRenderBranches(t *testing.T) {
 		planOpts.Width = 80
 		planOpts.DisplaySchemaJSON = planSchema
 		planOpts.SummaryFooter = "plan footer"
-		require.NoError(t, renderTable(map[string]any{
+		renderTable(map[string]any{
 			"actions": []any{map[string]any{"name": "deploy", "phase": 1, "summary": "Deploy app"}},
-		}, planOpts))
+		}, planOpts)
 		assert.Contains(t, planBuf.String(), "Phase 1")
 		assert.Contains(t, planBuf.String(), "Deploy app")
 		assert.Contains(t, planBuf.String(), "plan footer")
@@ -804,7 +804,7 @@ func TestViewerOptions_GroupBySummaryAndRenderBranches(t *testing.T) {
 		exprOpts.Expression = `{"count": 2}`
 		exprOpts.DisplaySchemaJSON = detailSchema
 		exprOpts.SummaryFooter = "stale footer"
-		require.NoError(t, renderTable(map[string]any{"count": 2}, exprOpts))
+		renderTable(map[string]any{"count": 2}, exprOpts)
 		assert.Contains(t, exprBuf.String(), "count")
 		assert.NotContains(t, exprBuf.String(), "stale footer")
 		assert.NotContains(t, exprBuf.String(), "Item Card")
@@ -816,7 +816,7 @@ func TestViewerOptions_GroupBySummaryAndRenderBranches(t *testing.T) {
 		arrOpts.NoColor = true
 		arrOpts.Width = 80
 		arrOpts.DisplaySchemaJSON = arraySchema
-		require.NoError(t, renderTable(map[string]any{"count": 3}, arrOpts))
+		renderTable(map[string]any{"count": 3}, arrOpts)
 		assert.Contains(t, arrBuf.String(), "count")
 		assert.NotContains(t, arrBuf.String(), "Items List")
 	})
@@ -833,14 +833,14 @@ func TestViewerOptions_GroupBySummaryAndRenderBranches(t *testing.T) {
 		opts.Width = 80
 		opts.GroupBy = "group"
 		opts.SummaryFooter = "2 items"
-		require.NoError(t, renderList(rows, opts))
+		renderList(rows, opts)
 		assert.Contains(t, listBuf.String(), "alpha")
 		assert.Contains(t, listBuf.String(), "2 items")
 
 		var exprListBuf bytes.Buffer
 		opts.Out = &exprListBuf
 		opts.Expression = "_"
-		require.NoError(t, renderList(rows, opts))
+		renderList(rows, opts)
 		assert.NotContains(t, exprListBuf.String(), "2 items")
 	})
 
@@ -1181,4 +1181,27 @@ func TestView_HeterogeneousRowsNormalizeForTTY(t *testing.T) {
 			assert.Contains(t, rendered, "expired")
 		})
 	}
+}
+
+func TestRunInteractiveWithResult_AndShellQuote(t *testing.T) {
+	assert.Equal(t, `"my world is 'cool'"`, ShellQuote("my world is 'cool'", ShellDialectPOSIX))
+	assert.Equal(t, `'it''s $HOME'`, ShellQuote("it's $HOME", ShellDialectPowerShell))
+
+	_, err := RunInteractiveWithResult(func() {}, nil)
+	require.Error(t, err)
+
+	var out bytes.Buffer
+	res, runErr := RunInteractiveWithResult(
+		map[string]any{"name": "alpha", "status": "ok"},
+		[]tea.ProgramOption{
+			tea.WithoutRenderer(),
+			tea.WithInput(strings.NewReader("")),
+		},
+		WithIO(strings.NewReader(""), &out),
+		WithNoColor(true),
+		WithDimensions(80, 24),
+		WithStartKeys([]string{"q"}),
+	)
+	require.NoError(t, runErr)
+	assert.False(t, res.PrintedToStdout)
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
+	"github.com/oakwood-commons/scafctl/pkg/shellquote"
 )
 
 // SetFormValues holds parsed values submitted from the interactive 'secrets set -i' form.
@@ -26,8 +27,9 @@ type SetFormValues struct {
 // interactive 'secrets set -i' form's commandPrefix so copied commands emit
 // valid repeated --tag arguments.
 type SetFormOptions struct {
-	ExtraTags []string
-	ClearTags bool
+	ExtraTags    []string
+	ClearTags    bool
+	ShellDialect shellquote.Dialect
 }
 
 // SetFormSchema returns the JSON Schema with x-kvx-form extensions used by
@@ -46,13 +48,14 @@ func SetFormSchemaWithOptions(binaryName string, opts SetFormOptions) ([]byte, e
 		binaryName = settings.CliBinaryName
 	}
 
-	prefixParts := []string{posixShellQuote(binaryName), "secrets", "set"}
+	dialect := shellquote.ResolveDialect(opts.ShellDialect)
+	prefixParts := []string{shellquote.QuoteWithDialect(binaryName, dialect), "secrets", "set"}
 	if opts.ClearTags {
 		prefixParts = append(prefixParts, "--clear-tags")
 	}
 	for _, t := range opts.ExtraTags {
 		if trimmed := strings.TrimSpace(t); trimmed != "" {
-			prefixParts = append(prefixParts, "--tag", posixShellQuote(trimmed))
+			prefixParts = append(prefixParts, "--tag", shellquote.QuoteWithDialect(trimmed, dialect))
 		}
 	}
 
@@ -73,6 +76,7 @@ func SetFormSchemaWithOptions(binaryName string, opts SetFormOptions) ([]byte, e
 			"target":        "secrets-set",
 			"commandPrefix": strings.Join(prefixParts, " "),
 			"argStyle":      tui.FormArgStyleFlags,
+			"shellDialect":  string(dialect),
 			"fieldOrder":    []string{"name", "value", "description", "tag", "overwrite"},
 		},
 		"properties": map[string]any{
@@ -175,18 +179,4 @@ func extractFormTags(v any) []string {
 	default:
 		return nil
 	}
-}
-
-func posixShellQuote(s string) string {
-	if s == "" {
-		return "''"
-	}
-	for _, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
-			r == '-' || r == '_' || r == '.' || r == '/' || r == ':' || r == '@' || r == '=' {
-			continue
-		}
-		return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
-	}
-	return s
 }

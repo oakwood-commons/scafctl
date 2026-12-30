@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/oakwood-commons/kvx/pkg/tui"
+	"github.com/oakwood-commons/scafctl/pkg/shellquote"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -158,18 +159,34 @@ func TestBuildCommandFormSchemaAndCollectInteractiveCommands(t *testing.T) {
 		assert.Equal(t, "stringslice", props["tag"].(map[string]any)["x-flag-type"])
 
 		formatted := FormatCommandFromFormValues(solCmd, map[string]any{
-			"file":      []string{"a.yaml", "path with space/b.yaml"},
+			"file":      []string{"a.yaml", "path with  two spaces/b.yaml"},
 			"tag":       []string{"ci", "prod"},
 			"dry-run":   true,
 			"cwd":       "/work/dir",
 			"api-token": "super-secret",
 		})
-		assert.Contains(t, formatted, "--file a.yaml --file 'path with space/b.yaml'")
+		assert.Contains(t, formatted, `--file a.yaml --file "path with  two spaces/b.yaml"`)
 		assert.NotContains(t, formatted, "a.yaml,path")
-		assert.Contains(t, formatted, "--tag ci,prod")
+		assert.Contains(t, formatted, "--tag "+shellquote.Quote("ci,prod"))
 		assert.Contains(t, formatted, "--dry-run")
 		assert.Contains(t, formatted, "--cwd /work/dir")
-		assert.Contains(t, formatted, "--api-token "+maskedSecretPlaceholder)
+		assert.Contains(t, formatted, "--api-token '"+maskedSecretPlaceholder+"'")
 		assert.NotContains(t, formatted, "super-secret")
+
+		formatter := BuildCommandFormFormatter(solCmd)
+		require.NotNil(t, formatter)
+		posixCmd := formatter.FormatCommandWithDialect(map[string]any{
+			"file": []string{"my world is 'cool'", "it's $HOME"},
+			"tag":  []string{"ci", "prod"},
+		}, shellquote.DialectPOSIX)
+		assert.Contains(t, posixCmd, `--file "my world is 'cool'" --file 'it'\''s $HOME'`)
+		assert.Contains(t, posixCmd, `--tag ci,prod`)
+
+		pwshCmd := formatter.FormatCommandWithDialect(map[string]any{
+			"file": []string{"my world is 'cool'", "it's $HOME"},
+			"tag":  []string{"ci", "prod"},
+		}, shellquote.DialectPowerShell)
+		assert.Contains(t, pwshCmd, `--file "my world is 'cool'" --file 'it''s $HOME'`)
+		assert.Contains(t, pwshCmd, `--tag "ci,prod"`)
 	})
 }

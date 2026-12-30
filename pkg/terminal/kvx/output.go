@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/oakwood-commons/kvx/pkg/core"
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
@@ -408,6 +409,12 @@ type OutputOptions struct {
 	// StartKeys supplies scripted keystrokes for interactive snapshot tests.
 	StartKeys []string `json:"-" yaml:"-"`
 
+	// ProgramOptions appends custom Bubble Tea program options for interactive runs.
+	ProgramOptions []tea.ProgramOption `json:"-" yaml:"-"`
+
+	// ShellDialect configures the target shell quoting dialect for x-kvx-form commands.
+	ShellDialect tui.ShellDialect `json:"-" yaml:"-"`
+
 	// ColumnarMode controls when arrays of objects render as multi-column tables.
 	// Valid values: "auto" (default), "always", "never".
 	// Use "always" when the data is intentionally multi-column regardless of key homogeneity.
@@ -578,6 +585,18 @@ func WithOutputStartKeys(keys []string) OutputOption {
 	return func(o *OutputOptions) { o.StartKeys = keys }
 }
 
+// WithOutputProgramOptions appends Bubble Tea program options for interactive runs.
+func WithOutputProgramOptions(opts ...tea.ProgramOption) OutputOption {
+	return func(o *OutputOptions) {
+		o.ProgramOptions = append(o.ProgramOptions, opts...)
+	}
+}
+
+// WithOutputShellDialect sets the shell quoting dialect for x-kvx-form commands.
+func WithOutputShellDialect(dialect tui.ShellDialect) OutputOption {
+	return func(o *OutputOptions) { o.ShellDialect = dialect }
+}
+
 // WithOutputColumnarMode controls when arrays of objects render as multi-column tables.
 // Valid values: tui.ColumnarModeAuto ("auto"), tui.ColumnarModeAlways ("always"),
 // tui.ColumnarModeNever ("never"). Use "always" when data is intentionally multi-column
@@ -638,28 +657,35 @@ func (o *OutputOptions) Snapshot(data any) (string, error) {
 // It handles automatic fallback to plain text when output is piped,
 // CEL expression filtering, and interactive TUI mode.
 func (o *OutputOptions) Write(data any) error {
+	_, err := o.WriteWithResult(data)
+	return err
+}
+
+// WriteWithResult outputs data in the configured format with kvx support and
+// returns interactive session exit metadata (such as PrintedToStdout).
+func (o *OutputOptions) WriteWithResult(data any) (RunResult, error) {
 	// Quiet mode: no output
 	if o.Format == OutputFormatQuiet {
-		return nil
+		return RunResult{}, nil
 	}
 
 	// Test generation is handled at the command level before reaching kvx.
 	// If it reaches here, the command does not implement test output support.
 	if o.Format == OutputFormatTest {
-		return fmt.Errorf("output format %q is not supported by this command; supported formats: %s", OutputFormatTest, strings.Join(BaseOutputFormats(), ", "))
+		return RunResult{}, fmt.Errorf("output format %q is not supported by this command; supported formats: %s", OutputFormatTest, strings.Join(BaseOutputFormats(), ", "))
 	}
 
 	// Guard against nil IOStreams/Out from direct embedder or test calls.
 	if o.IOStreams == nil || o.IOStreams.Out == nil {
 		if o.Interactive {
-			return fmt.Errorf("%w; use -o json or -o yaml for piped output", ErrNonInteractive)
+			return RunResult{}, fmt.Errorf("%w; use -o json or -o yaml for piped output", ErrNonInteractive)
 		}
-		return nil
+		return RunResult{}, nil
 	}
 
 	// Text format: plain ASCII table, works in any context.
 	if o.Format == OutputFormatText {
-		return o.writeText(data)
+		return RunResult{}, o.writeText(data)
 	}
 
 	// Determine if we should use kvx visual output
@@ -672,13 +698,13 @@ func (o *OutputOptions) Write(data any) error {
 	if useKvx && o.Format != OutputFormatTree && o.Format != OutputFormatCard && o.Format != OutputFormatGraph && !o.Interactive && len(o.Where) == 0 && o.Expression == "" {
 		if val, ok := scalarValue(data); ok {
 			fmt.Fprintln(o.IOStreams.Out, val)
-			return nil
+			return RunResult{}, nil
 		}
 		if elems, ok := scalarSliceElements(data); ok {
 			for _, elem := range elems {
 				fmt.Fprintln(o.IOStreams.Out, elem)
 			}
-			return nil
+			return RunResult{}, nil
 		}
 	}
 
@@ -693,25 +719,25 @@ func (o *OutputOptions) Write(data any) error {
 	}
 
 	// For structured formats (json/yaml), apply expression filter if provided
-	return o.writeStructured(data)
+	return RunResult{}, o.writeStructured(data)
 }
 
 // writeKvx handles table and interactive output using kvx.
-func (o *OutputOptions) writeKvx(data any) error {
+func (o *OutputOptions) writeKvx(data any) (RunResult, error) {
 	// Tree, mermaid, card, and graph are static formats that render regardless of TTY
 	// when not in interactive mode. Interactive mode and table/list/auto require a terminal.
 	isTTYRequired := o.Interactive || (o.Format != OutputFormatTree && o.Format != OutputFormatMermaid && o.Format != OutputFormatCard && o.Format != OutputFormatGraph)
 
 	// Check terminal requirement for table/interactive output
-	if isTTYRequired && !IsTerminal(o.IOStreams.Out) {
+	if isTTYRequired && len(o.ProgramOptions) == 0 && !IsTerminal(o.IOStreams.Out) {
 		// Interactive mode always requires a terminal.
 		if o.Interactive {
-			return fmt.Errorf("%w; use -o json or -o yaml for piped output", ErrNonInteractive)
+			return RunResult{}, fmt.Errorf("%w; use -o json or -o yaml for piped output", ErrNonInteractive)
 		}
 		// Fall back to plain text / non-TTY rendering when piped.
 		// Preserve o.Format so auto mode can still choose trees/cards/plans while
 		// explicit -o table forces a plain ASCII table.
-		return o.writeText(data)
+		return RunResult{}, o.writeText(data)
 	}
 
 	// Build kvx options
@@ -741,7 +767,7 @@ func (o *OutputOptions) writeKvx(data any) error {
 		// upstream and should not reach here, but are listed for exhaustiveness.
 	}
 
-	return View(data, kvxOpts...)
+	return ViewWithResult(data, kvxOpts...)
 }
 
 // buildViewerOptions converts OutputOptions fields into viewer Option slice.
@@ -813,6 +839,12 @@ func (o *OutputOptions) buildViewerOptions() []Option {
 	}
 	if len(o.StartKeys) > 0 {
 		kvxOpts = append(kvxOpts, WithStartKeys(o.StartKeys))
+	}
+	if len(o.ProgramOptions) > 0 {
+		kvxOpts = append(kvxOpts, WithProgramOptions(o.ProgramOptions...))
+	}
+	if o.ShellDialect != "" {
+		kvxOpts = append(kvxOpts, WithShellDialect(o.ShellDialect))
 	}
 	if o.ColumnarMode != "" {
 		kvxOpts = append(kvxOpts, WithColumnarMode(o.ColumnarMode))

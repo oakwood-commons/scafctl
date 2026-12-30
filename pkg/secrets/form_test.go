@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/oakwood-commons/kvx/pkg/tui"
 	"github.com/oakwood-commons/scafctl/pkg/secrets"
+	"github.com/oakwood-commons/scafctl/pkg/shellquote"
 	skvx "github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -73,7 +74,7 @@ func TestSetFormSchema_AndResizeSnapshots(t *testing.T) {
 		require.NotNil(t, res)
 		assert.True(t, res.Submitted)
 		assert.NotContains(t, res.Command, "top-secret-val")
-		assert.Contains(t, res.Command, "--tag 'note=a,b'")
+		assert.Contains(t, res.Command, "--tag "+shellquote.QuoteWithDialect("note=a,b", shellquote.DetectDialect()))
 
 		parsed := secrets.ParseSetFormValues(res.Values)
 		assert.Equal(t, "api-token", parsed.Name)
@@ -88,17 +89,32 @@ func TestSetFormSchema_AndResizeSnapshots(t *testing.T) {
 func TestSetFormSchemaWithOptions_RepeatedTagsInCommandPrefix(t *testing.T) {
 	t.Parallel()
 
-	schemaJSON, err := secrets.SetFormSchemaWithOptions("mycli", secrets.SetFormOptions{
-		ExtraTags: []string{"env=prod", "note=a,b"},
-		ClearTags: true,
+	posixRaw, err := secrets.SetFormSchemaWithOptions("mycli", secrets.SetFormOptions{
+		ExtraTags:    []string{"env=prod", "my world is 'cool'"},
+		ClearTags:    true,
+		ShellDialect: shellquote.DialectPOSIX,
 	})
 	require.NoError(t, err)
 
-	_, ds, err := tui.ParseSchemaWithDisplay(schemaJSON)
+	_, posixDS, err := tui.ParseSchemaWithDisplay(posixRaw)
 	require.NoError(t, err)
-	require.NotNil(t, ds)
-	require.NotNil(t, ds.Form)
-	assert.Equal(t, "mycli secrets set --clear-tags --tag env=prod --tag 'note=a,b'", ds.Form.CommandPrefix)
+	require.NotNil(t, posixDS)
+	require.NotNil(t, posixDS.Form)
+	assert.Equal(t, `mycli secrets set --clear-tags --tag "env=prod" --tag "my world is 'cool'"`, posixDS.Form.CommandPrefix)
+
+	psRaw, err := secrets.SetFormSchemaWithOptions("mycli", secrets.SetFormOptions{
+		ExtraTags:    []string{"env=prod", "note=a,b", "it's"},
+		ClearTags:    true,
+		ShellDialect: shellquote.DialectPowerShell,
+	})
+	require.NoError(t, err)
+
+	_, psDS, err := tui.ParseSchemaWithDisplay(psRaw)
+	require.NoError(t, err)
+	require.NotNil(t, psDS)
+	require.NotNil(t, psDS.Form)
+	assert.Equal(t, `mycli secrets set --clear-tags --tag "env=prod" --tag "note=a,b" --tag "it's"`, psDS.Form.CommandPrefix)
+	assert.Equal(t, tui.ShellDialectPowerShell, psDS.Form.ShellDialect)
 }
 
 func BenchmarkSetFormSchema(b *testing.B) {

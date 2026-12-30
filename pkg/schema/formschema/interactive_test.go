@@ -302,6 +302,7 @@ func TestBuildRunFormSchema_AndResizeSnapshots(t *testing.T) {
 		Description:     "Fill missing parameters",
 		Target:          "deploy-app",
 		CommandPrefix:   "mycli run solution -f deploy.yaml",
+		ShellDialect:    "powershell",
 		MissingRequired: []string{"apiToken"},
 	})
 	require.NoError(t, err)
@@ -311,6 +312,7 @@ func TestBuildRunFormSchema_AndResizeSnapshots(t *testing.T) {
 	require.NotNil(t, ds)
 	require.NotNil(t, ds.Form)
 	assert.Equal(t, "mycli run solution -f deploy.yaml", ds.Form.CommandPrefix)
+	assert.Equal(t, tui.ShellDialectPowerShell, ds.Form.ShellDialect)
 	assert.Equal(t, tui.FormArgStylePositionalKV, ds.Form.ArgStyle)
 	require.Len(t, ds.Form.Fields, 4)
 	// Missing required parameter comes first.

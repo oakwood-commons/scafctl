@@ -4,16 +4,23 @@
 package examples
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"os"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/oakwood-commons/kvx/pkg/tui"
+	"github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	exampleslib "github.com/oakwood-commons/scafctl/pkg/examples"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
+	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -252,4 +259,86 @@ func TestExamplesSchema_SplitPreviewLiveYAML(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, wideSnap, items[0].DisplayName)
 	assert.Contains(t, wideSnap, "apiVersion:")
+}
+
+func TestCommandExamples_InteractiveTipSuppressionAndDetailPrint(t *testing.T) {
+	t.Run("interactive exit with q suppresses Tip footer", func(t *testing.T) {
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		outBuf := &bytes.Buffer{}
+		errBuf := &bytes.Buffer{}
+		ioStreams := terminal.NewIOStreams(io.NopCloser(bytes.NewReader(nil)), outBuf, errBuf, false)
+		w := writer.New(ioStreams, cliParams)
+		ctx := writer.WithWriter(context.Background(), w)
+
+		opts := &Options{
+			IOStreams:      ioStreams,
+			CliParams:      cliParams,
+			KvxOutputFlags: flags.KvxOutputFlags{Interactive: true},
+			startKeys:      []string{"<Enter>", "q"},
+			programOptions: []tea.ProgramOption{
+				tea.WithoutRenderer(),
+				tea.WithInput(bytes.NewReader(nil)),
+				tea.WithWindowSize(100, 28),
+			},
+		}
+
+		require.NoError(t, opts.runList(ctx))
+		assert.Empty(t, outBuf.String())
+		assert.NotContains(t, errBuf.String(), "Tip:")
+	})
+
+	t.Run("interactive p inside detail view emits x-kvx-detail card without Tip footer", func(t *testing.T) {
+		origStdout := os.Stdout
+		r, pipeW, err := os.Pipe()
+		require.NoError(t, err)
+		os.Stdout = pipeW
+		t.Cleanup(func() {
+			os.Stdout = origStdout
+			_ = pipeW.Close()
+			_ = r.Close()
+		})
+
+		capturedCh := make(chan []byte, 1)
+		readErrCh := make(chan error, 1)
+		go func() {
+			b, rErr := io.ReadAll(r)
+			capturedCh <- b
+			readErrCh <- rErr
+		}()
+
+		cliParams := settings.NewCliParams()
+		cliParams.NoColor = true
+		outBuf := &bytes.Buffer{}
+		errBuf := &bytes.Buffer{}
+		ioStreams := terminal.NewIOStreams(io.NopCloser(bytes.NewReader(nil)), outBuf, errBuf, false)
+		w := writer.New(ioStreams, cliParams)
+		ctx := writer.WithWriter(context.Background(), w)
+
+		opts := &Options{
+			IOStreams:      ioStreams,
+			CliParams:      cliParams,
+			KvxOutputFlags: flags.KvxOutputFlags{Interactive: true},
+			startKeys:      []string{"<Enter>", "p"},
+			programOptions: []tea.ProgramOption{
+				tea.WithoutRenderer(),
+				tea.WithInput(bytes.NewReader(nil)),
+				tea.WithWindowSize(100, 28),
+			},
+		}
+
+		runErr := opts.runList(ctx)
+		require.NoError(t, pipeW.Close())
+		captured := <-capturedCh
+		readErr := <-readErrCh
+		require.NoError(t, readErr)
+
+		require.NoError(t, runErr)
+		assert.NotContains(t, errBuf.String(), "Tip:")
+		got := string(captured)
+		assert.Contains(t, got, "Description")
+		assert.Contains(t, got, "Solution")
+		assert.Contains(t, got, "apiVersion: scafctl.io/v1")
+		assert.NotContains(t, got, `\n`)
+	})
 }
