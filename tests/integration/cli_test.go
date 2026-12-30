@@ -11219,9 +11219,11 @@ func TestIntegration_BundleDiff_SameVersion(t *testing.T) {
 	t.Logf("stderr: %s", stderr)
 	assert.Equal(t, 0, exitCode)
 	assert.Contains(t, stdout, "Diff (bundle):")
-	// Both builds share identical structure (only the version label differs), so
-	// shared resolvers/actions must not be reported as modified.
-	assert.Contains(t, stdout, "No differences found.")
+	// Both builds share identical resolvers (only the stamped version changed),
+	// so metadata.version is reported while shared resolvers are not marked modified.
+	assert.Contains(t, stdout, "metadata.version")
+	assert.Contains(t, stdout, "Summary: 1 change")
+	assert.NotContains(t, stdout, "spec.resolvers")
 }
 
 func TestIntegration_BuildSolution_NestedBundle(t *testing.T) {

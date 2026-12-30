@@ -1,15 +1,15 @@
-# soldiff — Solution Structural Comparison
+# soldiff -- Solution Structural Comparison
 
-Package `soldiff` provides structural comparison of two scafctl solutions, producing a detailed diff of metadata, resolver, action, and testing changes.
+Package `soldiff` provides structural comparison of two scafctl solutions, producing a detailed diff of metadata, resolver, call, function, action, workflow output, and testing changes.
 
 ## Features
 
-- **Structural diff** — Compares `metadata`, `spec.resolvers`, `spec.workflow.actions`, `spec.workflow.finally`, and `spec.testing.cases` sections
-- **Change classification** — Each difference is typed as `added`, `removed`, or `changed`
-- **Deterministic output** — Changes are sorted by field path for stable, reproducible results
-- **File-based comparison** — `CompareFiles` loads and compares solutions from disk
-- **In-memory comparison** — `Compare` works directly with `*solution.Solution` values
-- **Summary counts** — `Result.Summary` provides aggregate totals by change type
+- **Structural diff** -- Compares `metadata`, `spec.resolvers`, `spec.calls`, `spec.functions`, `spec.workflow.actions`, `spec.workflow.finally`, `spec.workflow.outputs`, `spec.testing.config`, and `spec.testing.cases` sections
+- **Change classification** -- Each difference is typed as `added`, `removed`, or `changed` with structured `OldValue` and `NewValue` payloads
+- **Deterministic output** -- Changes are sorted by field path for stable, reproducible results
+- **File-based comparison** -- `CompareFiles` loads and compares solutions from disk
+- **In-memory comparison** -- `Compare` works directly with `*solution.Solution` values
+- **Summary counts** -- `Result.Summary` provides aggregate totals by change type
 
 ## API
 
@@ -50,7 +50,7 @@ Compares two in-memory solutions structurally. Returns a `Result` with all chang
 ```go
 result := soldiff.Compare(solutionA, solutionB)
 for _, c := range result.Changes {
-    fmt.Printf("%s %s: %v → %v\n", c.Type, c.Field, c.OldValue, c.NewValue)
+    fmt.Printf("%s %s: %v -> %v\n", c.Type, c.Field, c.OldValue, c.NewValue)
 }
 ```
 
@@ -72,12 +72,15 @@ fmt.Printf("Total changes: %d (added: %d, removed: %d, changed: %d)\n",
 | Section | Fields Compared |
 |---------|----------------|
 | `metadata` | `name`, `description`, `version` |
-| `spec.resolvers.<name>` | Existence (added/removed), `type`, `description`, primary provider |
-| `spec.workflow.actions.<name>` | Existence, `provider`, `description` |
-| `spec.workflow.finally.<name>` | Existence |
-| `spec.workflow` | Added/removed as a whole section |
-| `spec.testing.cases.<name>` | Existence |
-| `spec.testing` | Added/removed as a whole section |
+| `spec.resolvers.<name>` | Existence (`OldValue`/`NewValue`), `type`, `description`, `provider`, `sensitive`, `internal`, `explicit`, `immutable`, `persist`, and deep nested fields (`inputs`, `dependsOn`, `when`, `resolve`, `transform`, `validate`, `forEach`, `continueOnError`, `messages`) |
+| `spec.calls.<name>` | Existence (`OldValue`/`NewValue`), `provider`, `description`, `dedup`, `args`, `inputs` |
+| `spec.functions.<name>` | Existence (`OldValue`/`NewValue`), `description`, `params`, `cel`, `template` |
+| `spec.workflow.actions.<name>` | Existence (`OldValue`/`NewValue`), `provider`, `description`, `sensitive`, `explicit`, `internal`, and deep nested fields (`inputs`, `dependsOn`, `when`, `continueOnError`, `retry`, `forEach`, `resultSchema`) |
+| `spec.workflow.finally.<name>` | Existence (`OldValue`/`NewValue`), plus full action field comparison |
+| `spec.workflow.outputs.<name>` | Existence (`OldValue`/`NewValue`), `description`, `sensitive`, `value` |
+| `spec.workflow` | Added/removed as a whole section (`OldValue`/`NewValue`), plus `env`, `defaultOutputDir`, `resultSchemaMode` |
+| `spec.testing.cases.<name>` | Existence (`OldValue`/`NewValue`), `description`, `expectFailure`, and deep nested fields (`command`, `args`, `assertions`, `tags`, `env`, `files`, `mocks`, `snapshot`) |
+| `spec.testing` | Added/removed as a whole section (`OldValue`/`NewValue`), plus `config` (`env`, `files`, `setup`, `cleanup`, `services`, `skipBuiltins`) |
 
 ## CLI Usage
 

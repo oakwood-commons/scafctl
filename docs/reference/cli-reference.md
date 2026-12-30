@@ -3529,10 +3529,10 @@ enabling informed upgrade decisions and change auditing.
 Compares:
 
 ```text
-- Solution YAML (resolvers added/removed/modified, actions changed)
-- Bundled files (files added/removed/modified)
-- Vendored dependencies (added/removed/upgraded)
-- Plugin dependencies (version or defaults changed)
+- Solution YAML (metadata, resolvers, calls, functions, actions, outputs, testing)
+- Bundled files (UTF-8 file previews, binary size summaries, added/removed/modified)
+- Vendored dependencies (added/removed/upgraded versions)
+- Plugin dependencies (version or kind changed)
 ```
 
 Examples:
@@ -3540,6 +3540,9 @@ Examples:
 ```text
 # Compare two versions
 scafctl diff bundle my-solution@1.0.0 my-solution@2.0.0
+
+# Interactive side-by-side diff TUI
+scafctl diff bundle my-solution@1.0.0 my-solution@2.0.0 -i
 
 # Show only file changes
 scafctl diff bundle my-solution@1.0.0 my-solution@2.0.0 --files-only

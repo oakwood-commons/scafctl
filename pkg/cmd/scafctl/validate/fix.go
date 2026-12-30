@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -61,8 +62,8 @@ func RunSolutionFix(ctx context.Context, opts *SolutionOptions) error {
 	}
 	if opts.Diff {
 		kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags)
-		if kvx.IsStructuredFormat(kvxOpts.Format) {
-			return failFix(ctx, opts, exitcode.InvalidInput, fmt.Errorf("--diff cannot be combined with structured output format %q", opts.KvxOutputFlags.Output))
+		if kvx.IsStructuredFormat(kvxOpts.Format) || kvxOpts.Format == kvx.OutputFormatTest {
+			return failFix(ctx, opts, exitcode.InvalidInput, fmt.Errorf("--diff cannot be combined with output format %q", opts.KvxOutputFlags.Output))
 		}
 	}
 
@@ -140,6 +141,20 @@ func RunSolutionFix(ctx context.Context, opts *SolutionOptions) error {
 	isQuiet := opts.isQuietOutput()
 
 	if opts.Diff {
+		if opts.KvxOutputFlags.Interactive {
+			if !isQuiet {
+				report := buildSingleFixDiffReport(resolvedPath, raw, plan)
+				if renderErr := renderInteractiveFixDiff(ctx, opts, report); renderErr != nil {
+					return renderErr
+				}
+				reportFixOutcomes(w, plan, true)
+			}
+			if pendingErr := pendingFixesExit(plan); pendingErr != nil {
+				return pendingErr
+			}
+			return checkResidualFailure(ctx, opts, plan.NewContent, registry)
+		}
+
 		diff, derr := plan.UnifiedDiff(resolvedPath, raw)
 		if derr != nil {
 			return failFix(ctx, opts, exitcode.GeneralError, fmt.Errorf("failed to render diff: %w", derr))
@@ -280,16 +295,22 @@ func runSolutionFixBatch(ctx context.Context, opts *SolutionOptions, expanded *p
 	w := writer.FromContext(ctx)
 	write := opts.Fix && !opts.Diff
 	isQuiet := opts.isQuietOutput()
+	registry := defaultRegistry(ctx)
+
+	if opts.Diff && opts.KvxOutputFlags.Interactive && !isQuiet &&
+		(opts.IOStreams == nil || !kvx.IsTerminal(opts.IOStreams.Out)) {
+		return renderInteractiveFixDiff(ctx, opts, nil)
+	}
 
 	res, err := pkglint.FixBatch(
 		ctx,
 		expanded,
 		pkglint.BatchFixConfig{
 			Write:       write,
-			Diff:        opts.Diff,
+			Diff:        opts.Diff && !opts.KvxOutputFlags.Interactive,
 			MinSeverity: opts.Severity,
 		},
-		defaultRegistry(ctx),
+		registry,
 		opts.lintOptions(ctx)...,
 	)
 	if err != nil {
@@ -300,19 +321,28 @@ func runSolutionFixBatch(ctx context.Context, opts *SolutionOptions, expanded *p
 		return failFix(ctx, opts, code, err)
 	}
 
+	if opts.Diff && opts.KvxOutputFlags.Interactive {
+		if !isQuiet {
+			report, repErr := buildBatchFixDiffReport(expanded, registry)
+			if repErr != nil {
+				return failFix(ctx, opts, exitcode.GeneralError, repErr)
+			}
+			if renderErr := renderInteractiveFixDiff(ctx, opts, report); renderErr != nil {
+				return renderErr
+			}
+			emitBatchFixSummary(w, res, write)
+		}
+		if res.AnyChanged {
+			return exitcode.WithCode(errors.New("fixable findings remain; re-run with --fix to apply"), exitcode.ValidationFailed)
+		}
+		return batchResultFailure(res.Residual, opts.Strict)
+	}
+
 	if w != nil && !isQuiet {
 		for _, diff := range res.Diffs {
 			w.Data(diff)
 		}
-		if res.TotalApplied == 0 && res.TotalSkipped == 0 {
-			w.SuccessStderr("No auto-fixable findings.")
-		} else {
-			summaryVerb := "Fixed"
-			if !write {
-				summaryVerb = "Would fix"
-			}
-			w.PlainStderr(fmt.Sprintf("%s %d finding(s); %d skipped across %d file(s).", summaryVerb, res.TotalApplied, res.TotalSkipped, res.FileCount))
-		}
+		emitBatchFixSummary(w, res, write)
 	}
 
 	if opts.Diff {
@@ -334,6 +364,107 @@ func runSolutionFixBatch(ctx context.Context, opts *SolutionOptions, expanded *p
 	}
 	if !write && res.AnyChanged {
 		return exitcode.WithCode(errors.New("fixable findings remain; re-run with --fix to apply"), exitcode.ValidationFailed)
+	}
+	return nil
+}
+
+func emitBatchFixSummary(w *writer.Writer, res *pkglint.BatchFixResult, write bool) {
+	if w == nil || res == nil {
+		return
+	}
+	if res.TotalApplied == 0 && res.TotalSkipped == 0 {
+		w.SuccessStderr("No auto-fixable findings.")
+		return
+	}
+	summaryVerb := "Fixed"
+	if !write {
+		summaryVerb = "Would fix"
+	}
+	w.PlainStderr(fmt.Sprintf("%s %d finding(s); %d skipped across %d file(s).", summaryVerb, res.TotalApplied, res.TotalSkipped, res.FileCount))
+}
+
+func buildSingleFixDiffReport(displayPath string, raw []byte, plan *pkglint.FixPlan) *kvx.DiffReport {
+	slashPath := filepath.ToSlash(displayPath)
+	r := kvx.NewDiffReport("fix", slashPath, slashPath)
+	if plan != nil && plan.Changed {
+		r.Add(kvx.DiffEntry{
+			Path:   slashPath,
+			Kind:   kvx.DiffChangeModified,
+			Before: string(raw),
+			After:  string(plan.NewContent),
+			Detail: summarizeAppliedOutcomes(plan),
+		})
+	}
+	return r
+}
+
+func buildBatchFixDiffReport(expanded *pkglint.ExpandedTargets, registry *provider.Registry) (*kvx.DiffReport, error) {
+	r := kvx.NewDiffReport("fix", "before", "after")
+	if expanded == nil {
+		return r, nil
+	}
+	for _, absPath := range expanded.Files {
+		disp := expanded.DisplayPaths[absPath]
+		if disp == "" {
+			disp = absPath
+		}
+		slashDisp := filepath.ToSlash(disp)
+		raw, readErr := fs.ReadFileConfined(absPath)
+		if readErr != nil {
+			return nil, fmt.Errorf("failed to read %s: %w", disp, readErr)
+		}
+		plan, planErr := pkglint.ComputeFixPlan(raw, absPath, registry)
+		if planErr != nil {
+			return nil, fmt.Errorf("failed to compute fixes for %s: %w", disp, planErr)
+		}
+		if plan.Changed {
+			r.Add(kvx.DiffEntry{
+				Path:   slashDisp,
+				Kind:   kvx.DiffChangeModified,
+				Before: string(raw),
+				After:  string(plan.NewContent),
+				Detail: summarizeAppliedOutcomes(plan),
+			})
+		}
+	}
+	return r, nil
+}
+
+func summarizeAppliedOutcomes(plan *pkglint.FixPlan) string {
+	if plan == nil {
+		return ""
+	}
+	applied := plan.AppliedCount()
+	if applied == 0 {
+		return ""
+	}
+	if applied == 1 {
+		for _, o := range plan.Outcomes {
+			if o.Applied {
+				return fmt.Sprintf("%s: %s", o.RuleName, o.Detail)
+			}
+		}
+	}
+	return fmt.Sprintf("%d fixes applied", applied)
+}
+
+func renderInteractiveFixDiff(ctx context.Context, opts *SolutionOptions, report *kvx.DiffReport) error {
+	if report == nil {
+		report = kvx.NewDiffReport("fix", "", "")
+	}
+	kvxOpts := flags.ToKvxOutputOptions(&opts.KvxOutputFlags,
+		kvx.WithIOStreams(opts.IOStreams),
+		kvx.WithOutputContext(ctx),
+		kvx.WithOutputNoColor(opts.noColor()),
+		kvx.WithOutputAppName(opts.appName()),
+		kvx.WithOutputDisplaySchema(kvx.DefaultDiffDisplaySchema()),
+	)
+	if kvxOpts.Format == kvx.OutputFormatText {
+		kvxOpts.Format = kvx.OutputFormatAuto
+	}
+	if err := kvxOpts.Write(report); err != nil {
+		writeSolutionError(ctx, opts, fmt.Errorf("failed to write output: %w", err))
+		return exitcode.WithCode(err, exitcode.GeneralError)
 	}
 	return nil
 }

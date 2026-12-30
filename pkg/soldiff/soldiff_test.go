@@ -5,17 +5,24 @@ package soldiff
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"testing"
+	"time"
 
 	semver "github.com/Masterminds/semver/v3"
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/oakwood-commons/scafctl/pkg/action"
+	"github.com/oakwood-commons/scafctl/pkg/celexp"
+	"github.com/oakwood-commons/scafctl/pkg/duration"
+	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/soltesting"
+	"github.com/oakwood-commons/scafctl/pkg/spec"
 )
 
 // helper to build a minimal solution.
@@ -614,8 +621,8 @@ func BenchmarkCompare_MinimalSolutions(b *testing.B) {
 	a := makeSolution("app", "desc", semver.MustParse("1.0.0"))
 	sol := makeSolution("app", "desc", semver.MustParse("1.0.0"))
 
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	b.ReportAllocs()
+	for b.Loop() {
 		Compare(a, sol)
 	}
 }
@@ -644,8 +651,8 @@ func BenchmarkCompare_ManyResolvers(b *testing.B) {
 		}
 	}
 
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	b.ReportAllocs()
+	for b.Loop() {
 		Compare(a, bSol)
 	}
 }
@@ -673,8 +680,83 @@ func BenchmarkCompare_ManyActions(b *testing.B) {
 		bSol.Spec.Workflow.Finally[name] = &action.Action{Provider: "http"}
 	}
 
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	b.ReportAllocs()
+	for b.Loop() {
+		Compare(a, bSol)
+	}
+}
+
+func BenchmarkCompare_DeepNestedSections(b *testing.B) {
+	a := makeSolution("app", "v1", semver.MustParse("1.0.0"))
+	a.Spec.Resolvers = map[string]*resolver.Resolver{
+		"env": {
+			Type: resolver.TypeString,
+			When: &spec.Condition{Expr: exprPtr("true")},
+			Resolve: &resolver.ResolvePhase{
+				With: []resolver.ProviderSource{{
+					Provider: "cel",
+					Inputs:   map[string]*spec.ValueRef{"expression": {Expr: exprPtr("'dev'")}},
+				}},
+			},
+		},
+	}
+	a.Spec.Calls = map[string]*spec.Call{
+		"api": {Provider: "http", Inputs: map[string]*spec.ValueRef{"url": {Literal: "https://a.example.com"}}},
+	}
+	a.Spec.Functions = map[string]*spec.Function{
+		"helper": {Cel: "_.args.x"},
+	}
+	a.Spec.Workflow = &action.Workflow{
+		Actions: map[string]*action.Action{
+			"run": {Provider: "exec", Inputs: map[string]*spec.ValueRef{"command": {Literal: "echo a"}}},
+		},
+		Outputs: map[string]*action.WorkflowOutput{
+			"out": {Value: &spec.ValueRef{Expr: exprPtr("_.env")}},
+		},
+	}
+	a.Spec.Testing = &soltesting.TestSuite{
+		Config: &soltesting.TestConfig{Env: map[string]string{"MODE": "a"}},
+		Cases: map[string]*soltesting.TestCase{
+			"smoke": {Command: []string{"run", "resolver"}, Assertions: []soltesting.Assertion{{Contains: "dev"}}},
+		},
+	}
+
+	bSol := makeSolution("app", "v2", semver.MustParse("2.0.0"))
+	bSol.Spec.Resolvers = map[string]*resolver.Resolver{
+		"env": {
+			Type: resolver.TypeString,
+			When: &spec.Condition{Expr: exprPtr("false")},
+			Resolve: &resolver.ResolvePhase{
+				With: []resolver.ProviderSource{{
+					Provider: "cel",
+					Inputs:   map[string]*spec.ValueRef{"expression": {Expr: exprPtr("'prod'")}},
+				}},
+			},
+		},
+	}
+	bSol.Spec.Calls = map[string]*spec.Call{
+		"api": {Provider: "http", Inputs: map[string]*spec.ValueRef{"url": {Literal: "https://b.example.com"}}},
+	}
+	bSol.Spec.Functions = map[string]*spec.Function{
+		"helper": {Cel: "_.args.y"},
+	}
+	bSol.Spec.Workflow = &action.Workflow{
+		Actions: map[string]*action.Action{
+			"run": {Provider: "exec", Inputs: map[string]*spec.ValueRef{"command": {Literal: "echo b"}}},
+		},
+		Outputs: map[string]*action.WorkflowOutput{
+			"out": {Value: &spec.ValueRef{Expr: exprPtr("_.env + '!'")}},
+		},
+	}
+	bSol.Spec.Testing = &soltesting.TestSuite{
+		Config: &soltesting.TestConfig{Env: map[string]string{"MODE": "b"}},
+		Cases: map[string]*soltesting.TestCase{
+			"smoke": {Command: []string{"run", "solution"}, Assertions: []soltesting.Assertion{{Contains: "prod"}}},
+		},
+	}
+
+	b.ReportAllocs()
+	for b.Loop() {
 		Compare(a, bSol)
 	}
 }
@@ -745,11 +827,742 @@ func TestCompare_WorkflowOutputs(t *testing.T) {
 	}
 
 	assert.Equal(t, "added", byField["spec.workflow.outputs.added"].Type)
+	assert.NotNil(t, byField["spec.workflow.outputs.added"].NewValue)
 	assert.Equal(t, "removed", byField["spec.workflow.outputs.removed"].Type)
+	assert.NotNil(t, byField["spec.workflow.outputs.removed"].OldValue)
 	assert.Equal(t, "changed", byField["spec.workflow.outputs.changed.description"].Type)
 	assert.Equal(t, "before", byField["spec.workflow.outputs.changed.description"].OldValue)
 	assert.Equal(t, "after", byField["spec.workflow.outputs.changed.description"].NewValue)
 	assert.Equal(t, "changed", byField["spec.workflow.outputs.changed.sensitive"].Type)
 	assert.Equal(t, false, byField["spec.workflow.outputs.changed.sensitive"].OldValue)
 	assert.Equal(t, true, byField["spec.workflow.outputs.changed.sensitive"].NewValue)
+}
+
+func exprPtr(s string) *celexp.Expression {
+	e := celexp.Expression(s)
+	return &e
+}
+
+func tmplPtr(s string) *gotmpl.GoTemplatingContent {
+	t := gotmpl.GoTemplatingContent(s)
+	return &t
+}
+
+func strPtr(s string) *string {
+	return &s
+}
+
+func changesByField(r *Result) map[string]Change {
+	m := make(map[string]Change, len(r.Changes))
+	for _, c := range r.Changes {
+		m[c.Field] = c
+	}
+	return m
+}
+
+func TestCompare_NilSolutions(t *testing.T) {
+	t.Parallel()
+	sol := makeSolution("app", "desc", nil)
+
+	assert.Empty(t, Compare(nil, nil).Changes)
+
+	rAdd := Compare(nil, sol)
+	byAdd := changesByField(rAdd)
+	assert.Equal(t, "changed", byAdd["metadata.name"].Type)
+	assert.Equal(t, "app", byAdd["metadata.name"].NewValue)
+
+	rRem := Compare(sol, nil)
+	byRem := changesByField(rRem)
+	assert.Equal(t, "changed", byRem["metadata.name"].Type)
+	assert.Equal(t, "app", byRem["metadata.name"].OldValue)
+}
+
+func TestCompare_AddedAndRemovedPayloadsPopulated(t *testing.T) {
+	t.Parallel()
+	a := makeSolution("app", "", nil)
+	a.Spec.Resolvers = map[string]*resolver.Resolver{
+		"oldRes": {
+			Type:        resolver.TypeString,
+			Description: "old resolver",
+			Resolve: &resolver.ResolvePhase{
+				With: []resolver.ProviderSource{{Provider: "static", Inputs: map[string]*spec.ValueRef{"value": {Literal: "v1"}}}},
+			},
+		},
+	}
+	a.Spec.Calls = map[string]*spec.Call{
+		"oldCall": {Provider: "http", Description: "old call"},
+	}
+	a.Spec.Functions = map[string]*spec.Function{
+		"oldFn": {Description: "old fn", Cel: "_.args.x"},
+	}
+	a.Spec.Workflow = &action.Workflow{
+		Actions: map[string]*action.Action{
+			"oldAct": {Provider: "exec", Description: "old act"},
+		},
+		Finally: map[string]*action.Action{
+			"oldFin": {Provider: "message", Description: "old fin"},
+		},
+		Outputs: map[string]*action.WorkflowOutput{
+			"oldOut": {Description: "old out", Value: &spec.ValueRef{Literal: "x"}},
+		},
+	}
+	a.Spec.Testing = &soltesting.TestSuite{
+		Cases: map[string]*soltesting.TestCase{
+			"oldTest": {Description: "old test", Command: []string{"run", "resolver"}},
+		},
+	}
+
+	b := makeSolution("app", "", nil)
+	b.Spec.Resolvers = map[string]*resolver.Resolver{
+		"newRes": {
+			Type:        resolver.TypeInt,
+			Description: "new resolver",
+			Resolve: &resolver.ResolvePhase{
+				With: []resolver.ProviderSource{{Provider: "static", Inputs: map[string]*spec.ValueRef{"value": {Literal: 42}}}},
+			},
+		},
+	}
+	b.Spec.Calls = map[string]*spec.Call{
+		"newCall": {Provider: "cel", Description: "new call", Dedup: true},
+	}
+	b.Spec.Functions = map[string]*spec.Function{
+		"newFn": {Description: "new fn", Template: "{{ .args.x }}"},
+	}
+	b.Spec.Workflow = &action.Workflow{
+		Actions: map[string]*action.Action{
+			"newAct": {Provider: "exec", Description: "new act"},
+		},
+		Finally: map[string]*action.Action{
+			"newFin": {Provider: "message", Description: "new fin"},
+		},
+		Outputs: map[string]*action.WorkflowOutput{
+			"newOut": {Description: "new out", Value: &spec.ValueRef{Expr: exprPtr("_.newRes")}},
+		},
+	}
+	b.Spec.Testing = &soltesting.TestSuite{
+		Cases: map[string]*soltesting.TestCase{
+			"newTest": {Description: "new test", Command: []string{"run", "solution"}},
+		},
+	}
+
+	r := Compare(a, b)
+	by := changesByField(r)
+
+	resAdded := by["spec.resolvers.newRes"]
+	assert.Equal(t, "added", resAdded.Type)
+	resAddedMap, ok := resAdded.NewValue.(map[string]any)
+	require.True(t, ok, "added resolver NewValue must be a structured map")
+	assert.Equal(t, "new resolver", resAddedMap["description"])
+	assert.NotContains(t, resAddedMap, "name")
+
+	resRemoved := by["spec.resolvers.oldRes"]
+	assert.Equal(t, "removed", resRemoved.Type)
+	resRemovedMap, ok := resRemoved.OldValue.(map[string]any)
+	require.True(t, ok, "removed resolver OldValue must be a structured map")
+	assert.Equal(t, "old resolver", resRemovedMap["description"])
+
+	callAdded := by["spec.calls.newCall"]
+	assert.Equal(t, "added", callAdded.Type)
+	assert.Equal(t, "cel", callAdded.NewValue.(map[string]any)["provider"])
+	assert.Equal(t, "removed", by["spec.calls.oldCall"].Type)
+	assert.Equal(t, "http", by["spec.calls.oldCall"].OldValue.(map[string]any)["provider"])
+
+	fnAdded := by["spec.functions.newFn"]
+	assert.Equal(t, "added", fnAdded.Type)
+	assert.Equal(t, "{{ .args.x }}", fnAdded.NewValue.(map[string]any)["template"])
+	assert.Equal(t, "removed", by["spec.functions.oldFn"].Type)
+	assert.Equal(t, "_.args.x", by["spec.functions.oldFn"].OldValue.(map[string]any)["cel"])
+
+	actAdded := by["spec.workflow.actions.newAct"]
+	assert.Equal(t, "added", actAdded.Type)
+	assert.Equal(t, "exec", actAdded.NewValue.(map[string]any)["provider"])
+	assert.Equal(t, "removed", by["spec.workflow.actions.oldAct"].Type)
+	assert.Equal(t, "old act", by["spec.workflow.actions.oldAct"].OldValue.(map[string]any)["description"])
+
+	finAdded := by["spec.workflow.finally.newFin"]
+	assert.Equal(t, "added", finAdded.Type)
+	assert.Equal(t, "message", finAdded.NewValue.(map[string]any)["provider"])
+	assert.Equal(t, "removed", by["spec.workflow.finally.oldFin"].Type)
+	assert.Equal(t, "old fin", by["spec.workflow.finally.oldFin"].OldValue.(map[string]any)["description"])
+
+	outAdded := by["spec.workflow.outputs.newOut"]
+	assert.Equal(t, "added", outAdded.Type)
+	assert.Equal(t, "new out", outAdded.NewValue.(map[string]any)["description"])
+	assert.Equal(t, "removed", by["spec.workflow.outputs.oldOut"].Type)
+	assert.Equal(t, "old out", by["spec.workflow.outputs.oldOut"].OldValue.(map[string]any)["description"])
+
+	tcAdded := by["spec.testing.cases.newTest"]
+	assert.Equal(t, "added", tcAdded.Type)
+	assert.Equal(t, "new test", tcAdded.NewValue.(map[string]any)["description"])
+	assert.NotContains(t, tcAdded.NewValue.(map[string]any), "skip")
+	assert.Equal(t, "removed", by["spec.testing.cases.oldTest"].Type)
+	assert.Equal(t, "old test", by["spec.testing.cases.oldTest"].OldValue.(map[string]any)["description"])
+}
+
+func TestCompare_WholeSectionPayloads(t *testing.T) {
+	t.Parallel()
+	base := makeSolution("app", "", nil)
+	withBoth := makeSolution("app", "", nil)
+	withBoth.Spec.Workflow = &action.Workflow{
+		Actions: map[string]*action.Action{"deploy": {Provider: "exec"}},
+	}
+	withBoth.Spec.Testing = &soltesting.TestSuite{
+		Config: &soltesting.TestConfig{Env: map[string]string{"FOO": "bar"}},
+		Cases:  map[string]*soltesting.TestCase{"smoke": {Command: []string{"run"}}},
+	}
+
+	added := changesByField(Compare(base, withBoth))
+	wfAdded, ok := added["spec.workflow"].NewValue.(map[string]any)
+	require.True(t, ok)
+	assert.Contains(t, wfAdded, "actions")
+
+	tsAdded, ok := added["spec.testing"].NewValue.(map[string]any)
+	require.True(t, ok)
+	assert.Contains(t, tsAdded, "config")
+	assert.Contains(t, tsAdded, "cases")
+
+	removed := changesByField(Compare(withBoth, base))
+	wfRem, ok := removed["spec.workflow"].OldValue.(map[string]any)
+	require.True(t, ok)
+	assert.Contains(t, wfRem, "actions")
+
+	tsRem, ok := removed["spec.testing"].OldValue.(map[string]any)
+	require.True(t, ok)
+	assert.Contains(t, tsRem, "config")
+	assert.Contains(t, tsRem, "cases")
+}
+
+func TestCompare_ResolverDeepFields(t *testing.T) {
+	t.Parallel()
+	a := makeSolution("app", "", nil)
+	a.Spec.Resolvers = map[string]*resolver.Resolver{
+		"res": {
+			Type:      resolver.TypeString,
+			Sensitive: false,
+			DependsOn: []string{"depA"},
+			When:      &spec.Condition{Expr: exprPtr("true")},
+			Resolve: &resolver.ResolvePhase{
+				With: []resolver.ProviderSource{
+					{
+						Provider: "cel",
+						Inputs: map[string]*spec.ValueRef{
+							"expression": {Expr: exprPtr("'a'")},
+							"template":   {Tmpl: tmplPtr("{{ .a }}")},
+						},
+						ContinueOnError: &spec.Condition{Expr: exprPtr("false")},
+						ForEach:         &spec.ForEachClause{Item: "it", In: &spec.ValueRef{Resolver: strPtr("items")}},
+					},
+					{
+						Provider: "static",
+						Inputs:   map[string]*spec.ValueRef{"value": {Literal: "fallback1"}},
+					},
+				},
+			},
+			Transform: &resolver.TransformPhase{
+				With: []resolver.ProviderTransform{
+					{Provider: "cel", Inputs: map[string]*spec.ValueRef{"expression": {Expr: exprPtr("__self")}}},
+				},
+			},
+			Validate: &resolver.ValidatePhase{
+				With: []resolver.ProviderValidation{
+					{Provider: "validation", Inputs: map[string]*spec.ValueRef{"expression": {Expr: exprPtr("__self != ''")}}},
+				},
+			},
+		},
+	}
+
+	b := makeSolution("app", "", nil)
+	b.Spec.Resolvers = map[string]*resolver.Resolver{
+		"res": {
+			Type:      resolver.TypeString,
+			Sensitive: true,
+			DependsOn: []string{"depA", "depB"},
+			When:      &spec.Condition{Expr: exprPtr("_.enabled")},
+			Resolve: &resolver.ResolvePhase{
+				With: []resolver.ProviderSource{
+					{
+						Provider: "cel",
+						Inputs: map[string]*spec.ValueRef{
+							"expression": {Expr: exprPtr("'b'")},
+							"template":   {Tmpl: tmplPtr("{{ .b }}")},
+						},
+						ContinueOnError: &spec.Condition{Expr: exprPtr("true")},
+						ForEach:         &spec.ForEachClause{Item: "elem", In: &spec.ValueRef{Resolver: strPtr("items")}},
+					},
+					{
+						Provider: "env",
+						Inputs:   map[string]*spec.ValueRef{"name": {Literal: "FALLBACK"}},
+					},
+				},
+			},
+			Transform: &resolver.TransformPhase{
+				With: []resolver.ProviderTransform{
+					{Provider: "cel", Inputs: map[string]*spec.ValueRef{"expression": {Expr: exprPtr("__self.trim()")}}},
+				},
+			},
+			Validate: &resolver.ValidatePhase{
+				With: []resolver.ProviderValidation{
+					{Provider: "validation", Inputs: map[string]*spec.ValueRef{"expression": {Expr: exprPtr("size(__self) > 1")}}},
+				},
+			},
+		},
+	}
+
+	r := Compare(a, b)
+	by := changesByField(r)
+
+	assert.Equal(t, Change{Field: "spec.resolvers.res.sensitive", Type: "changed", OldValue: false, NewValue: true}, by["spec.resolvers.res.sensitive"])
+	assert.Equal(t, "changed", by["spec.resolvers.res.dependsOn"].Type)
+	assert.Equal(t, "_.enabled", by["spec.resolvers.res.when"].NewValue)
+	assert.Equal(t, "'b'", by["spec.resolvers.res.resolve.with[0].inputs.expression.expr"].NewValue)
+	assert.Equal(t, "{{ .b }}", by["spec.resolvers.res.resolve.with[0].inputs.template.tmpl"].NewValue)
+	assert.Equal(t, true, by["spec.resolvers.res.resolve.with[0].continueOnError"].NewValue)
+	assert.Equal(t, "elem", by["spec.resolvers.res.resolve.with[0].forEach.item"].NewValue)
+	assert.Equal(t, "env", by["spec.resolvers.res.resolve.with[1].provider"].NewValue)
+	assert.Equal(t, "__self.trim()", by["spec.resolvers.res.transform.with[0].inputs.expression.expr"].NewValue)
+	assert.Equal(t, "size(__self) > 1", by["spec.resolvers.res.validate.with[0].inputs.expression.expr"].NewValue)
+	assert.NotContains(t, by, "spec.resolvers.res.resolve.with[0].provider")
+}
+
+func TestCompare_ActionFinallyCallsFunctionsOutputsAndTestingDeepFields(t *testing.T) {
+	t.Parallel()
+	a := makeSolution("app", "", nil)
+	a.Spec.Calls = map[string]*spec.Call{
+		"fetch": {
+			Description: "fetch v1",
+			Provider:    "http",
+			Dedup:       false,
+			Args:        map[string]*spec.ArgDef{"url": {Type: spec.TypeString, Required: true}},
+			Inputs:      map[string]*spec.ValueRef{"method": {Literal: "GET"}},
+		},
+	}
+	a.Spec.Functions = map[string]*spec.Function{
+		"fmtName": {
+			Description: "format v1",
+			Params:      []*spec.ParamDef{{Name: "n", Type: spec.TypeString}},
+			Cel:         "_.args.n.lowerAscii()",
+		},
+	}
+	a.Spec.Workflow = &action.Workflow{
+		Env:              map[string]*spec.ValueRef{"ENV": {Literal: "dev"}},
+		ResultSchemaMode: action.ResultSchemaModeWarn,
+		Actions: map[string]*action.Action{
+			"deploy": {
+				Provider:        "exec",
+				Sensitive:       false,
+				Inputs:          map[string]*spec.ValueRef{"command": {Literal: "echo v1"}},
+				When:            &spec.Condition{Expr: exprPtr("true")},
+				ContinueOnError: &spec.Condition{Expr: exprPtr("false")},
+				ForEach:         &spec.ForEachClause{Concurrency: 2, In: &spec.ValueRef{Resolver: strPtr("targets")}},
+				Retry:           &action.RetryConfig{MaxAttempts: 2, Backoff: action.BackoffFixed, InitialDelay: &duration.Duration{Duration: time.Second}},
+				ResultSchema:    &jsonschema.Schema{Type: "object"},
+			},
+		},
+		Finally: map[string]*action.Action{
+			"cleanup": {
+				Provider: "exec",
+				Inputs:   map[string]*spec.ValueRef{"command": {Literal: "rm -f tmp1"}},
+			},
+		},
+		Outputs: map[string]*action.WorkflowOutput{
+			"url": {Value: &spec.ValueRef{Expr: exprPtr("'https://v1.example.com'")}},
+		},
+	}
+	a.Spec.Testing = &soltesting.TestSuite{
+		Config: &soltesting.TestConfig{Env: map[string]string{"MODE": "fast"}},
+		Cases: map[string]*soltesting.TestCase{
+			"smoke": {
+				Command:       []string{"run", "resolver"},
+				ExpectFailure: false,
+				Assertions:    []soltesting.Assertion{{Contains: "v1"}},
+			},
+		},
+	}
+
+	b := makeSolution("app", "", nil)
+	b.Spec.Calls = map[string]*spec.Call{
+		"fetch": {
+			Description: "fetch v2",
+			Provider:    "http",
+			Dedup:       true,
+			Args:        map[string]*spec.ArgDef{"url": {Type: spec.TypeString, Required: false, Default: "https://example.com"}},
+			Inputs:      map[string]*spec.ValueRef{"method": {Literal: "POST"}},
+		},
+	}
+	b.Spec.Functions = map[string]*spec.Function{
+		"fmtName": {
+			Description: "format v2",
+			Params:      []*spec.ParamDef{{Name: "n", Type: spec.TypeString, Required: true}},
+			Cel:         "_.args.n.upperAscii()",
+		},
+	}
+	b.Spec.Workflow = &action.Workflow{
+		Env:              map[string]*spec.ValueRef{"ENV": {Literal: "prod"}},
+		ResultSchemaMode: action.ResultSchemaModeError,
+		Actions: map[string]*action.Action{
+			"deploy": {
+				Provider:        "exec",
+				Sensitive:       true,
+				Inputs:          map[string]*spec.ValueRef{"command": {Literal: "echo v2"}},
+				When:            &spec.Condition{Expr: exprPtr("_.go")},
+				ContinueOnError: &spec.Condition{Expr: exprPtr("true")},
+				ForEach:         &spec.ForEachClause{Concurrency: 4, In: &spec.ValueRef{Resolver: strPtr("targets")}},
+				Retry:           &action.RetryConfig{MaxAttempts: 5, Backoff: action.BackoffExponential, InitialDelay: &duration.Duration{Duration: 2 * time.Second}},
+				ResultSchema:    &jsonschema.Schema{Type: "string"},
+			},
+		},
+		Finally: map[string]*action.Action{
+			"cleanup": {
+				Provider: "exec",
+				Inputs:   map[string]*spec.ValueRef{"command": {Literal: "rm -f tmp2"}},
+			},
+		},
+		Outputs: map[string]*action.WorkflowOutput{
+			"url": {Value: &spec.ValueRef{Expr: exprPtr("'https://v2.example.com'")}},
+		},
+	}
+	b.Spec.Testing = &soltesting.TestSuite{
+		Config: &soltesting.TestConfig{Env: map[string]string{"MODE": "strict"}},
+		Cases: map[string]*soltesting.TestCase{
+			"smoke": {
+				Command:       []string{"run", "solution"},
+				ExpectFailure: true,
+				Assertions:    []soltesting.Assertion{{Contains: "v2"}},
+			},
+		},
+	}
+
+	r := Compare(a, b)
+	by := changesByField(r)
+
+	assert.Equal(t, true, by["spec.calls.fetch.dedup"].NewValue)
+	assert.Equal(t, "POST", by["spec.calls.fetch.inputs.method"].NewValue)
+	assert.Equal(t, "https://example.com", by["spec.calls.fetch.args.url.default"].NewValue)
+
+	assert.Equal(t, "_.args.n.upperAscii()", by["spec.functions.fmtName.cel"].NewValue)
+	assert.Equal(t, true, by["spec.functions.fmtName.params[0].required"].NewValue)
+
+	assert.Equal(t, "prod", by["spec.workflow.env.ENV"].NewValue)
+	assert.Equal(t, "error", by["spec.workflow.resultSchemaMode"].NewValue)
+	assert.Equal(t, true, by["spec.workflow.actions.deploy.sensitive"].NewValue)
+	assert.Equal(t, "echo v2", by["spec.workflow.actions.deploy.inputs.command"].NewValue)
+	assert.Equal(t, "_.go", by["spec.workflow.actions.deploy.when"].NewValue)
+	assert.Equal(t, true, by["spec.workflow.actions.deploy.continueOnError"].NewValue)
+	assert.Equal(t, 4, by["spec.workflow.actions.deploy.forEach.concurrency"].NewValue)
+	assert.Equal(t, 5, by["spec.workflow.actions.deploy.retry.maxAttempts"].NewValue)
+	assert.Equal(t, "exponential", by["spec.workflow.actions.deploy.retry.backoff"].NewValue)
+	assert.Equal(t, "string", by["spec.workflow.actions.deploy.resultSchema.type"].NewValue)
+
+	assert.Equal(t, "rm -f tmp2", by["spec.workflow.finally.cleanup.inputs.command"].NewValue)
+	assert.Equal(t, "'https://v2.example.com'", by["spec.workflow.outputs.url.value.expr"].NewValue)
+
+	assert.Equal(t, "strict", by["spec.testing.config.env.MODE"].NewValue)
+	assert.Equal(t, "changed", by["spec.testing.cases.smoke.command"].Type)
+	assert.Equal(t, true, by["spec.testing.cases.smoke.expectFailure"].NewValue)
+	assert.Equal(t, "v2", by["spec.testing.cases.smoke.assertions[0].contains"].NewValue)
+}
+
+func TestCompare_ResolverAsymmetricResolveAndSliceLengths(t *testing.T) {
+	t.Parallel()
+
+	t.Run("bare with[0] vs added inputs emits leaf field", func(t *testing.T) {
+		t.Parallel()
+		a := makeSolution("app", "", nil)
+		a.Spec.Resolvers = map[string]*resolver.Resolver{
+			"param": {
+				Type:    resolver.TypeString,
+				Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "parameter"}}},
+			},
+		}
+		b := makeSolution("app", "", nil)
+		b.Spec.Resolvers = map[string]*resolver.Resolver{
+			"param": {
+				Type: resolver.TypeString,
+				Resolve: &resolver.ResolvePhase{
+					With: []resolver.ProviderSource{{
+						Provider: "parameter",
+						Inputs:   map[string]*spec.ValueRef{"default": {Literal: "abc"}},
+					}},
+				},
+			},
+		}
+
+		by := changesByField(Compare(a, b))
+		assert.Contains(t, by, "spec.resolvers.param.resolve.with[0].inputs")
+		assert.NotContains(t, by, "spec.resolvers.param.resolve")
+	})
+
+	t.Run("bare with[0] vs added resolve.when and fallback with[1]", func(t *testing.T) {
+		t.Parallel()
+		a := makeSolution("app", "", nil)
+		a.Spec.Resolvers = map[string]*resolver.Resolver{
+			"param": {
+				Type:    resolver.TypeString,
+				Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "parameter"}}},
+			},
+		}
+		b := makeSolution("app", "", nil)
+		b.Spec.Resolvers = map[string]*resolver.Resolver{
+			"param": {
+				Type: resolver.TypeString,
+				Resolve: &resolver.ResolvePhase{
+					When: &spec.Condition{Expr: exprPtr("_.enabled")},
+					With: []resolver.ProviderSource{
+						{Provider: "parameter"},
+						{Provider: "static", Inputs: map[string]*spec.ValueRef{"value": {Literal: "fallback"}}},
+					},
+				},
+			},
+		}
+
+		by := changesByField(Compare(a, b))
+		assert.Contains(t, by, "spec.resolvers.param.resolve.when")
+		assert.Contains(t, by, "spec.resolvers.param.resolve.with[1]")
+		assert.NotContains(t, by, "spec.resolvers.param.resolve")
+	})
+
+	t.Run("nil vs bare provider resolve emits provider change only", func(t *testing.T) {
+		t.Parallel()
+		a := makeSolution("app", "", nil)
+		a.Spec.Resolvers = map[string]*resolver.Resolver{
+			"param": {Type: resolver.TypeString},
+		}
+		b := makeSolution("app", "", nil)
+		b.Spec.Resolvers = map[string]*resolver.Resolver{
+			"param": {
+				Type:    resolver.TypeString,
+				Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "parameter"}}},
+			},
+		}
+
+		r := Compare(a, b)
+		require.Len(t, r.Changes, 1)
+		assert.Equal(t, Change{
+			Field:    "spec.resolvers.param.provider",
+			Type:     "changed",
+			OldValue: "",
+			NewValue: "parameter",
+		}, r.Changes[0])
+	})
+}
+
+func TestCompare_WorkflowSettingsTestConfigNilEntriesAndNumericEquality(t *testing.T) {
+	t.Parallel()
+
+	t.Run("defaultOutputDir and testing.config added and removed", func(t *testing.T) {
+		t.Parallel()
+		a := makeSolution("app", "", nil)
+		a.Spec.Workflow = &action.Workflow{Actions: map[string]*action.Action{"step": {Provider: "exec"}}}
+		a.Spec.Testing = &soltesting.TestSuite{Cases: map[string]*soltesting.TestCase{}}
+
+		b := makeSolution("app", "", nil)
+		b.Spec.Workflow = &action.Workflow{
+			DefaultOutputDir: &spec.ValueRef{Literal: "./out"},
+			Actions:          map[string]*action.Action{"step": {Provider: "exec"}},
+		}
+		b.Spec.Testing = &soltesting.TestSuite{
+			Config: &soltesting.TestConfig{Env: map[string]string{"CI": "1"}},
+			Cases:  map[string]*soltesting.TestCase{},
+		}
+
+		addChanges := changesByField(Compare(a, b))
+		assert.Equal(t, "added", addChanges["spec.workflow.defaultOutputDir"].Type)
+		assert.Equal(t, "./out", addChanges["spec.workflow.defaultOutputDir"].NewValue)
+		assert.Equal(t, "added", addChanges["spec.testing.config"].Type)
+
+		remChanges := changesByField(Compare(b, a))
+		assert.Equal(t, "removed", remChanges["spec.workflow.defaultOutputDir"].Type)
+		assert.Equal(t, "./out", remChanges["spec.workflow.defaultOutputDir"].OldValue)
+		assert.Equal(t, "removed", remChanges["spec.testing.config"].Type)
+
+		c := makeSolution("app", "", nil)
+		c.Spec.Workflow = &action.Workflow{
+			DefaultOutputDir: &spec.ValueRef{Literal: "./build"},
+			Actions:          map[string]*action.Action{"step": {Provider: "exec"}},
+		}
+		chg := changesByField(Compare(b, c))
+		assert.Equal(t, Change{
+			Field:    "spec.workflow.defaultOutputDir",
+			Type:     "changed",
+			OldValue: "./out",
+			NewValue: "./build",
+		}, chg["spec.workflow.defaultOutputDir"])
+	})
+
+	t.Run("nil map element pointers do not panic", func(t *testing.T) {
+		t.Parallel()
+		a := makeSolution("app", "", nil)
+		a.Spec.Resolvers = map[string]*resolver.Resolver{"r": nil}
+		a.Spec.Calls = map[string]*spec.Call{"c": nil}
+		a.Spec.Functions = map[string]*spec.Function{"f": nil}
+		a.Spec.Workflow = &action.Workflow{
+			Actions: map[string]*action.Action{"a": nil},
+			Finally: map[string]*action.Action{"fin": nil},
+			Outputs: map[string]*action.WorkflowOutput{"o": nil},
+		}
+		a.Spec.Testing = &soltesting.TestSuite{
+			Cases: map[string]*soltesting.TestCase{"t": nil},
+		}
+
+		b := makeSolution("app", "", nil)
+		b.Spec.Resolvers = map[string]*resolver.Resolver{"r": {Type: resolver.TypeString}}
+		b.Spec.Calls = map[string]*spec.Call{"c": {Provider: "http"}}
+		b.Spec.Functions = map[string]*spec.Function{"f": {Cel: "1"}}
+		b.Spec.Workflow = &action.Workflow{
+			Actions: map[string]*action.Action{"a": {Provider: "exec"}},
+			Finally: map[string]*action.Action{"fin": {Provider: "exec"}},
+			Outputs: map[string]*action.WorkflowOutput{"o": {Value: &spec.ValueRef{Literal: "ok"}}},
+		}
+		b.Spec.Testing = &soltesting.TestSuite{
+			Cases: map[string]*soltesting.TestCase{"t": {Command: []string{"run"}}},
+		}
+
+		r := Compare(a, b)
+		assert.NotEmpty(t, r.Changes)
+	})
+
+	t.Run("cross numeric int and float64 compare equal", func(t *testing.T) {
+		t.Parallel()
+		var changes []Change
+		compareDeepValue("spec.test", map[string]any{"n": 42}, map[string]any{"n": float64(42)}, &changes)
+		assert.Empty(t, changes)
+	})
+
+	t.Run("large integers above 2^53 preserve precision", func(t *testing.T) {
+		t.Parallel()
+		var changes []Change
+		compareDeepValue(
+			"spec.resolvers.big.resolve.with[0].inputs.value",
+			map[string]any{"literal": int64(9007199254740992)},
+			map[string]any{"literal": int64(9007199254740993)},
+			&changes,
+		)
+		require.Len(t, changes, 1)
+		assert.Equal(t, "changed", changes[0].Type)
+		assert.Equal(t, int64(9007199254740992), changes[0].OldValue)
+		assert.Equal(t, int64(9007199254740993), changes[0].NewValue)
+
+		var mixedChanges []Change
+		compareDeepValue(
+			"spec.resolvers.big.resolve.with[0].inputs.value",
+			map[string]any{"literal": float64(9007199254740992)},
+			map[string]any{"literal": int64(9007199254740993)},
+			&mixedChanges,
+		)
+		require.Len(t, mixedChanges, 1)
+
+		var equalMixedChanges []Change
+		compareDeepValue(
+			"spec.resolvers.big.resolve.with[0].inputs.value",
+			map[string]any{"literal": float64(9007199254740992)},
+			map[string]any{"literal": int64(9007199254740992)},
+			&equalMixedChanges,
+		)
+		assert.Empty(t, equalMixedChanges)
+
+		var signedUnsignedChanges []Change
+		compareDeepValue(
+			"spec.test",
+			map[string]any{"n": int64(-1)},
+			map[string]any{"n": uint64(18446744073709551615)},
+			&signedUnsignedChanges,
+		)
+		require.Len(t, signedUnsignedChanges, 1)
+	})
+
+	t.Run("Compare detects large integer changes in resultSchema enum", func(t *testing.T) {
+		t.Parallel()
+		a := makeSolution("app", "", nil)
+		a.Spec.Workflow = &action.Workflow{
+			Actions: map[string]*action.Action{
+				"act": {
+					Provider: "shell",
+					ResultSchema: &jsonschema.Schema{
+						Type: "integer",
+						Enum: []any{int64(9007199254740992)},
+					},
+				},
+			},
+		}
+		b := makeSolution("app", "", nil)
+		b.Spec.Workflow = &action.Workflow{
+			Actions: map[string]*action.Action{
+				"act": {
+					Provider: "shell",
+					ResultSchema: &jsonschema.Schema{
+						Type: "integer",
+						Enum: []any{int64(9007199254740993)},
+					},
+				},
+			},
+		}
+
+		r := Compare(a, b)
+		by := changesByField(r)
+		ch, ok := by["spec.workflow.actions.act.resultSchema.enum"]
+		require.True(t, ok, "expected change on resultSchema.enum, got %+v", r.Changes)
+		assert.Equal(t, "changed", ch.Type)
+		assert.Equal(t, []any{int64(9007199254740992)}, ch.OldValue)
+		assert.Equal(t, []any{int64(9007199254740993)}, ch.NewValue)
+	})
+
+	t.Run("Compare preserves exact decimal json.Number precision in resultSchema", func(t *testing.T) {
+		t.Parallel()
+		a := makeSolution("app", "", nil)
+		a.Spec.Workflow = &action.Workflow{
+			Actions: map[string]*action.Action{
+				"act": {
+					Provider: "shell",
+					ResultSchema: &jsonschema.Schema{
+						Type: "number",
+						Enum: []any{json.Number("9007199254740992.0")},
+					},
+				},
+			},
+		}
+		b := makeSolution("app", "", nil)
+		b.Spec.Workflow = &action.Workflow{
+			Actions: map[string]*action.Action{
+				"act": {
+					Provider: "shell",
+					ResultSchema: &jsonschema.Schema{
+						Type: "number",
+						Enum: []any{json.Number("9007199254740993.0")},
+					},
+				},
+			},
+		}
+
+		r := Compare(a, b)
+		by := changesByField(r)
+		ch, ok := by["spec.workflow.actions.act.resultSchema.enum"]
+		require.True(t, ok, "expected change on resultSchema.enum, got %+v", r.Changes)
+		assert.Equal(t, "changed", ch.Type)
+
+		c := makeSolution("app", "", nil)
+		c.Spec.Workflow = &action.Workflow{
+			Actions: map[string]*action.Action{
+				"act": {
+					Provider: "shell",
+					ResultSchema: &jsonschema.Schema{
+						Type: "number",
+						Enum: []any{json.Number("1.50")},
+					},
+				},
+			},
+		}
+		d := makeSolution("app", "", nil)
+		d.Spec.Workflow = &action.Workflow{
+			Actions: map[string]*action.Action{
+				"act": {
+					Provider: "shell",
+					ResultSchema: &jsonschema.Schema{
+						Type: "number",
+						Enum: []any{float64(1.5)},
+					},
+				},
+			},
+		}
+		assert.Empty(t, Compare(c, d).Changes)
+	})
 }

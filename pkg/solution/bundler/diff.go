@@ -4,17 +4,29 @@
 package bundler
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/paths"
+	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
+	"gopkg.in/yaml.v3"
 )
+
+// MaxDiffFilePreviewBytes caps per-file UTF-8 content loaded into bundle diff
+// previews (256 KB). Larger files are truncated with a byte-size summary.
+const MaxDiffFilePreviewBytes int64 = 256 * 1024
 
 // DiffResult is the structured output of a bundle diff, describing all changes
 // between two bundled solution versions including solution YAML, files,
@@ -30,8 +42,17 @@ type DiffResult struct {
 
 // SolutionDiff holds changes to the solution structure.
 type SolutionDiff struct {
-	Resolvers DiffSets `json:"resolvers,omitempty" yaml:"resolvers,omitempty"`
-	Actions   DiffSets `json:"actions,omitempty" yaml:"actions,omitempty"`
+	Resolvers DiffSets              `json:"resolvers,omitempty" yaml:"resolvers,omitempty" doc:"Resolver name sets added, removed, or modified"`
+	Actions   DiffSets              `json:"actions,omitempty" yaml:"actions,omitempty" doc:"Action name sets added, removed, or modified"`
+	Changes   []SolutionFieldChange `json:"changes,omitempty" yaml:"changes,omitempty" doc:"Structural field-level differences between the compared solutions" maxItems:"1000"`
+}
+
+// SolutionFieldChange describes a single structural field change in a solution.
+type SolutionFieldChange struct {
+	Field    string `json:"field" yaml:"field" doc:"Dot-separated path of the changed field" maxLength:"512" example:"spec.resolvers.appName"`
+	Type     string `json:"type" yaml:"type" doc:"Change type (added, removed, changed)" maxLength:"16" example:"changed"`
+	OldValue any    `json:"oldValue,omitempty" yaml:"oldValue,omitempty" doc:"Value before the change"`
+	NewValue any    `json:"newValue,omitempty" yaml:"newValue,omitempty" doc:"Value after the change"`
 }
 
 // DiffSets contains added/removed/modified name lists.
@@ -50,8 +71,11 @@ type FilesDiff struct {
 
 // FileDiffEntry describes a changed file.
 type FileDiffEntry struct {
-	Path string `json:"path" yaml:"path"`
-	Size int64  `json:"size,omitempty" yaml:"size,omitempty"`
+	Path       string `json:"path" yaml:"path" doc:"Relative path of the bundled file" maxLength:"512" example:"templates/config.yaml"`
+	Size       int64  `json:"size,omitempty" yaml:"size,omitempty" doc:"Current or removed file size in bytes" maximum:"1073741824" example:"1024"`
+	SizeBefore int64  `json:"sizeBefore,omitempty" yaml:"sizeBefore,omitempty" doc:"Previous file size in bytes for modified files" maximum:"1073741824" example:"512"`
+	Before     any    `json:"before,omitempty" yaml:"before,omitempty" doc:"Previous UTF-8 file content or binary/truncation summary"`
+	After      any    `json:"after,omitempty" yaml:"after,omitempty" doc:"New UTF-8 file content or binary/truncation summary"`
 }
 
 // VendoredDiff lists vendored dependency changes.
@@ -96,7 +120,7 @@ type ExtractedArtifact struct {
 
 // Cleanup removes the temporary directory if one was created.
 func (e *ExtractedArtifact) Cleanup() {
-	if e.TmpDir != "" {
+	if e != nil && e.TmpDir != "" {
 		os.RemoveAll(e.TmpDir)
 	}
 }
@@ -139,34 +163,44 @@ func FetchAndExtract(ctx context.Context, cat *catalog.LocalCatalog, refStr stri
 	if manifest == nil {
 		manifest = &BundleManifest{Version: 1, Root: "."}
 	}
+	if len(manifest.Plugins) == 0 && len(sol.Bundle.Plugins) > 0 {
+		manifest.Plugins = make([]BundlePluginEntry, 0, len(sol.Bundle.Plugins))
+		for _, p := range sol.Bundle.Plugins {
+			manifest.Plugins = append(manifest.Plugins, BundlePluginEntry{
+				Name:     p.ArtifactName(),
+				Kind:     string(p.Kind),
+				Version:  p.Version,
+				Registry: p.Registry(),
+			})
+		}
+	}
 
 	return result, manifest, nil
 }
 
 // DiffSolutions compares two solution structures and returns the differences.
 func DiffSolutions(a, b *solution.Solution) *SolutionDiff {
+	if a == nil {
+		a = &solution.Solution{}
+	}
+	if b == nil {
+		b = &solution.Solution{}
+	}
+
 	diff := &SolutionDiff{}
 
 	// Compare resolvers
-	resolversA := MapKeys(a.Spec.Resolvers)
-	resolversB := MapKeys(b.Spec.Resolvers)
-	diff.Resolvers = ComputeDiffSets(resolversA, resolversB)
+	diff.Resolvers = diffNamedMap(a.Spec.Resolvers, b.Spec.Resolvers, resolverEqual)
 
 	// Compare actions
-	var actionsA, actionsB map[string]bool
+	var actionsA, actionsB map[string]*action.Action
 	if a.Spec.Workflow != nil {
-		actionsA = make(map[string]bool)
-		for name := range a.Spec.Workflow.Actions {
-			actionsA[name] = true
-		}
+		actionsA = a.Spec.Workflow.Actions
 	}
 	if b.Spec.Workflow != nil {
-		actionsB = make(map[string]bool)
-		for name := range b.Spec.Workflow.Actions {
-			actionsB[name] = true
-		}
+		actionsB = b.Spec.Workflow.Actions
 	}
-	diff.Actions = ComputeDiffSetsFromBool(actionsA, actionsB)
+	diff.Actions = diffNamedMap(actionsA, actionsB, actionEqual)
 
 	if len(diff.Resolvers.Added) == 0 && len(diff.Resolvers.Removed) == 0 &&
 		len(diff.Resolvers.Modified) == 0 && len(diff.Actions.Added) == 0 &&
@@ -177,17 +211,97 @@ func DiffSolutions(a, b *solution.Solution) *SolutionDiff {
 	return diff
 }
 
+func diffNamedMap[T any](a, b map[string]T, equalFn func(T, T) bool) DiffSets {
+	var ds DiffSets
+	for name := range b {
+		if _, exists := a[name]; !exists {
+			ds.Added = append(ds.Added, name)
+		}
+	}
+	for name := range a {
+		if _, exists := b[name]; !exists {
+			ds.Removed = append(ds.Removed, name)
+		}
+	}
+	for name, va := range a {
+		if vb, exists := b[name]; exists && !equalFn(va, vb) {
+			ds.Modified = append(ds.Modified, name)
+		}
+	}
+	sort.Strings(ds.Added)
+	sort.Strings(ds.Removed)
+	sort.Strings(ds.Modified)
+	return ds
+}
+
+func resolverEqual(a, b *resolver.Resolver) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	aCopy := *a
+	bCopy := *b
+	aCopy.Name = ""
+	bCopy.Name = ""
+	return yamlEqual(&aCopy, &bCopy)
+}
+
+func actionEqual(a, b *action.Action) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	aCopy := *a
+	bCopy := *b
+	aCopy.Name = ""
+	bCopy.Name = ""
+	if aCopy.ResultSchema != nil || bCopy.ResultSchema != nil {
+		if !jsonEqual(aCopy.ResultSchema, bCopy.ResultSchema) {
+			return false
+		}
+		aCopy.ResultSchema = nil
+		bCopy.ResultSchema = nil
+	}
+	return yamlEqual(&aCopy, &bCopy)
+}
+
+func yamlEqual(a, b any) bool {
+	bytesA, errA := yaml.Marshal(a)
+	bytesB, errB := yaml.Marshal(b)
+	if errA != nil || errB != nil {
+		return reflect.DeepEqual(a, b)
+	}
+	return bytes.Equal(bytesA, bytesB)
+}
+
+func jsonEqual(a, b any) bool {
+	bytesA, errA := json.Marshal(a)
+	bytesB, errB := json.Marshal(b)
+	if errA != nil || errB != nil {
+		return reflect.DeepEqual(a, b)
+	}
+	return bytes.Equal(bytesA, bytesB)
+}
+
 // DiffFiles compares two bundle manifests and returns the file differences.
 func DiffFiles(a, b *BundleManifest, ignore []string) *FilesDiff {
 	diff := &FilesDiff{}
 
 	filesA := make(map[string]BundleFileEntry)
-	for _, f := range a.Files {
-		filesA[f.Path] = f
+	if a != nil {
+		for _, f := range a.Files {
+			filesA[f.Path] = f
+		}
 	}
 	filesB := make(map[string]BundleFileEntry)
-	for _, f := range b.Files {
-		filesB[f.Path] = f
+	if b != nil {
+		for _, f := range b.Files {
+			filesB[f.Path] = f
+		}
 	}
 
 	// Ignore vendor and manifest paths for files diff
@@ -207,7 +321,7 @@ func DiffFiles(a, b *BundleManifest, ignore []string) *FilesDiff {
 		}
 	}
 
-	for path := range filesA {
+	for path, fa := range filesA {
 		if isInternal(path) {
 			continue
 		}
@@ -215,7 +329,7 @@ func DiffFiles(a, b *BundleManifest, ignore []string) *FilesDiff {
 			continue
 		}
 		if _, exists := filesB[path]; !exists {
-			diff.Removed = append(diff.Removed, FileDiffEntry{Path: path})
+			diff.Removed = append(diff.Removed, FileDiffEntry{Path: path, Size: fa.Size})
 		}
 	}
 
@@ -228,7 +342,7 @@ func DiffFiles(a, b *BundleManifest, ignore []string) *FilesDiff {
 		}
 		fa, exists := filesA[path]
 		if exists && fa.Digest != fb.Digest {
-			diff.Modified = append(diff.Modified, FileDiffEntry{Path: path, Size: fb.Size})
+			diff.Modified = append(diff.Modified, FileDiffEntry{Path: path, Size: fb.Size, SizeBefore: fa.Size})
 		}
 	}
 
@@ -242,51 +356,228 @@ func DiffFiles(a, b *BundleManifest, ignore []string) *FilesDiff {
 	return diff
 }
 
+// PopulateFilesDiffContent reads UTF-8 text (or binary/size summaries) from
+// extracted bundle directories into each FileDiffEntry's Before and After
+// fields, bounded by MaxDiffFilePreviewBytes and confined within tmpDirA/tmpDirB.
+func PopulateFilesDiffContent(diff *FilesDiff, tmpDirA, tmpDirB string) {
+	if diff == nil {
+		return
+	}
+	var rootA, rootB *os.Root
+	if tmpDirA != "" {
+		if r, err := os.OpenRoot(tmpDirA); err == nil {
+			rootA = r
+			defer rootA.Close()
+		}
+	}
+	if tmpDirB != "" {
+		if r, err := os.OpenRoot(tmpDirB); err == nil {
+			rootB = r
+			defer rootB.Close()
+		}
+	}
+	for i := range diff.Added {
+		diff.Added[i].After = readConfinedDiffPreview(rootB, diff.Added[i].Path)
+	}
+	for i := range diff.Removed {
+		diff.Removed[i].Before = readConfinedDiffPreview(rootA, diff.Removed[i].Path)
+	}
+	for i := range diff.Modified {
+		diff.Modified[i].Before = readConfinedDiffPreview(rootA, diff.Modified[i].Path)
+		diff.Modified[i].After = readConfinedDiffPreview(rootB, diff.Modified[i].Path)
+	}
+}
+
+func readConfinedDiffPreview(root *os.Root, entryPath string) any {
+	if root == nil || entryPath == "" {
+		return nil
+	}
+	localPath := filepath.FromSlash(entryPath)
+	if !filepath.IsLocal(localPath) {
+		return nil
+	}
+
+	f, err := root.Open(localPath)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return nil
+	}
+
+	data, err := io.ReadAll(io.LimitReader(f, MaxDiffFilePreviewBytes+1))
+	if err != nil {
+		return nil
+	}
+
+	if bytes.IndexByte(data, 0) >= 0 {
+		return fmt.Sprintf("(binary file, %s)", FormatSize(fi.Size()))
+	}
+
+	if int64(len(data)) > MaxDiffFilePreviewBytes {
+		chunk := trimIncompleteUTF8Suffix(data[:MaxDiffFilePreviewBytes])
+		if !utf8.Valid(chunk) {
+			return fmt.Sprintf("(binary file, %s)", FormatSize(fi.Size()))
+		}
+		return fmt.Sprintf("%s\n... (truncated, %s total)", string(chunk), FormatSize(fi.Size()))
+	}
+
+	if !utf8.Valid(data) {
+		return fmt.Sprintf("(binary file, %s)", FormatSize(fi.Size()))
+	}
+	return string(data)
+}
+
+func trimIncompleteUTF8Suffix(b []byte) []byte {
+	for i := 1; i <= 3 && i <= len(b); i++ {
+		tail := b[len(b)-i:]
+		if utf8.Valid(tail) {
+			return b
+		}
+		if tail[0] >= 0xC2 && tail[0] <= 0xF4 && !utf8.FullRune(tail) {
+			return b[:len(b)-i]
+		}
+	}
+	return b
+}
+
+type vendoredItem struct {
+	name    string
+	version string
+	digest  string
+}
+
 // DiffVendored compares vendored dependencies between two bundle manifests.
 func DiffVendored(a, b *BundleManifest) *VendoredDiff {
 	diff := &VendoredDiff{}
 
-	vendorA := make(map[string]BundleFileEntry)
-	vendorB := make(map[string]BundleFileEntry)
-
-	for _, f := range a.Files {
-		if strings.HasPrefix(f.Path, ".scafctl/vendor/") {
-			name := strings.TrimPrefix(f.Path, ".scafctl/vendor/")
-			name = strings.TrimSuffix(name, ".yaml")
-			vendorA[name] = f
+	collect := func(m *BundleManifest) []vendoredItem {
+		if m == nil {
+			return nil
 		}
-	}
-	for _, f := range b.Files {
-		if strings.HasPrefix(f.Path, ".scafctl/vendor/") {
-			name := strings.TrimPrefix(f.Path, ".scafctl/vendor/")
-			name = strings.TrimSuffix(name, ".yaml")
-			vendorB[name] = f
+		var out []vendoredItem
+		for _, f := range m.Files {
+			if strings.HasPrefix(f.Path, ".scafctl/vendor/") {
+				stem := strings.TrimPrefix(f.Path, ".scafctl/vendor/")
+				stem = strings.TrimSuffix(stem, ".yaml")
+				n, v := SplitNameVersion(stem)
+				out = append(out, vendoredItem{name: n, version: v, digest: f.Digest})
+			}
 		}
+		return out
 	}
 
-	for name := range vendorB {
-		if _, exists := vendorA[name]; !exists {
-			n, v := SplitNameVersion(name)
-			diff.Added = append(diff.Added, VendoredEntry{Name: n, Version: v})
+	itemsA := collect(a)
+	itemsB := collect(b)
+
+	// Cancel exact matching name@version + digest pairs first.
+	usedA := make([]bool, len(itemsA))
+	usedB := make([]bool, len(itemsB))
+	for ib, vb := range itemsB {
+		for ia, va := range itemsA {
+			if usedA[ia] {
+				continue
+			}
+			if va.name == vb.name && va.version == vb.version && va.digest == vb.digest {
+				usedA[ia] = true
+				usedB[ib] = true
+				break
+			}
 		}
 	}
 
-	for name := range vendorA {
-		if _, exists := vendorB[name]; !exists {
-			n, v := SplitNameVersion(name)
-			diff.Removed = append(diff.Removed, VendoredEntry{Name: n, Version: v})
+	// Pair remaining same name@version entries whose digests changed before
+	// falling back to cross-version matching by name.
+	for ib, vb := range itemsB {
+		if usedB[ib] {
+			continue
+		}
+		for ia, va := range itemsA {
+			if usedA[ia] {
+				continue
+			}
+			if va.name == vb.name && va.version == vb.version {
+				usedA[ia] = true
+				usedB[ib] = true
+				diff.Upgraded = append(diff.Upgraded, VendoredUpgrade{
+					Name: va.name,
+					From: va.version,
+					To:   vb.version,
+				})
+				break
+			}
 		}
 	}
 
-	// Check for version upgrades by comparing digests
-	for name, fb := range vendorB {
-		fa, exists := vendorA[name]
-		if exists && fa.Digest != fb.Digest {
-			n, v := SplitNameVersion(name)
-			_, vOld := SplitNameVersion(name)
-			diff.Upgraded = append(diff.Upgraded, VendoredUpgrade{Name: n, From: vOld, To: v})
+	remA := make(map[string][]vendoredItem)
+	for ia, va := range itemsA {
+		if !usedA[ia] {
+			remA[va.name] = append(remA[va.name], va)
 		}
 	}
+	remB := make(map[string][]vendoredItem)
+	for ib, vb := range itemsB {
+		if !usedB[ib] {
+			remB[vb.name] = append(remB[vb.name], vb)
+		}
+	}
+
+	nameSet := make(map[string]struct{})
+	for n := range remA {
+		nameSet[n] = struct{}{}
+	}
+	for n := range remB {
+		nameSet[n] = struct{}{}
+	}
+	names := make([]string, 0, len(nameSet))
+	for n := range nameSet {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+
+	for _, n := range names {
+		listA := remA[n]
+		listB := remB[n]
+		if len(listA) == 1 && len(listB) == 1 {
+			diff.Upgraded = append(diff.Upgraded, VendoredUpgrade{
+				Name: n,
+				From: listA[0].version,
+				To:   listB[0].version,
+			})
+			continue
+		}
+		for _, vb := range listB {
+			diff.Added = append(diff.Added, VendoredEntry{Name: vb.name, Version: vb.version})
+		}
+		for _, va := range listA {
+			diff.Removed = append(diff.Removed, VendoredEntry{Name: va.name, Version: va.version})
+		}
+	}
+
+	sort.Slice(diff.Added, func(i, j int) bool {
+		if diff.Added[i].Name != diff.Added[j].Name {
+			return diff.Added[i].Name < diff.Added[j].Name
+		}
+		return diff.Added[i].Version < diff.Added[j].Version
+	})
+	sort.Slice(diff.Removed, func(i, j int) bool {
+		if diff.Removed[i].Name != diff.Removed[j].Name {
+			return diff.Removed[i].Name < diff.Removed[j].Name
+		}
+		return diff.Removed[i].Version < diff.Removed[j].Version
+	})
+	sort.Slice(diff.Upgraded, func(i, j int) bool {
+		if diff.Upgraded[i].Name != diff.Upgraded[j].Name {
+			return diff.Upgraded[i].Name < diff.Upgraded[j].Name
+		}
+		if diff.Upgraded[i].From != diff.Upgraded[j].From {
+			return diff.Upgraded[i].From < diff.Upgraded[j].From
+		}
+		return diff.Upgraded[i].To < diff.Upgraded[j].To
+	})
 
 	if len(diff.Added) == 0 && len(diff.Removed) == 0 && len(diff.Upgraded) == 0 {
 		return nil
@@ -298,37 +589,107 @@ func DiffVendored(a, b *BundleManifest) *VendoredDiff {
 func DiffPlugins(a, b *BundleManifest) *PluginsDiff {
 	diff := &PluginsDiff{}
 
-	pluginsA := make(map[string]BundlePluginEntry)
-	for _, p := range a.Plugins {
-		pluginsA[pluginEntryKey(p)] = p
+	var listA, listB []BundlePluginEntry
+	if a != nil {
+		listA = a.Plugins
 	}
-	pluginsB := make(map[string]BundlePluginEntry)
-	for _, p := range b.Plugins {
-		pluginsB[pluginEntryKey(p)] = p
+	if b != nil {
+		listB = b.Plugins
 	}
 
-	for _, pb := range b.Plugins {
-		if _, exists := pluginsA[pluginEntryKey(pb)]; !exists {
-			diff.Added = append(diff.Added, PluginDiffEntry{Name: pb.Name, VersionTo: pb.Version})
+	usedA := make([]bool, len(listA))
+	usedB := make([]bool, len(listB))
+
+	// Pair full plugin identities (registry, name, kind) first so distinct kinds
+	// sharing a name and registry never overwrite each other.
+	for ib, pb := range listB {
+		for ia, pa := range listA {
+			if usedA[ia] {
+				continue
+			}
+			if pa.Registry == pb.Registry && pa.Name == pb.Name && pa.Kind == pb.Kind {
+				usedA[ia] = true
+				usedB[ib] = true
+				if pa.Version != pb.Version {
+					diff.Modified = append(diff.Modified, PluginDiffEntry{
+						Name:        pb.Name,
+						VersionFrom: pa.Version,
+						VersionTo:   pb.Version,
+					})
+				}
+				break
+			}
 		}
 	}
 
-	for _, pa := range a.Plugins {
-		if _, exists := pluginsB[pluginEntryKey(pa)]; !exists {
+	remA := make(map[string][]BundlePluginEntry)
+	for ia, pa := range listA {
+		if !usedA[ia] {
+			k := pluginEntryKey(pa)
+			remA[k] = append(remA[k], pa)
+		}
+	}
+	remB := make(map[string][]BundlePluginEntry)
+	for ib, pb := range listB {
+		if !usedB[ib] {
+			k := pluginEntryKey(pb)
+			remB[k] = append(remB[k], pb)
+		}
+	}
+
+	keysSet := make(map[string]struct{})
+	for k := range remA {
+		keysSet[k] = struct{}{}
+	}
+	for k := range remB {
+		keysSet[k] = struct{}{}
+	}
+	keys := make([]string, 0, len(keysSet))
+	for k := range keysSet {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	for _, k := range keys {
+		unmatchedA := remA[k]
+		unmatchedB := remB[k]
+		if len(unmatchedA) == 1 && len(unmatchedB) == 1 {
+			diff.Modified = append(diff.Modified, PluginDiffEntry{
+				Name:        unmatchedB[0].Name,
+				VersionFrom: unmatchedA[0].Version,
+				VersionTo:   unmatchedB[0].Version,
+			})
+			continue
+		}
+		for _, pb := range unmatchedB {
+			diff.Added = append(diff.Added, PluginDiffEntry{Name: pb.Name, VersionTo: pb.Version})
+		}
+		for _, pa := range unmatchedA {
 			diff.Removed = append(diff.Removed, PluginDiffEntry{Name: pa.Name, VersionFrom: pa.Version})
 		}
 	}
 
-	for _, pb := range b.Plugins {
-		pa, exists := pluginsA[pluginEntryKey(pb)]
-		if exists && (pa.Version != pb.Version || pa.Kind != pb.Kind) {
-			diff.Modified = append(diff.Modified, PluginDiffEntry{
-				Name:        pb.Name,
-				VersionFrom: pa.Version,
-				VersionTo:   pb.Version,
-			})
+	sort.Slice(diff.Added, func(i, j int) bool {
+		if diff.Added[i].Name != diff.Added[j].Name {
+			return diff.Added[i].Name < diff.Added[j].Name
 		}
-	}
+		return diff.Added[i].VersionTo < diff.Added[j].VersionTo
+	})
+	sort.Slice(diff.Removed, func(i, j int) bool {
+		if diff.Removed[i].Name != diff.Removed[j].Name {
+			return diff.Removed[i].Name < diff.Removed[j].Name
+		}
+		return diff.Removed[i].VersionFrom < diff.Removed[j].VersionFrom
+	})
+	sort.Slice(diff.Modified, func(i, j int) bool {
+		if diff.Modified[i].Name != diff.Modified[j].Name {
+			return diff.Modified[i].Name < diff.Modified[j].Name
+		}
+		if diff.Modified[i].VersionFrom != diff.Modified[j].VersionFrom {
+			return diff.Modified[i].VersionFrom < diff.Modified[j].VersionFrom
+		}
+		return diff.Modified[i].VersionTo < diff.Modified[j].VersionTo
+	})
 
 	if len(diff.Added) == 0 && len(diff.Removed) == 0 && len(diff.Modified) == 0 {
 		return nil
@@ -404,13 +765,16 @@ func ShouldIgnore(path string, patterns []string) bool {
 func CountChanges(result *DiffResult) string {
 	var parts []string
 	if result.Solution != nil {
-		resolverChanges := len(result.Solution.Resolvers.Added) + len(result.Solution.Resolvers.Removed)
+		resolverChanges := len(result.Solution.Resolvers.Added) + len(result.Solution.Resolvers.Removed) + len(result.Solution.Resolvers.Modified)
 		if resolverChanges > 0 {
 			parts = append(parts, fmt.Sprintf("%d resolver(s) changed", resolverChanges))
 		}
-		actionChanges := len(result.Solution.Actions.Added) + len(result.Solution.Actions.Removed)
+		actionChanges := len(result.Solution.Actions.Added) + len(result.Solution.Actions.Removed) + len(result.Solution.Actions.Modified)
 		if actionChanges > 0 {
 			parts = append(parts, fmt.Sprintf("%d action(s) changed", actionChanges))
+		}
+		if resolverChanges == 0 && actionChanges == 0 && len(result.Solution.Changes) > 0 {
+			parts = append(parts, fmt.Sprintf("%d solution change(s)", len(result.Solution.Changes)))
 		}
 	}
 	if result.Files != nil {
