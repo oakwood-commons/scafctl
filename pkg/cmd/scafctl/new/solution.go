@@ -353,12 +353,12 @@ func (o *SolutionOptions) emitResult(ctx context.Context, w *writer.Writer, resu
 			return exitcode.WithCode(err, exitcode.GeneralError)
 		}
 		if !shouldKvx {
-			w.Successf("Solution written to %s\n", o.OutputFile)
+			w.Successf("Solution written to %s", o.OutputFile)
 			if len(result.NextSteps) > 0 {
-				w.Plain("")
+				w.Plainln("")
 				w.Infof("Next steps:")
 				for _, step := range result.NextSteps {
-					w.Plainf("  • %s\n", step)
+					w.Plainlnf("  • %s", step)
 				}
 			}
 			return nil

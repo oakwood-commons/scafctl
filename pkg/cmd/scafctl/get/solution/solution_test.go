@@ -1782,10 +1782,10 @@ spec:
 	assert.Contains(t, stdout, "extraLabels")
 	assert.Contains(t, stdout, "projectName")
 
-	runIdx := strings.Index(stdout, "│ Run")
-	examplesIdx := strings.Index(stdout, "│ Examples")
-	paramsIdx := strings.Index(stdout, "│ Parameters")
-	actionsIdx := strings.Index(stdout, "│ Actions")
+	runIdx := strings.Index(stdout, "\nRun\n")
+	examplesIdx := strings.Index(stdout, "\nExamples\n")
+	paramsIdx := strings.Index(stdout, "\nParameters\n")
+	actionsIdx := strings.Index(stdout, "\nActions\n")
 	require.Greater(t, examplesIdx, runIdx, "Examples must appear after Run")
 	require.Less(t, examplesIdx, paramsIdx, "Examples must appear before Parameters")
 	require.Less(t, paramsIdx, actionsIdx, "Parameters must appear before Actions")
@@ -1805,7 +1805,7 @@ spec:
 	require.NoError(t, err)
 	assert.Contains(t, bootstrapDrillOut, "--action bootstrap")
 	assert.Contains(t, bootstrapDrillOut, "projectName")
-	bootstrapParamsIdx := strings.Index(bootstrapDrillOut, "│ Parameters")
+	bootstrapParamsIdx := strings.Index(bootstrapDrillOut, "\nParameters\n")
 	require.Greater(t, bootstrapParamsIdx, 0)
 	assert.NotContains(t, bootstrapDrillOut[bootstrapParamsIdx:], "repoName")
 

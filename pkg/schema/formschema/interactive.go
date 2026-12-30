@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/oakwood-commons/kvx/pkg/tui"
+	provdetail "github.com/oakwood-commons/scafctl/pkg/provider/detail"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
@@ -148,11 +149,11 @@ func BuildRunFormSchema(params []inspect.ParamUsage, opts RunFormOptions) ([]byt
 	}
 
 	var schemaOpts []Option
-	if opts.Title != "" {
-		schemaOpts = append(schemaOpts, WithTitle(opts.Title))
+	if title := provdetail.SanitizeInlineText(opts.Title); title != "" {
+		schemaOpts = append(schemaOpts, WithTitle(title))
 	}
-	if opts.Description != "" {
-		schemaOpts = append(schemaOpts, WithDescription(opts.Description))
+	if desc := provdetail.SanitizeInlineText(opts.Description); desc != "" {
+		schemaOpts = append(schemaOpts, WithDescription(desc))
 	}
 
 	doc, err := FromParams(effectiveParams, schemaOpts...)
@@ -190,13 +191,7 @@ func BuildRunFormSchema(params []inspect.ParamUsage, opts RunFormOptions) ([]byt
 				prop["default"] = ""
 				continue
 			}
-			if defVal, hasDef := prop["default"]; hasDef {
-				if defMap, isMap := defVal.(map[string]any); isMap {
-					if rawDef, mErr := json.Marshal(defMap); mErr == nil {
-						prop["default"] = string(rawDef)
-					}
-				}
-			}
+			normalizeStructuredFormProperty(prop)
 			if len(p.AllowedValues) == 0 {
 				continue
 			}
@@ -205,7 +200,7 @@ func BuildRunFormSchema(params []inspect.ParamUsage, opts RunFormOptions) ([]byt
 			}
 			hintVals := make([]string, 0, len(p.AllowedValues))
 			for _, v := range p.AllowedValues {
-				hintVals = append(hintVals, fmt.Sprintf("%v", v))
+				hintVals = append(hintVals, provdetail.SanitizeInlineText(fmt.Sprintf("%v", v)))
 			}
 			hint := "Suggested values: " + strings.Join(hintVals, ", ")
 			if existingDesc, _ := prop["description"].(string); existingDesc != "" {
@@ -227,17 +222,17 @@ func BuildRunFormSchema(params []inspect.ParamUsage, opts RunFormOptions) ([]byt
 		"argStyle":   argStyle,
 		"fieldOrder": fieldOrder,
 	}
-	if opts.Title != "" {
-		formExt["title"] = opts.Title
+	if title := provdetail.SanitizeInlineText(opts.Title); title != "" {
+		formExt["title"] = title
 	}
-	if opts.Description != "" {
-		formExt["description"] = opts.Description
+	if desc := provdetail.SanitizeInlineText(opts.Description); desc != "" {
+		formExt["description"] = desc
 	}
-	if opts.Target != "" {
-		formExt["target"] = opts.Target
+	if target := provdetail.SanitizeInlineText(opts.Target); target != "" {
+		formExt["target"] = target
 	}
-	if opts.CommandPrefix != "" {
-		formExt["commandPrefix"] = opts.CommandPrefix
+	if cmdPrefix := provdetail.SanitizeCommandText(opts.CommandPrefix); cmdPrefix != "" {
+		formExt["commandPrefix"] = cmdPrefix
 	}
 	if dialect := strings.TrimSpace(opts.ShellDialect); dialect != "" {
 		formExt["shellDialect"] = dialect
@@ -311,10 +306,8 @@ func PrepareInitialFormValuesWithAliases(
 	aliases map[string][]string,
 ) (map[string]any, map[string]string) {
 	encodeVal := func(v any) any {
-		if m, ok := v.(map[string]any); ok {
-			if raw, err := json.Marshal(m); err == nil {
-				return string(raw)
-			}
+		if encoded, ok := encodeStructuredJSON(v); ok {
+			return encoded
 		}
 		return v
 	}
@@ -348,10 +341,8 @@ func PrepareInitialFormValuesWithAliases(
 			}
 		}
 		if !matchedAlias && !p.Sensitive {
-			if defMap, isMap := p.Default.(map[string]any); isMap {
-				if raw, err := json.Marshal(defMap); err == nil {
-					out[p.Name] = string(raw)
-				}
+			if encoded, ok := encodeStructuredJSON(p.Default); ok {
+				out[p.Name] = encoded
 			}
 		}
 	}
@@ -381,6 +372,27 @@ func MergeFormValuesWithAliases(
 	params []inspect.ParamUsage,
 	aliasUsed map[string]string,
 ) map[string]any {
+	merged, _ := mergeFormValuesWithAliases(existing, submitted, params, aliasUsed, false)
+	return merged
+}
+
+// MergeFormValuesValidated merges submitted interactive form values into
+// existing CLI parameters like MergeFormValuesWithAliases, while rejecting
+// invalid or null JSON payloads for structured-array string fields.
+func MergeFormValuesValidated(
+	existing, submitted map[string]any,
+	params []inspect.ParamUsage,
+	aliasUsed map[string]string,
+) (map[string]any, error) {
+	return mergeFormValuesWithAliases(existing, submitted, params, aliasUsed, true)
+}
+
+func mergeFormValuesWithAliases(
+	existing, submitted map[string]any,
+	params []inspect.ParamUsage,
+	aliasUsed map[string]string,
+	validateArrays bool,
+) (map[string]any, error) {
 	merged := make(map[string]any, len(existing)+len(submitted))
 	maps.Copy(merged, existing)
 
@@ -398,7 +410,7 @@ func MergeFormValuesWithAliases(
 		p, known := paramByName[k]
 		jsonType := ""
 		if known {
-			jsonType, _ = MapParamType(p.Type)
+			jsonType = effectiveFormParamJSONType(p)
 		}
 
 		// Handle tri-state optional boolean control ("", "true", "false").
@@ -426,8 +438,25 @@ func MergeFormValuesWithAliases(
 					origVal = existing[alias]
 				}
 			}
-			if jsonType == TypeObject || isExistingMap(origVal) {
+			switch {
+			case jsonType == TypeObject || isExistingMap(origVal):
 				if decoded, ok := decodeJSONObject(s); ok {
+					v = decoded
+				}
+			case jsonType == TypeArray || isStructuredArray(origVal):
+				if strings.TrimSpace(s) == "" && !p.Required && origVal == nil && p.Default == nil {
+					delete(merged, k)
+					if alias, ok := aliasUsed[k]; ok {
+						delete(merged, alias)
+					}
+					continue
+				}
+				decoded, ok := decodeJSONArray(s)
+				if !ok {
+					if validateArrays {
+						return nil, fmt.Errorf("parameter %q must be a valid JSON array", k)
+					}
+				} else {
 					v = decoded
 				}
 			}
@@ -448,7 +477,7 @@ func MergeFormValuesWithAliases(
 		merged[k] = v
 	}
 
-	return merged
+	return merged, nil
 }
 
 // ValuesJSONEqual reports whether a and b represent the same value, treating
@@ -468,8 +497,135 @@ func ValuesJSONEqual(a, b any) bool {
 }
 
 func isExistingMap(v any) bool {
-	_, ok := v.(map[string]any)
-	return ok
+	if v == nil {
+		return false
+	}
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return false
+		}
+		rv = rv.Elem()
+	}
+	return rv.Kind() == reflect.Map
+}
+
+func isComplexKind(k reflect.Kind) bool {
+	return k == reflect.Map || k == reflect.Slice || k == reflect.Array || k == reflect.Struct
+}
+
+func isStructuredArray(v any) bool {
+	if v == nil {
+		return false
+	}
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return false
+		}
+		rv = rv.Elem()
+	}
+	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
+		return false
+	}
+	elemType := rv.Type().Elem()
+	for elemType.Kind() == reflect.Pointer {
+		elemType = elemType.Elem()
+	}
+	if isComplexKind(elemType.Kind()) {
+		return true
+	}
+	for i := range rv.Len() {
+		ev := rv.Index(i)
+		for ev.IsValid() && (ev.Kind() == reflect.Interface || ev.Kind() == reflect.Pointer) {
+			if ev.IsNil() {
+				break
+			}
+			ev = ev.Elem()
+		}
+		if !ev.IsValid() {
+			continue
+		}
+		if isComplexKind(ev.Kind()) {
+			return true
+		}
+	}
+	return false
+}
+
+func isStructuredArraySchemaProp(prop map[string]any) bool {
+	if rawType, _ := prop["type"].(string); rawType != TypeArray {
+		return false
+	}
+	if itemsMap, ok := prop["items"].(map[string]any); ok {
+		itemType, _ := itemsMap["type"].(string)
+		if itemType == TypeObject || itemType == TypeArray || itemsMap["properties"] != nil {
+			return true
+		}
+	}
+	if isStructuredArray(prop["default"]) {
+		return true
+	}
+	if exs, ok := prop["examples"].([]any); ok {
+		for _, ex := range exs {
+			if isStructuredArray(ex) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func encodeStructuredJSON(v any) (string, bool) {
+	if !isExistingMap(v) && !isStructuredArray(v) {
+		return "", false
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "", false
+	}
+	return string(raw), true
+}
+
+func normalizeStructuredFormProperty(prop map[string]any) {
+	if prop == nil {
+		return
+	}
+	if isStructuredArraySchemaProp(prop) {
+		prop["type"] = TypeString
+		delete(prop, "items")
+		delete(prop, "minItems")
+		delete(prop, "maxItems")
+		delete(prop, "uniqueItems")
+		if exs, ok := prop["examples"].([]any); ok {
+			encodedExs := make([]any, len(exs))
+			for i, ex := range exs {
+				if s, encOK := encodeStructuredJSON(ex); encOK {
+					encodedExs[i] = s
+				} else {
+					encodedExs[i] = ex
+				}
+			}
+			prop["examples"] = encodedExs
+		}
+	}
+	if defVal, hasDef := prop["default"]; hasDef {
+		if encoded, ok := encodeStructuredJSON(defVal); ok {
+			prop["default"] = encoded
+		}
+	}
+}
+
+func normalizeStructuredFormProperties(doc map[string]any) {
+	props, ok := doc["properties"].(map[string]any)
+	if !ok {
+		return
+	}
+	for _, rawProp := range props {
+		if prop, propOK := rawProp.(map[string]any); propOK {
+			normalizeStructuredFormProperty(prop)
+		}
+	}
 }
 
 func triStateBoolEnum(existingEnum any) []string {
@@ -504,22 +660,54 @@ func triStateBoolEnum(existingEnum any) []string {
 }
 
 func decodeJSONObject(raw string) (map[string]any, bool) {
+	return decodeJSONTyped[map[string]any](raw)
+}
+
+func decodeJSONArray(raw string) ([]any, bool) {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	if !strings.HasPrefix(trimmed, "[") {
 		return nil, false
+	}
+	return decodeJSONTyped[[]any](trimmed)
+}
+
+func decodeJSONTyped[T any](raw string) (T, bool) {
+	var zero T
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.EqualFold(trimmed, "null") {
+		return zero, false
 	}
 	dec := json.NewDecoder(strings.NewReader(trimmed))
 	dec.UseNumber()
-	var decoded map[string]any
-	if err := dec.Decode(&decoded); err != nil || decoded == nil {
-		return nil, false
+	var decoded T
+	if err := dec.Decode(&decoded); err != nil {
+		return zero, false
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); err != io.EOF {
-		return nil, false
+		return zero, false
 	}
-	normalized, ok := normalizeJSONValue(decoded).(map[string]any)
-	return normalized, ok
+	rv := reflect.ValueOf(decoded)
+	if !rv.IsValid() || ((rv.Kind() == reflect.Map || rv.Kind() == reflect.Slice) && rv.IsNil()) {
+		return zero, false
+	}
+	normalized, ok := normalizeJSONValue(decoded).(T)
+	if !ok {
+		return zero, false
+	}
+	return normalized, true
+}
+
+func effectiveFormParamJSONType(p inspect.ParamUsage) string {
+	var enumVals []any
+	if !p.Sensitive && p.Validation != nil && len(p.Validation.Enum) > 0 {
+		enumVals = p.Validation.Enum
+	}
+	primaryType, _, _ := resolvePropertySchemaTypes(p, enumVals)
+	if primaryType != "" {
+		return primaryType
+	}
+	return TypeString
 }
 
 func normalizeJSONValue(v any) any {

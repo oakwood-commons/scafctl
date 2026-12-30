@@ -5,6 +5,7 @@ package run
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -908,8 +909,13 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 		}
 	}
 
+	perActionStreamOpt, flushActionStreams := wrapPerActionLineBuffers(actionStreams)
+	defer func() {
+		_ = flushActionStreams()
+	}()
+
 	fpChecker := fingerprint.NewChecker(stateData)
-	actionExecutor := action.NewExecutor(
+	executorOpts := []action.ExecutorOption{
 		action.WithRegistry(reg),
 		action.WithPluginAliases(sol.PluginAliasMap()),
 		action.WithResolverData(resolverData),
@@ -925,12 +931,22 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 		action.WithFingerprintChecker(fpChecker),
 		action.WithNoCache(o.SkipFingerprint),
 		action.WithCalls(sol.Spec.Calls),
-	)
-	if funcBinder != nil {
-		action.WithTemplateFuncBinder(funcBinder)(actionExecutor)
 	}
+	if perActionStreamOpt != nil {
+		executorOpts = append(executorOpts, perActionStreamOpt)
+	}
+	if funcBinder != nil {
+		executorOpts = append(executorOpts, action.WithTemplateFuncBinder(funcBinder))
+	}
+	actionExecutor := action.NewExecutor(executorOpts...)
 
 	result, err := actionExecutor.Execute(actionCtx, workflow)
+	if flushErr := flushActionStreams(); flushErr != nil {
+		err = errors.Join(err, fmt.Errorf("flushing action output: %w", flushErr))
+		if result != nil && result.FinalStatus != action.ExecutionCancelled {
+			result.FinalStatus = action.ExecutionFailed
+		}
+	}
 	if liveRenderer != nil {
 		liveRenderer.Stop()
 	}

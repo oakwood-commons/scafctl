@@ -1347,3 +1347,45 @@ func TestBuildUsageCardData_OmitsStandaloneNameAndVersion(t *testing.T) {
 	assert.NotEmpty(t, card["params"])
 	assert.NotEmpty(t, card["actions"])
 }
+
+func TestBuildUsageCardData_SummarizesComplexDefaultsAndExamples(t *testing.T) {
+	t.Parallel()
+
+	u := &UsageInfo{
+		Name: "complex-defaults",
+		Params: []ParamUsage{
+			{
+				Name:    "items",
+				Type:    "array",
+				Default: []any{map[string]any{"port": 80}, map[string]any{"port": 443}},
+				Example: []map[string]any{{"host": "a.internal"}},
+			},
+			{
+				Name:    "tags",
+				Type:    "object",
+				Default: map[string]any{"a": "1", "b": "2", "c": "3", "d": "4"},
+			},
+			{
+				Name:    "arches",
+				Type:    "array",
+				Default: []any{"amd64", "arm64"},
+			},
+			{
+				Name:    "env",
+				Type:    "string",
+				Default: "dev",
+			},
+		},
+	}
+
+	card := BuildUsageCardData(u)
+	params, ok := card["params"].([]map[string]any)
+	require.True(t, ok)
+	require.Len(t, params, 4)
+
+	assert.Equal(t, "default: [2 items]", params[0]["status"])
+	assert.Contains(t, params[0]["description"], "example: [1 item]")
+	assert.Equal(t, "default: {4 keys}", params[1]["status"])
+	assert.Equal(t, `default: ["amd64","arm64"]`, params[2]["status"])
+	assert.Equal(t, "default: dev", params[3]["status"])
+}

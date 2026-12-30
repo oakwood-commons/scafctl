@@ -35,23 +35,43 @@ var usageCardSchemaJSON []byte
 //go:embed solution_graph_schema.json
 var solutionGraphSchemaJSON []byte
 
+// configureUsageKvxPayload selects the card projection and schema only for
+// interactive auto/card formats without CEL filtering so explicit non-card
+// formats (such as tree or table) retain the full UsageInfo document.
+func configureUsageKvxPayload(u *inspect.UsageInfo, kvxOpts *kvx.OutputOptions, interactive bool, expression, where string) (any, error) {
+	if kvxOpts != nil && interactive && (kvx.IsAutoFormat(kvxOpts.Format) || kvxOpts.Format == kvx.OutputFormatCard) && expression == "" && where == "" {
+		hints, _, err := usageCardColumnHints()
+		if err != nil {
+			return nil, err
+		}
+		kvxOpts.DisplaySchemaJSON = usageCardSchemaJSON
+		kvxOpts.ColumnHints = hints
+		return inspect.BuildUsageCardData(u), nil
+	}
+	return u, nil
+}
+
 // renderUsageCard renders a consumer-facing UsageInfo view using kvx's static
-// x-kvx-detail card renderer (width-wrapped, unclipped, ANSI-sanitized).
+// x-kvx-detail card renderer without an outer box border.
 func renderUsageCard(w *writer.Writer, u *inspect.UsageInfo) error {
+	return renderUsageCardWithBorder(w, u, false)
+}
+
+func renderUsageCardWithBorder(w *writer.Writer, u *inspect.UsageInfo, bordered bool) error {
 	if w == nil || u == nil {
 		return nil
 	}
 
-	hints, ds, err := tui.ParseSchemaWithDisplay(usageCardSchemaJSON)
+	hints, ds, err := usageCardColumnHints()
 	if err != nil {
-		return fmt.Errorf("parsing usage card schema: %w", err)
+		return err
 	}
-	hints = mergeNestedItemColumnHints(usageCardSchemaJSON, hints)
 
 	cardData := inspect.BuildUsageCardData(u)
 	rendered, err := kvx.RenderCard(cardData, tui.TableOptions{
 		NoColor:     w.NoColor(),
-		Bordered:    true,
+		Bordered:    bordered,
+		Borderless:  !bordered,
 		ColumnHints: hints,
 		Schema:      ds,
 	})
@@ -61,6 +81,33 @@ func renderUsageCard(w *writer.Writer, u *inspect.UsageInfo) error {
 
 	w.Plain(rendered)
 	return nil
+}
+
+func usageCardColumnHints() (map[string]tui.ColumnHint, *tui.DisplaySchema, error) {
+	hints, ds, err := tui.ParseSchemaWithDisplay(usageCardSchemaJSON)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parsing usage card schema: %w", err)
+	}
+	hints = mergeNestedItemColumnHints(usageCardSchemaJSON, hints)
+
+	applyHint := func(col string, maxWidth, priority int, flex bool) {
+		h := hints[col]
+		h.MaxWidth = maxWidth
+		h.Priority = priority
+		if flex {
+			h.Flex = true
+		}
+		hints[col] = h
+	}
+	applyHint("name", 24, 10, false)
+	applyHint("type", 12, 8, false)
+	applyHint("status", 26, 9, false)
+	applyHint("parameters", 22, 6, false)
+	applyHint("description", 44, 7, true)
+	applyHint("command", 56, 10, true)
+	applyHint("url", 60, 9, true)
+
+	return hints, ds, nil
 }
 
 // mergeNestedItemColumnHints extracts Title Case DisplayName hints from
@@ -168,7 +215,14 @@ func (o *CmdOptionsVersion) runInteractiveSolutionForm(
 	}
 
 	noColor := o.CliParams != nil && o.CliParams.NoColor
-	previewFn := o.buildSolutionPreviewFunc(execCtx, sol, prepared.Registry, formCfg)
+	basePreviewFn := o.buildSolutionPreviewFunc(execCtx, sol, prepared.Registry, formCfg)
+	previewFn := func(values map[string]any) (any, error) {
+		merged, mErr := formschema.MergeFormValuesValidated(nil, values, usage.Params, nil)
+		if mErr != nil {
+			return nil, exitcode.WithCode(mErr, exitcode.InvalidInput)
+		}
+		return basePreviewFn(merged)
+	}
 
 	inReader := o.stdin()
 	outWriter := io.Discard
@@ -193,7 +247,14 @@ func (o *CmdOptionsVersion) runInteractiveSolutionForm(
 		return nil
 	}
 
-	return o.executeSubmittedSolution(execCtx, w, sol, prepared.Registry, formCfg, res.Values)
+	submitted, mErr := formschema.MergeFormValuesValidated(nil, res.Values, usage.Params, nil)
+	if mErr != nil {
+		if w != nil {
+			w.Errorf("%v", mErr)
+		}
+		return exitcode.WithCode(mErr, exitcode.InvalidInput)
+	}
+	return o.executeSubmittedSolution(execCtx, w, sol, prepared.Registry, formCfg, submitted)
 }
 
 func (o *CmdOptionsVersion) prepareForInteractive(ctx context.Context) (*prepare.Result, error) {

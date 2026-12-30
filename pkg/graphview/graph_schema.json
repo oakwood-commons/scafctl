@@ -29,6 +29,7 @@
           "kind",
           "phase",
           "status",
+          "runStatus",
           "duration",
           "provider",
           "section",
@@ -253,6 +254,10 @@
           "output": {
             "type": "string",
             "title": "Output"
+          },
+          "runStatus": {
+            "type": "string",
+            "title": "Completion"
           },
           "resolvers": {
             "type": "array",

@@ -46,6 +46,11 @@
         "layout": "code"
       },
       {
+        "title": "Dynamic paths detected",
+        "fields": ["dynamicPaths"],
+        "layout": "code"
+      },
+      {
         "title": "Summary",
         "fields": ["summary"],
         "layout": "inline"
@@ -100,6 +105,12 @@
       "items": { "type": "string" },
       "title": "Plugin dependencies",
       "description": "Declared plugin dependencies"
+    },
+    "dynamicPaths": {
+      "type": "array",
+      "items": { "type": "string" },
+      "title": "Dynamic paths detected",
+      "description": "Dynamic path expressions that cannot be statically resolved during file bundling"
     },
     "summary": {
       "type": "string",

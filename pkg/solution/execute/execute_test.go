@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -635,4 +637,54 @@ func TestSanitizeResolverDataForResponse(t *testing.T) {
 
 	// Input map must not be mutated in place.
 	assert.Contains(t, raw, celexp.VarRequest)
+}
+
+func TestActions_LineBufferUnsynchronizedBuffer(t *testing.T) {
+	t.Parallel()
+
+	reg := provider.NewRegistry()
+	require.NoError(t, reg.Register(&stubExecProvider{
+		name: "half-streamer",
+		fn: func(ctx context.Context, input any) (*provider.Output, error) {
+			in, _ := input.(map[string]any)
+			tag, _ := in["tag"].(string)
+			streams, ok := provider.IOStreamsFromContext(ctx)
+			require.True(t, ok)
+			for i := range 5 {
+				_, _ = fmt.Fprintf(streams.Out, "%s-part1-", tag)
+				time.Sleep(time.Millisecond)
+				_, _ = fmt.Fprintf(streams.Out, "part2-%d\n", i)
+			}
+			return &provider.Output{Data: map[string]any{"success": true}, Streamed: true}, nil
+		},
+	}))
+
+	sol := &solution.Solution{
+		Metadata: solution.Metadata{Name: "concurrent-actions-race"},
+		Spec: solution.Spec{
+			Workflow: &action.Workflow{
+				Actions: map[string]*action.Action{
+					"a": {Provider: "half-streamer", Inputs: map[string]*spec.ValueRef{"tag": {Literal: "alpha"}}},
+					"b": {Provider: "half-streamer", Inputs: map[string]*spec.ValueRef{"tag": {Literal: "beta"}}},
+				},
+			},
+		},
+	}
+
+	var rawOut bytes.Buffer
+	res, err := Actions(context.Background(), sol, nil, reg, ActionExecutionConfig{
+		DefaultTimeout:   5 * time.Second,
+		GracePeriod:      time.Second,
+		MaxConcurrency:   2,
+		ProgressCallback: action.NoOpProgressCallback{},
+		IOStreams:        &provider.IOStreams{Out: &rawOut, ErrOut: &rawOut},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, action.ExecutionSucceeded, res.Result.FinalStatus)
+
+	lines := strings.Split(strings.TrimSuffix(rawOut.String(), "\n"), "\n")
+	assert.Len(t, lines, 10)
+	for _, line := range lines {
+		assert.Regexp(t, `^(alpha|beta)-part1-part2-[0-4]$`, line)
+	}
 }

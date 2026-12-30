@@ -13,6 +13,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func ptrString(s string) *string                   { return &s }
@@ -314,4 +315,59 @@ func TestDetectDynamicPaths_NonFileProvider(t *testing.T) {
 
 	warnings := DetectDynamicPaths(sol)
 	assert.Empty(t, warnings, "non-file/solution providers should not produce warnings")
+}
+
+func TestUncoveredDynamicPaths(t *testing.T) {
+	t.Parallel()
+
+	tmplWarn := DynamicPathWarning{Location: "action 'a'", Kind: "tmpl", Expression: "configs/{{ .env }}.yaml"}
+	nestedTmpl := DynamicPathWarning{Location: "action 'nested'", Kind: "tmpl", Expression: "configs/{{ .env }}/{{ .file }}.yaml"}
+	exprWarn := DynamicPathWarning{Location: "action 'b'", Kind: "expr", Expression: `'templates/' + name + '.tmpl'`}
+	opaqueWarn := DynamicPathWarning{Location: "resolver 'c'", Kind: "rslvr", Expression: "configPath"}
+
+	// Single-segment globs must NOT suppress warnings for unconstrained dynamic
+	// spans because a runtime value like "team/dev" crosses path separators.
+	assert.False(t, IsDynamicPathCovered(tmplWarn, []string{"configs/*.yaml"}))
+	assert.True(t, IsDynamicPathCovered(tmplWarn, []string{"configs/**/*.yaml"}))
+	assert.True(t, IsDynamicPathCovered(tmplWarn, []string{"./configs/**"}))
+	assert.False(t, IsDynamicPathCovered(tmplWarn, []string{"configs/**/_*.yaml"}))
+	assert.False(t, IsDynamicPathCovered(tmplWarn, []string{"configs/???.yaml"}))
+	assert.False(t, IsDynamicPathCovered(tmplWarn, []string{"configs/[a-z]*.yaml"}))
+	assert.False(t, IsDynamicPathCovered(tmplWarn, []string{"configs/**/*_dev.yaml"}))
+	assert.False(t, IsDynamicPathCovered(tmplWarn, []string{"other/*.yaml"}))
+	assert.False(t, IsDynamicPathCovered(tmplWarn, []string{"other/**/*.yaml"}))
+
+	prefixedTmpl := DynamicPathWarning{Location: "action 'p'", Kind: "tmpl", Expression: "configs/env-{{ .env }}.yaml"}
+	assert.True(t, IsDynamicPathCovered(prefixedTmpl, []string{"configs/**/*.yaml"}))
+	assert.False(t, IsDynamicPathCovered(prefixedTmpl, []string{"configs/env-*.yaml"}))
+	assert.False(t, IsDynamicPathCovered(prefixedTmpl, []string{"configs/**/env-*.yaml"}))
+	assert.False(t, IsDynamicPathCovered(prefixedTmpl, []string{"configs/*.yaml"}))
+	assert.False(t, IsDynamicPathCovered(prefixedTmpl, []string{"configs/prod-*.yaml"}))
+
+	assert.False(t, IsDynamicPathCovered(nestedTmpl, []string{"configs/*.yaml"}))
+	assert.True(t, IsDynamicPathCovered(nestedTmpl, []string{"configs/**/*.yaml"}))
+
+	assert.True(t, IsDynamicPathCovered(exprWarn, []string{"templates/**/*.tmpl"}))
+	assert.False(t, IsDynamicPathCovered(exprWarn, []string{"templates/*.yaml"}))
+
+	// Control-flow templates and top-level CEL conditionals must fail closed unless
+	// a catch-all recursive pattern is configured.
+	condTmpl := DynamicPathWarning{Location: "action 'cond'", Kind: "tmpl", Expression: "configs/{{if .prefix}}optional/fixed/{{end}}{{.env}}.yaml"}
+	assert.False(t, IsDynamicPathCovered(condTmpl, []string{"configs/**/fixed/**/*.yaml"}))
+	assert.True(t, IsDynamicPathCovered(condTmpl, []string{"**"}))
+
+	ternaryExpr := DynamicPathWarning{Location: "action 'tern'", Kind: "expr", Expression: `_.useYaml ? 'configs/' + _.name + '.yaml' : 'configs/' + _.name + '.txt'`}
+	assert.False(t, IsDynamicPathCovered(ternaryExpr, []string{"**/*.txt"}))
+	assert.True(t, IsDynamicPathCovered(ternaryExpr, []string{"**/*"}))
+
+	assert.False(t, IsDynamicPathCovered(opaqueWarn, []string{"configs/*.yaml"}))
+	assert.False(t, IsDynamicPathCovered(opaqueWarn, []string{"*"}))
+	assert.True(t, IsDynamicPathCovered(opaqueWarn, []string{"**/*"}))
+	assert.True(t, IsDynamicPathCovered(opaqueWarn, []string{"**"}))
+
+	sol := &solution.Solution{}
+	sol.Bundle.Include = []string{"configs/**/*.yaml"}
+	uncovered := UncoveredDynamicPaths(sol, []DynamicPathWarning{tmplWarn, exprWarn})
+	require.Len(t, uncovered, 1)
+	assert.Equal(t, exprWarn, uncovered[0])
 }

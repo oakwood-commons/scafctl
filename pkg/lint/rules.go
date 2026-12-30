@@ -986,6 +986,17 @@ var KnownRules = map[string]RuleMeta{
 			"# Mutating HTTP method in a resolver -> move to workflow.actions\nspec:\n  workflow:\n    actions:\n      removeItem:\n        provider: http\n        inputs:\n          url: https://api.example.com/items/1\n          method: DELETE\n\n# Read-only GraphQL query POST in a resolver -> allowed without warning\nspec:\n  resolvers:\n    viewer:\n      resolve:\n        with:\n          - provider: http\n            inputs:\n              url: https://api.example.com/graphql\n              method: POST\n              body:\n                query: \"{ viewer { login } }\"",
 		},
 	},
+	ruleUnreachableEnvFallback: {
+		Rule:        ruleUnreachableEnvFallback,
+		Severity:    string(SeverityWarning),
+		Category:    "provider",
+		Description: "A non-final 'env' source in resolve.with performs an unguarded 'get' operation before a fallback source.",
+		Why:         "The 'env' provider's 'get' operation returns {value: \"\", exists: false} without an error when an environment variable is unset (unless validation rejects it), so subsequent resolve.with fallback steps never run.",
+		Fix:         "Set 'inputs.default' directly on the 'env' step (with 'raw: true' if a plain string is expected), guard the step with 'when', or select the fallback value in 'transform'.",
+		Examples: []string{
+			"# Problem: static fallback is never reached when DATABASE_URL is unset\nresolve:\n  with:\n    - provider: env\n      inputs:\n        operation: get\n        name: DATABASE_URL\n    - provider: static\n      inputs:\n        value: postgres://localhost/dev\n\n# Fix: pass default on the env source with raw: true\nresolve:\n  with:\n    - provider: env\n      inputs:\n        operation: get\n        name: DATABASE_URL\n        default: postgres://localhost/dev\n        raw: true",
+		},
+	},
 }
 
 // ListRules returns all known lint rules sorted by severity (error > warning > info)

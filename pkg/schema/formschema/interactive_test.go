@@ -427,3 +427,120 @@ func TestEnrichAndMergeExtraRequiredParams(t *testing.T) {
 	assert.Equal(t, "z", params[2].Name)
 	assert.Equal(t, "Z desc", params[2].Description)
 }
+
+func TestBuildRunFormSchema_StructuredArrayJSONEncoding(t *testing.T) {
+	t.Parallel()
+
+	params := []inspect.ParamUsage{
+		{
+			Name: "targets",
+			Type: "array",
+			Default: []any{
+				map[string]any{"host": "api-1.example.com", "port": 8443},
+				map[string]any{"host": "api-2.example.com", "port": 9443},
+			},
+			Example: []map[string]any{
+				{"host": "staging.example.com", "port": 443},
+			},
+		},
+		{
+			Name:    "arches",
+			Type:    "array",
+			Default: []any{"amd64", "arm64"},
+		},
+	}
+
+	schemaJSON, err := formschema.BuildRunFormSchema(params, formschema.RunFormOptions{
+		Title:         "Targets",
+		CommandPrefix: "mycli run solution",
+	})
+	require.NoError(t, err)
+
+	_, ds, err := tui.ParseSchemaWithDisplay(schemaJSON)
+	require.NoError(t, err)
+	require.NotNil(t, ds)
+	require.NotNil(t, ds.Form)
+
+	byName := make(map[string]tui.FormFieldSchema, len(ds.Form.Fields))
+	for _, f := range ds.Form.Fields {
+		byName[f.Name] = f
+	}
+	assert.Equal(t, "string", byName["targets"].Type)
+	assert.Equal(t, "array", byName["arches"].Type)
+
+	snap, snapErr := skvx.RenderFormSnapshot(
+		nil,
+		schemaJSON,
+		tui.Config{AppName: "mycli run solution", Width: 110, Height: 24, NoColor: true},
+	)
+	require.NoError(t, snapErr)
+	assert.Contains(t, snap, "api-1.example.com")
+	assert.NotContains(t, snap, "map[", "structured array defaults must render as JSON instead of Go map syntax")
+
+	initVals := formschema.PrepareInitialFormValues(nil, params)
+	assert.JSONEq(t, `[{"host":"api-1.example.com","port":8443},{"host":"api-2.example.com","port":9443}]`, initVals["targets"].(string))
+
+	initTyped := formschema.PrepareInitialFormValues(map[string]any{
+		"targets": []map[string]any{{"host": "custom.example.com", "port": 443}},
+	}, params)
+	assert.JSONEq(t, `[{"host":"custom.example.com","port":443}]`, initTyped["targets"].(string))
+
+	merged := formschema.MergeFormValues(nil, map[string]any{
+		"targets": `[{"host":"edited.example.com","port":8080}]`,
+	}, params)
+	assert.Equal(t, []any{
+		map[string]any{"host": "edited.example.com", "port": int64(8080)},
+	}, merged["targets"])
+
+	// Omitted/any param type infers structured array/object decoding from Default/Example,
+	// while literal JSON "null" stays un-decoded instead of becoming an empty object.
+	untypedParams := []inspect.ParamUsage{
+		{Name: "untypedArr", Default: []any{map[string]any{"id": 1}}},
+		{Name: "untypedObj", Type: "any", Example: map[string]any{"k": "v"}},
+		{Name: "nullObj", Type: "object"},
+	}
+	mergedUntyped := formschema.MergeFormValues(nil, map[string]any{
+		"untypedArr": `[{"id":2}]`,
+		"untypedObj": `{"k":"updated"}`,
+		"nullObj":    `null`,
+	}, untypedParams)
+	assert.Equal(t, []any{map[string]any{"id": int64(2)}}, mergedUntyped["untypedArr"])
+	assert.Equal(t, map[string]any{"k": "updated"}, mergedUntyped["untypedObj"])
+	assert.Equal(t, "null", mergedUntyped["nullObj"])
+
+	// MergeFormValuesValidated rejects null, malformed JSON, and non-array JSON for structured arrays.
+	for _, invalid := range []string{"null", "[bad", "{}"} {
+		_, vErr := formschema.MergeFormValuesValidated(nil, map[string]any{"targets": invalid}, params, nil)
+		require.Error(t, vErr, "expected error for invalid structured array %q", invalid)
+		assert.Contains(t, vErr.Error(), "targets")
+	}
+	validMerged, vErr := formschema.MergeFormValuesValidated(nil, map[string]any{"targets": "[]"}, params, nil)
+	require.NoError(t, vErr)
+	assert.Equal(t, []any{}, validMerged["targets"])
+
+	// For an "any" parameter with a string default ("auto") and a structured-array
+	// example, schema inference follows default-before-example precedence (string),
+	// so untouched "auto" passes validation instead of being rejected as invalid JSON.
+	autoStrParams := []inspect.ParamUsage{
+		{
+			Name:    "mode",
+			Type:    "any",
+			Default: "auto",
+			Example: []any{map[string]any{"id": 1}},
+		},
+	}
+	autoMerged, autoErr := formschema.MergeFormValuesValidated(nil, map[string]any{"mode": "auto"}, autoStrParams, nil)
+	require.NoError(t, autoErr)
+	assert.Equal(t, "auto", autoMerged["mode"])
+
+	// BuildRunFormSchema sanitizes ANSI escapes in metadata and advisory AllowedValues.
+	sanSchema, sanErr := formschema.BuildRunFormSchema([]inspect.ParamUsage{
+		{Name: "env", Type: "string", AllowedValues: []any{"dev\x1b[31m", "prod"}},
+	}, formschema.RunFormOptions{
+		Title:         "Bad\x1b[31mTitle",
+		Description:   "Line1\nLine2",
+		CommandPrefix: "mycli\x1b[31m run",
+	})
+	require.NoError(t, sanErr)
+	assert.NotContains(t, string(sanSchema), `\u001b`)
+}

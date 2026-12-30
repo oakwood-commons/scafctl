@@ -2730,7 +2730,7 @@ func BenchmarkFlushBufferedActionOutput(b *testing.B) {
 	for b.Loop() {
 		outBuf.Reset()
 		errBuf.Reset()
-		_, _ = executor.flushBufferedActionOutput(ctx, out, provider.CapturedStreamLogs{}, tracker)
+		_, _, _ = executor.flushBufferedActionOutput(ctx, out, provider.CapturedStreamLogs{}, tracker)
 	}
 }
 

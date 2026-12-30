@@ -1845,12 +1845,15 @@ func (a *LiveActionAdapter) FinalGraphView(result *action.ExecutionResult) (*Vie
 	actionTotal := len(view.Nodes)
 	actionSucceeded := 0
 	actionFailed := 0
+	actionSkipped := 0
 	for _, n := range view.Nodes {
 		switch n.Status {
 		case "succeeded":
 			actionSucceeded++
 		case "failed":
 			actionFailed++
+		case "skipped":
+			actionSkipped++
 		}
 	}
 
@@ -1922,6 +1925,7 @@ func (a *LiveActionAdapter) FinalGraphView(result *action.ExecutionResult) (*Vie
 		totalNodes := actionTotal
 		succeededCount := actionSucceeded
 		failedCount := actionFailed
+		skippedCount := actionSkipped
 		if totalNodes == 0 {
 			totalNodes = len(view.Nodes)
 			for _, n := range view.Nodes {
@@ -1930,9 +1934,15 @@ func (a *LiveActionAdapter) FinalGraphView(result *action.ExecutionResult) (*Vie
 					succeededCount++
 				case "failed":
 					failedCount++
+				case "skipped":
+					skippedCount++
 				}
 			}
 		}
+
+		banner := FormatCompletionBanner(overallStatus, dur, succeededCount, failedCount, skippedCount)
+		view.Banner = banner
+		view.Summary["banner"] = banner
 
 		var terminalNode Node
 		if len(outputs) > 0 {
@@ -1945,15 +1955,16 @@ func (a *LiveActionAdapter) FinalGraphView(result *action.ExecutionResult) (*Vie
 				subParts = append(subParts, fmt.Sprintf("%d failed", failedCount))
 			}
 			terminalNode = Node{
-				ID:       uniqueNodeIDPrefer(view.Nodes, terminalStageID, "__outputs"),
-				Label:    "Outputs",
-				Kind:     "outputs",
-				Phase:    maxPhase + 1,
-				Stage:    "Outputs",
-				Status:   overallStatus,
-				Duration: dur,
-				Subtitle: joinSubtitleParts(subParts...),
-				Outputs:  sortedOutputItems(outputs),
+				ID:        uniqueNodeIDPrefer(view.Nodes, terminalStageID, "__outputs"),
+				Label:     "Outputs",
+				Kind:      "outputs",
+				Phase:     maxPhase + 1,
+				Stage:     "Outputs",
+				Status:    overallStatus,
+				RunStatus: banner,
+				Duration:  dur,
+				Subtitle:  joinSubtitleParts(subParts...),
+				Outputs:   sortedOutputItems(outputs),
 			}
 		} else {
 			label := "Run Complete"
@@ -1970,14 +1981,15 @@ func (a *LiveActionAdapter) FinalGraphView(result *action.ExecutionResult) (*Vie
 				countPart = fmt.Sprintf("%d/%d succeeded", succeededCount, totalNodes)
 			}
 			terminalNode = Node{
-				ID:       uniqueNodeIDPrefer(view.Nodes, terminalStageID, "__summary"),
-				Label:    label,
-				Kind:     "summary",
-				Phase:    maxPhase + 1,
-				Stage:    "Summary",
-				Status:   overallStatus,
-				Duration: dur,
-				Subtitle: joinSubtitleParts(dur, countPart),
+				ID:        uniqueNodeIDPrefer(view.Nodes, terminalStageID, "__summary"),
+				Label:     label,
+				Kind:      "summary",
+				Phase:     maxPhase + 1,
+				Stage:     "Summary",
+				Status:    overallStatus,
+				RunStatus: banner,
+				Duration:  dur,
+				Subtitle:  joinSubtitleParts(dur, countPart),
 			}
 		}
 		view.Nodes = append(view.Nodes, terminalNode)
@@ -2490,6 +2502,7 @@ func buildFinalResolverGraphView(
 	totalNodes := len(view.Nodes)
 	succeededCount := 0
 	failedCount := 0
+	skippedCount := 0
 	for _, n := range view.Nodes {
 		if n.Phase > maxPhase {
 			maxPhase = n.Phase
@@ -2499,6 +2512,8 @@ func buildFinalResolverGraphView(
 			succeededCount++
 		case "failed":
 			failedCount++
+		case "skipped":
+			skippedCount++
 		}
 	}
 
@@ -2509,14 +2524,17 @@ func buildFinalResolverGraphView(
 		label = "Resolvers Failed"
 	}
 
+	banner := FormatCompletionBanner(overall, elapsed, succeededCount, failedCount, skippedCount)
 	if opts.Title != "" {
 		view.Title = fmt.Sprintf("%s (%s · %s)", opts.Title, overall, elapsed)
 	}
+	view.Banner = banner
 	if view.Summary == nil {
 		view.Summary = make(map[string]any)
 	}
 	view.Summary["status"] = overall
 	view.Summary["duration"] = elapsed
+	view.Summary["banner"] = banner
 
 	var countPart string
 	if failedCount > 0 {
@@ -2525,13 +2543,14 @@ func buildFinalResolverGraphView(
 		countPart = fmt.Sprintf("%d/%d succeeded", succeededCount, totalNodes)
 	}
 	view.Nodes = append(view.Nodes, Node{
-		ID:       uniqueNodeID(view.Nodes, "__summary"),
-		Label:    label,
-		Kind:     "summary",
-		Phase:    maxPhase + 1,
-		Status:   overall,
-		Duration: elapsed,
-		Subtitle: joinSubtitleParts(elapsed, countPart),
+		ID:        uniqueNodeID(view.Nodes, "__summary"),
+		Label:     label,
+		Kind:      "summary",
+		Phase:     maxPhase + 1,
+		Status:    overall,
+		RunStatus: banner,
+		Duration:  elapsed,
+		Subtitle:  joinSubtitleParts(elapsed, countPart),
 	})
 
 	if opts.Where != "" {

@@ -325,10 +325,20 @@ func (o *CmdOptionsVersion) GetSolution(ctx context.Context) error {
 			}
 			return exitcode.WithCode(uErr, exitcode.InvalidInput)
 		}
-		if !flags.ShouldUseKvx(&o.KvxOutputFlags) || (kvxOpts.Format == kvx.OutputFormatCard && !o.Interactive && o.Expression == "" && o.Where == "") {
-			return renderUsageCard(w, usage)
+		if !cmdutil.ShouldUseKvx(kvxOpts) {
+			return renderUsageCardWithBorder(w, usage, false)
 		}
-		if writeErr := kvxOpts.Write(usage); writeErr != nil {
+		if kvxOpts.Format == kvx.OutputFormatCard && !o.Interactive && o.Expression == "" && o.Where == "" {
+			return renderUsageCardWithBorder(w, usage, true)
+		}
+		payload, pErr := configureUsageKvxPayload(usage, kvxOpts, o.Interactive, o.Expression, o.Where)
+		if pErr != nil {
+			if w != nil {
+				w.Errorf("%v", pErr)
+			}
+			return exitcode.WithCode(pErr, exitcode.GeneralError)
+		}
+		if writeErr := kvxOpts.Write(payload); writeErr != nil {
 			if w != nil {
 				w.Errorf("%v", writeErr)
 			}

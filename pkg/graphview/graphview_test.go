@@ -822,3 +822,77 @@ func TestFromSnapshot_RoundTripDependencyEdges(t *testing.T) {
 	assert.Contains(t, rendered, "[<- a]")
 	assert.Contains(t, rendered, "[<- a, b]")
 }
+
+func TestFormatCompletionBanner(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		status    string
+		elapsed   string
+		succeeded int
+		failed    int
+		skipped   int
+		want      string
+	}{
+		{
+			name:      "succeeded",
+			status:    "succeeded",
+			elapsed:   "12ms",
+			succeeded: 3,
+			skipped:   1,
+			want:      "Completed in 12ms (3 succeeded, 1 skipped)",
+		},
+		{
+			name:      "warning",
+			status:    "warning",
+			elapsed:   "50ms",
+			succeeded: 2,
+			skipped:   1,
+			want:      "Completed with warnings in 50ms (2 succeeded, 1 skipped)",
+		},
+		{
+			name:      "failed",
+			status:    "failed",
+			elapsed:   "80ms",
+			succeeded: 2,
+			failed:    1,
+			skipped:   1,
+			want:      "Failed in 80ms (1 failed, 2 succeeded, 1 skipped)",
+		},
+		{
+			name:      "failed without failed actions (e.g. output eval failure)",
+			status:    "failed",
+			elapsed:   "35ms",
+			succeeded: 2,
+			failed:    0,
+			skipped:   0,
+			want:      "Failed in 35ms (0 failed, 2 succeeded, 0 skipped)",
+		},
+		{
+			name:      "warning with failed continueOnError actions",
+			status:    "warning",
+			elapsed:   "60ms",
+			succeeded: 2,
+			failed:    1,
+			skipped:   0,
+			want:      "Completed with warnings in 60ms (1 failed, 2 succeeded, 0 skipped)",
+		},
+		{
+			name:      "cancelled",
+			status:    "cancelled",
+			elapsed:   "15ms",
+			succeeded: 1,
+			failed:    0,
+			skipped:   2,
+			want:      "Cancelled in 15ms (1 succeeded, 2 skipped)",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, FormatCompletionBanner(tc.status, tc.elapsed, tc.succeeded, tc.failed, tc.skipped))
+		})
+	}
+}

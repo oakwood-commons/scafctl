@@ -228,3 +228,9 @@ func setupActionProgress(
 		renderer:      renderer,
 	}
 }
+
+// wrapPerActionLineBuffers wraps streams in line-buffered per-action streams so
+// parallel sibling actions and forEach iterations flush complete lines atomically.
+func wrapPerActionLineBuffers(streams *provider.IOStreams) (action.ExecutorOption, func() error) {
+	return action.NewPerActionLineBufferedStreams(streams)
+}

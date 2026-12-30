@@ -152,3 +152,21 @@ func TestRenderVerifyResult_NilSafe(t *testing.T) {
 	// nil writer must not panic
 	cmdutil.RenderVerifyResult(nil, &bundler.VerifyResult{}, false)
 }
+
+func TestRenderVerifyResult_LineSeparation(t *testing.T) {
+	t.Parallel()
+
+	buf, w := newRenderWriter()
+	cmdutil.RenderVerifyResult(w, &bundler.VerifyResult{
+		Successes: []string{
+			"templates/main.tmpl",
+			"glob:templates/*.tmpl",
+			"plugin:aws",
+		},
+	}, false)
+	out := buf.String()
+	assert.Contains(t, out, "  Static paths:\n")
+	assert.Contains(t, out, "  Bundle includes (glob coverage):\n")
+	assert.Contains(t, out, "  Plugins:\n")
+	assert.NotContains(t, out, "  Static paths:✓")
+}

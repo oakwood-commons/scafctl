@@ -32,10 +32,36 @@ func SchemaJSON() []byte {
 	return graphSchemaJSON
 }
 
+// LiveNavigationHint summarizes keyboard navigation and exit actions in live
+// interactive graph views.
+const LiveNavigationHint = "Select a node to inspect results, q to quit"
+
+// FormatCompletionBanner formats a concise post-run completion banner with
+// elapsed time and outcome counts for live interactive graph views.
+func FormatCompletionBanner(status, elapsed string, succeeded, failed, skipped int) string {
+	switch NormalizeStatus(status) {
+	case "failed":
+		return fmt.Sprintf("Failed in %s (%d failed, %d succeeded, %d skipped)", elapsed, failed, succeeded, skipped)
+	case "warning":
+		if failed > 0 {
+			return fmt.Sprintf("Completed with warnings in %s (%d failed, %d succeeded, %d skipped)", elapsed, failed, succeeded, skipped)
+		}
+		return fmt.Sprintf("Completed with warnings in %s (%d succeeded, %d skipped)", elapsed, succeeded, skipped)
+	case "skipped":
+		if failed > 0 {
+			return fmt.Sprintf("Cancelled in %s (%d failed, %d succeeded, %d skipped)", elapsed, failed, succeeded, skipped)
+		}
+		return fmt.Sprintf("Cancelled in %s (%d succeeded, %d skipped)", elapsed, succeeded, skipped)
+	default:
+		return fmt.Sprintf("Completed in %s (%d succeeded, %d skipped)", elapsed, succeeded, skipped)
+	}
+}
+
 // View is the root x-kvx-graph document rendered by kvx FormatGraph and
 // interactive graph views.
 type View struct {
 	Title   string         `json:"title" yaml:"title" doc:"Graph view title" maxLength:"256" example:"Resolver Dependency Graph"`
+	Banner  string         `json:"banner,omitempty" yaml:"banner,omitempty" doc:"Post-run completion status banner" maxLength:"512" example:"Completed in 12ms (3 succeeded, 1 skipped)"`
 	Nodes   []Node         `json:"nodes" yaml:"nodes" doc:"Ordered DAG nodes" maxItems:"10000"`
 	Summary map[string]any `json:"summary,omitempty" yaml:"summary,omitempty" doc:"Graph summary metadata"`
 }
@@ -92,6 +118,7 @@ type Node struct {
 	Stage            string          `json:"stage,omitempty" yaml:"stage,omitempty" doc:"Human-readable stage heading" maxLength:"128" example:"Action Phase 1"`
 	DependsOn        []string        `json:"dependsOn,omitempty" yaml:"dependsOn,omitempty" doc:"Upstream dependency node IDs" maxItems:"1000"`
 	Status           string          `json:"status,omitempty" yaml:"status,omitempty" doc:"Semantic execution status" maxLength:"32" example:"succeeded"`
+	RunStatus        string          `json:"runStatus,omitempty" yaml:"runStatus,omitempty" doc:"Completion banner summary for terminal nodes" maxLength:"512" example:"Completed in 12ms (3 succeeded, 1 skipped)"`
 	Duration         string          `json:"duration,omitempty" yaml:"duration,omitempty" doc:"Execution duration" maxLength:"32" example:"120ms"`
 	Subtitle         string          `json:"subtitle,omitempty" yaml:"subtitle,omitempty" doc:"Secondary metadata shown on the graph card" maxLength:"256" example:"120ms"`
 	WouldDo          string          `json:"wouldDo,omitempty" yaml:"wouldDo,omitempty" doc:"Dry-run WhatIf description" maxLength:"1024" example:"Would execute command build.sh"`

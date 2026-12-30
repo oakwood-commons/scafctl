@@ -5,6 +5,7 @@ package inspect
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 
 	provdetail "github.com/oakwood-commons/scafctl/pkg/provider/detail"
@@ -78,7 +79,7 @@ func BuildUsageCardData(u *UsageInfo) map[string]any {
 			status := ""
 			if p.Required {
 				status = "required"
-			} else if defStr, ok := FormatParamDefault(p.Default); ok {
+			} else if defStr, ok := formatCardParamValue(p.Default); ok {
 				if cleanDef := provdetail.SanitizeCommandText(defStr); cleanDef != "" {
 					status = fmt.Sprintf("default: %s", cleanDef)
 				}
@@ -91,7 +92,7 @@ func BuildUsageCardData(u *UsageInfo) map[string]any {
 			if len(p.AllowedValues) > 0 {
 				descParts = append(descParts, "values: "+joinSanitizedAny(p.AllowedValues))
 			}
-			if exStr, ok := FormatParamDefault(p.Example); ok {
+			if exStr, ok := formatCardParamValue(p.Example); ok {
 				if cleanEx := provdetail.SanitizeCommandText(exStr); cleanEx != "" {
 					descParts = append(descParts, "example: "+cleanEx)
 				}
@@ -165,4 +166,87 @@ func joinSanitizedAny(vals []any) string {
 		parts[i] = provdetail.SanitizeCommandText(fmt.Sprintf("%v", v))
 	}
 	return strings.Join(parts, ", ")
+}
+
+const maxCardParamScalarLen = 40
+
+// formatCardParamValue formats a parameter default or example compactly for
+// card table cells, summarizing complex or lengthy arrays, maps, and structs so
+// parameter status and description columns stay readable.
+func formatCardParamValue(val any) (string, bool) {
+	if val == nil {
+		return "", false
+	}
+	rv := reflect.ValueOf(val)
+	for rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return "", false
+		}
+		rv = rv.Elem()
+	}
+
+	switch rv.Kind() { //nolint:exhaustive // Only structured kinds need card summarization; scalars fall through.
+	case reflect.Slice, reflect.Array:
+		n := rv.Len()
+		if n == 0 {
+			return "", false
+		}
+		complexElem := false
+		for i := range n {
+			if isComplexCardValue(rv.Index(i)) {
+				complexElem = true
+				break
+			}
+		}
+		formatted, ok := FormatParamDefault(rv.Interface())
+		if complexElem || n > 3 || !ok || len(formatted) > maxCardParamScalarLen {
+			if n == 1 {
+				return "[1 item]", true
+			}
+			return fmt.Sprintf("[%d items]", n), true
+		}
+		return formatted, true
+
+	case reflect.Map:
+		n := rv.Len()
+		if n == 0 {
+			return "", false
+		}
+		complexVal := false
+		iter := rv.MapRange()
+		for iter.Next() {
+			if isComplexCardValue(iter.Value()) {
+				complexVal = true
+				break
+			}
+		}
+		formatted, ok := FormatParamDefault(rv.Interface())
+		if complexVal || n > 2 || !ok || len(formatted) > maxCardParamScalarLen {
+			if n == 1 {
+				return "{1 key}", true
+			}
+			return fmt.Sprintf("{%d keys}", n), true
+		}
+		return formatted, true
+
+	case reflect.Struct:
+		return "{object}", true
+
+	default:
+		return FormatParamDefault(rv.Interface())
+	}
+}
+
+func isComplexCardValue(v reflect.Value) bool {
+	for v.IsValid() && (v.Kind() == reflect.Interface || v.Kind() == reflect.Pointer) {
+		if v.IsNil() {
+			return false
+		}
+		v = v.Elem()
+	}
+	if !v.IsValid() {
+		return false
+	}
+	k := v.Kind()
+	return k == reflect.Map || k == reflect.Slice || k == reflect.Array || k == reflect.Struct
 }

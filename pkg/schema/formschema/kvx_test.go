@@ -67,4 +67,31 @@ func TestBuildKvxFormSchema(t *testing.T) {
 		assert.Equal(t, "zebra", ds.Form.Fields[2].Name)
 		assert.False(t, ds.Form.Fields[2].Required)
 	})
+
+	t.Run("structured array default is converted to JSON string field", func(t *testing.T) {
+		t.Parallel()
+		usage := &inspect.UsageInfo{
+			Name: "array-form",
+			Params: []inspect.ParamUsage{
+				{
+					Name:    "endpoints",
+					Type:    "array",
+					Default: []any{map[string]any{"name": "primary", "weight": 100}},
+				},
+			},
+		}
+
+		raw, err := BuildKvxFormSchemaJSON(usage, KvxFormConfig{})
+		require.NoError(t, err)
+
+		_, ds, err := tui.ParseSchemaWithDisplay(raw)
+		require.NoError(t, err)
+		require.NotNil(t, ds)
+		require.NotNil(t, ds.Form)
+		require.Len(t, ds.Form.Fields, 1)
+		assert.Equal(t, TypeString, ds.Form.Fields[0].Type)
+		defStr, ok := ds.Form.Fields[0].Default.(string)
+		require.True(t, ok, "structured array default should serialize as JSON string")
+		assert.JSONEq(t, `[{"name":"primary","weight":100}]`, defStr)
+	})
 }

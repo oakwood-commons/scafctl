@@ -7,7 +7,7 @@ weight: 36
 
 # Validation & Lint Rules Reference
 
-Complete catalog of all **97** solution validation rules generated directly from `pkg/lint` (51 errors, 34 warnings, 12 info).
+Complete catalog of all **98** solution validation rules generated directly from `pkg/lint` (51 errors, 35 warnings, 12 info).
 
 Browse rules live in your terminal with `scafctl validate rules -i` or explain a single rule with `scafctl validate rules <rule-name>`.
 
@@ -96,6 +96,7 @@ Browse rules live in your terminal with `scafctl validate rules -i` or explain a
 | [`state-requires-load`](#state-requires-load) | `warning` | `state` | No | The solution uses immutable resolvers or action fingerprints, but state has no load block. |
 | [`template-unknown-accessor`](#template-unknown-accessor) | `warning` | `template` | No | A resolve/transform Go template references a root-level accessor ('{{ .field }}' or '{{ ._.name }}') that is not a known resolver, data-input key, or forEach alias. |
 | [`transform-shape-mismatch`](#transform-shape-mismatch) | `warning` | `provider` | No | A transform step accesses provider-specific fields (e.g., __self.body) but the resolve chain includes a fallback that produces a different shape. |
+| [`unreachable-env-fallback`](#unreachable-env-fallback) | `warning` | `provider` | No | A non-final 'env' source in resolve.with performs an unguarded 'get' operation before a fallback source. |
 | [`unreachable-test-path`](#unreachable-test-path) | `warning` | `testing` | No | A test case references a file path in its 'files' list that does not exist on disk and does not match any file via glob expansion. |
 | [`unused-internal-action`](#unused-internal-action) | `warning` | `workflow` | No | An action in spec.workflow.actions sets both internal: true and explicit: true, and is not reachable from any default or public workflow action via dependsOn or __actions. |
 | [`unused-resolver`](#unused-resolver) | `warning` | `usage` | No | A resolver is defined but never referenced by any other resolver, action input, when clause, or expression. |
@@ -1156,7 +1157,7 @@ spec:
           path: ./tmp/out.txt
 ```
 
-## Warning Rules (34)
+## Warning Rules (35)
 
 ### `builtin-in-bundle-plugins`
 
@@ -1974,6 +1975,43 @@ transform:
         expr: 'type(__self) != list_type'
       inputs:
         expression: '__self.body.items'
+```
+
+### `unreachable-env-fallback`
+
+- **Severity:** `warning`
+- **Category:** `provider`
+- **Auto-Fixable:** No
+
+A non-final 'env' source in resolve.with performs an unguarded 'get' operation before a fallback source.
+
+**Why:** The 'env' provider's 'get' operation returns {value: "", exists: false} without an error when an environment variable is unset (unless validation rejects it), so subsequent resolve.with fallback steps never run.
+
+**How to fix:** Set 'inputs.default' directly on the 'env' step (with 'raw: true' if a plain string is expected), guard the step with 'when', or select the fallback value in 'transform'.
+
+**Examples:**
+
+```yaml
+# Problem: static fallback is never reached when DATABASE_URL is unset
+resolve:
+  with:
+    - provider: env
+      inputs:
+        operation: get
+        name: DATABASE_URL
+    - provider: static
+      inputs:
+        value: postgres://localhost/dev
+
+# Fix: pass default on the env source with raw: true
+resolve:
+  with:
+    - provider: env
+      inputs:
+        operation: get
+        name: DATABASE_URL
+        default: postgres://localhost/dev
+        raw: true
 ```
 
 ### `unreachable-test-path`
