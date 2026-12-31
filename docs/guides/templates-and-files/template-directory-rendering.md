@@ -5,7 +5,7 @@ aliases:
   - "/docs/tutorials/template-directory-rendering/"
 ---
 
-# Template Directory Rendering Tutorial
+# Template Directory Rendering
 
 This tutorial walks you through the recommended pattern for rendering a directory
 tree of Go templates into output files while preserving the directory structure.

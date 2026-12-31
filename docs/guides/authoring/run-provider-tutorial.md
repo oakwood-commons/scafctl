@@ -1,11 +1,11 @@
 ---
-title: "Run Provider Tutorial"
+title: "Running Providers"
 weight: 25
 aliases:
   - "/docs/tutorials/run-provider-tutorial/"
 ---
 
-# Run Provider Tutorial
+# Running Providers
 
 This tutorial covers the `scafctl run provider` command -- a tool for executing individual providers directly without a solution or resolver file. This is useful for testing, debugging, and exploring providers in isolation.
 
@@ -114,9 +114,20 @@ If a value itself contains commas (not intended as array separators), wrap it in
 quotes inside the flag value. Use single quotes around the entire flag to prevent
 shell interpretation:
 
-```shell
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+```bash
 scafctl run provider cel 'expression="[1,2,3].map(x, x * 2)"'
 ```
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+scafctl run provider cel 'expression="[1,2,3].map(x, x * 2)"'
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
+
+> **PowerShell note:** Single-quoted examples on this page target PowerShell 7.3+ (`Standard` native argument passing). On PowerShell 5.1 or `Legacy` mode, escape inner double quotes as `\"` or use `@inputs.yaml`.
 
 ### Multiple Values for the Same Key
 
@@ -420,13 +431,26 @@ scafctl run provider my-plugin key=value --plugin-dir ./plugins --plugin-dir /op
 When multiple versions of a plugin provider are cached locally, you can pin a
 specific version using `name@version` syntax or the `--plugin-version` flag:
 
-```shell
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+```bash
 # Pin via @version syntax (recommended)
 scafctl run provider hcl@0.5.0 content='variable "x" {}'
 
 # Pin via --plugin-version flag
 scafctl run provider hcl --plugin-version 0.5.0 content='variable "x" {}'
 ```
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+# Pin via @version syntax (recommended)
+scafctl run provider hcl@0.5.0 content='variable "x" {}'
+
+# Pin via --plugin-version flag
+scafctl run provider hcl --plugin-version 0.5.0 content='variable "x" {}'
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 Without version pinning, the latest cached version is used automatically.
 
@@ -568,13 +592,26 @@ scafctl run provider directory operation=list path=.
 
 ### Evaluate a CEL Expression
 
-```shell
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+```bash
 # Simple expression (no commas)
 scafctl run provider cel expression="1 + 2"
 
 # Expressions with commas must be quoted to avoid CSV splitting
 scafctl run provider cel 'expression="[1,2,3].map(x, x * 2)"'
 ```
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+# Simple expression (no commas)
+scafctl run provider cel expression="1 + 2"
+
+# Expressions with commas must be quoted to avoid CSV splitting
+scafctl run provider cel 'expression="[1,2,3].map(x, x * 2)"'
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ### Make an HTTP Request
 

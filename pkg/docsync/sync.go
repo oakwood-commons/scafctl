@@ -41,9 +41,14 @@ var (
 	// the canonical files under the tutorial payload directory.
 	ErrDriftDetected = errors.New("tutorial documentation drift detected")
 
+	// ErrUnmatchedHighlightSelector indicates a declarative hl="..." selector on a
+	// tutorial-file marker matched zero non-blank lines in the target file.
+	ErrUnmatchedHighlightSelector = errors.New("unmatched tutorial-file highlight selector")
+
 	openMarkerRe  = regexp.MustCompile(`^([ \t]*)<!--\s*tutorial-file:\s*(.*?)\s*-->[ \t]*$`)
 	closeMarkerRe = regexp.MustCompile(`^([ \t]*)<!--\s*/tutorial-file\s*-->[ \t]*$`)
 	fenceLineRe   = regexp.MustCompile("^([ \\t]*)(`{3,}|~{3,})(.*)$")
+	hlSuffixRe    = regexp.MustCompile(`\s*\{hl_lines=\[[^\]]*\]\}\s*$`)
 )
 
 // Summary reports the files inspected, updated, or drifted during a sync or check run.
@@ -108,6 +113,8 @@ func SyncContent(docContent, docPath string, readSource func(relPath string) ([]
 	openLineNum := 0
 	openIndent := ""
 	openPath := ""
+	openRawAttrs := ""
+	var openSelectors []hlSelector
 	var blockLines []string
 	var blockFenceChar byte
 	var blockFenceLen int
@@ -210,7 +217,7 @@ func SyncContent(docContent, docPath string, readSource func(relPath string) ([]
 			if inBlock {
 				return "", 0, fmt.Errorf("%w at %s:%d: nested tutorial-file marker (previous opened at line %d)", ErrMalformedMarker, docPath, lineNum, openLineNum)
 			}
-			cleanPath, err := ValidateMarkerPath(matchPath)
+			cleanPath, selectors, rawAttrs, err := parseOpenMarkerArgs(matchPath)
 			if err != nil {
 				return "", 0, fmt.Errorf("%w at %s:%d: %w", ErrMalformedMarker, docPath, lineNum, err)
 			}
@@ -218,6 +225,8 @@ func SyncContent(docContent, docPath string, readSource func(relPath string) ([]
 			openLineNum = lineNum
 			openIndent = matchIndent
 			openPath = cleanPath
+			openRawAttrs = rawAttrs
+			openSelectors = selectors
 			blockLines = blockLines[:0]
 			blockFenceChar = 0
 			blockFenceLen = 0
@@ -233,13 +242,18 @@ func SyncContent(docContent, docPath string, readSource func(relPath string) ([]
 			if err != nil {
 				return "", 0, fmt.Errorf("reading tutorial file %q referenced at %s:%d: %w", openPath, docPath, openLineNum, err)
 			}
-			rendered := renderSplicedBlock(openIndent, openPath, blockLines, srcBytes)
+			rendered, err := renderSplicedBlock(openIndent, openPath, openRawAttrs, openSelectors, blockLines, srcBytes)
+			if err != nil {
+				return "", 0, fmt.Errorf("%s:%d (%s): %w", docPath, openLineNum, openPath, err)
+			}
 			out = append(out, rendered...)
 			syncedCount++
 			inBlock = false
 			openLineNum = 0
 			openIndent = ""
 			openPath = ""
+			openRawAttrs = ""
+			openSelectors = nil
 			blockLines = blockLines[:0]
 			blockFenceChar = 0
 			blockFenceLen = 0
@@ -470,8 +484,193 @@ func containsMarkerComment(line string) bool {
 	return strings.Contains(line, MarkerOpenPrefix) && strings.Contains(line, markerKeyword)
 }
 
-func renderSplicedBlock(indent, relPath string, existing []string, srcBytes []byte) []string {
+type hlSelectorKind int
+
+const (
+	hlSelectorSubstring hlSelectorKind = iota
+	hlSelectorBlock
+	hlSelectorRange
+)
+
+type hlSelector struct {
+	raw       string
+	kind      hlSelectorKind
+	substr    string
+	endSubstr string
+}
+
+func parseOpenMarkerArgs(raw string) (string, []hlSelector, string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		path, err := ValidateMarkerPath("")
+		return path, nil, "", err
+	}
+
+	splitIdx := strings.IndexAny(trimmed, " \t")
+	if splitIdx < 0 {
+		cleanPath, err := ValidateMarkerPath(trimmed)
+		return cleanPath, nil, "", err
+	}
+
+	pathPart := trimmed[:splitIdx]
+	cleanPath, err := ValidateMarkerPath(pathPart)
+	if err != nil {
+		return "", nil, "", err
+	}
+
+	attrRest := strings.TrimSpace(trimmed[splitIdx:])
+	var selectors []hlSelector
+	rest := attrRest
+	for rest != "" {
+		if !strings.HasPrefix(rest, "hl=") {
+			return "", nil, "", fmt.Errorf("unsupported tutorial-file marker attribute %q", rest)
+		}
+		rest = strings.TrimPrefix(rest, "hl=")
+		if rest == "" || (rest[0] != '"' && rest[0] != '\'') {
+			return "", nil, "", errors.New("hl attribute value must be quoted")
+		}
+		quote := rest[0]
+		endIdx := strings.IndexByte(rest[1:], quote)
+		if endIdx < 0 {
+			return "", nil, "", errors.New("unterminated hl attribute quote")
+		}
+		val := rest[1 : 1+endIdx]
+		if val == "" {
+			return "", nil, "", errors.New("hl attribute value must not be empty")
+		}
+		sel, selErr := parseHLSelector(val)
+		if selErr != nil {
+			return "", nil, "", selErr
+		}
+		selectors = append(selectors, sel)
+
+		after := rest[1+endIdx+1:]
+		if after != "" && after[0] != ' ' && after[0] != '\t' {
+			return "", nil, "", fmt.Errorf("unexpected trailing token after hl attribute: %q", after)
+		}
+		rest = strings.TrimSpace(after)
+	}
+
+	return cleanPath, selectors, " " + attrRest, nil
+}
+
+func parseHLSelector(val string) (hlSelector, error) {
+	if strings.HasPrefix(val, "block:") {
+		sub := strings.TrimPrefix(val, "block:")
+		if sub == "" {
+			return hlSelector{}, fmt.Errorf("empty block selector in %q", val)
+		}
+		return hlSelector{raw: val, kind: hlSelectorBlock, substr: sub}, nil
+	}
+	if strings.HasPrefix(val, "range:") {
+		body := strings.TrimPrefix(val, "range:")
+		startSub, endSub, ok := strings.Cut(body, "..")
+		if !ok || startSub == "" || endSub == "" {
+			return hlSelector{}, fmt.Errorf("invalid range selector %q (expected range:<start>..<end>)", val)
+		}
+		return hlSelector{raw: val, kind: hlSelectorRange, substr: startSub, endSubstr: endSub}, nil
+	}
+	return hlSelector{raw: val, kind: hlSelectorSubstring, substr: val}, nil
+}
+
+func evaluateHLSelectors(srcText string, selectors []hlSelector) ([]int, error) {
+	if len(selectors) == 0 {
+		return nil, nil
+	}
+	srcLines := strings.Split(srcText, "\n")
+	lineSet := make(map[int]struct{})
+
+	for _, sel := range selectors {
+		matchedAny := false
+		switch sel.kind {
+		case hlSelectorSubstring:
+			for idx, line := range srcLines {
+				if strings.TrimSpace(line) == "" {
+					continue
+				}
+				if strings.Contains(line, sel.substr) {
+					lineSet[idx+1] = struct{}{}
+					matchedAny = true
+				}
+			}
+		case hlSelectorBlock:
+			for idx, line := range srcLines {
+				if strings.TrimSpace(line) == "" || !strings.Contains(line, sel.substr) {
+					continue
+				}
+				matchedAny = true
+				lineSet[idx+1] = struct{}{}
+				baseIndent := indentColumns(leadingWhitespace(line))
+				for j := idx + 1; j < len(srcLines); j++ {
+					if strings.TrimSpace(srcLines[j]) == "" {
+						continue
+					}
+					if indentColumns(leadingWhitespace(srcLines[j])) <= baseIndent {
+						break
+					}
+					lineSet[j+1] = struct{}{}
+				}
+			}
+		case hlSelectorRange:
+			startIdx := -1
+			for idx, line := range srcLines {
+				if strings.TrimSpace(line) != "" && strings.Contains(line, sel.substr) {
+					startIdx = idx
+					break
+				}
+			}
+			if startIdx >= 0 {
+				endIdx := -1
+				for idx := startIdx; idx < len(srcLines); idx++ {
+					if strings.TrimSpace(srcLines[idx]) != "" && strings.Contains(srcLines[idx], sel.endSubstr) {
+						endIdx = idx
+						break
+					}
+				}
+				if endIdx >= 0 {
+					matchedAny = true
+					for k := startIdx; k <= endIdx; k++ {
+						if strings.TrimSpace(srcLines[k]) != "" {
+							lineSet[k+1] = struct{}{}
+						}
+					}
+				}
+			}
+		}
+		if !matchedAny {
+			return nil, fmt.Errorf("%w: selector %q matched 0 lines", ErrUnmatchedHighlightSelector, sel.raw)
+		}
+	}
+
+	nums := make([]int, 0, len(lineSet))
+	for n := range lineSet {
+		nums = append(nums, n)
+	}
+	sort.Ints(nums)
+	return nums, nil
+}
+
+func leadingWhitespace(s string) string {
+	trimmed := strings.TrimLeft(s, " \t")
+	return s[:len(s)-len(trimmed)]
+}
+
+func formatHLLinesAttr(nums []int) string {
+	if len(nums) == 0 {
+		return ""
+	}
+	parts := make([]string, len(nums))
+	for i, n := range nums {
+		parts[i] = fmt.Sprintf("%d", n)
+	}
+	return " {hl_lines=[" + strings.Join(parts, ",") + "]}"
+}
+
+func renderSplicedBlock(indent, relPath, rawAttrs string, selectors []hlSelector, existing []string, srcBytes []byte) ([]string, error) {
 	lang, preferredDelim := detectExistingFence(existing)
+	if len(selectors) > 0 {
+		lang = strings.TrimSpace(hlSuffixRe.ReplaceAllString(lang, ""))
+	}
 	if lang == "" {
 		lang = inferLanguage(relPath)
 	}
@@ -479,10 +678,18 @@ func renderSplicedBlock(indent, relPath string, existing []string, srcBytes []by
 	srcText := strings.ReplaceAll(string(srcBytes), "\r\n", "\n")
 	srcText = strings.TrimSuffix(srcText, "\n")
 
+	if len(selectors) > 0 {
+		nums, err := evaluateHLSelectors(srcText, selectors)
+		if err != nil {
+			return nil, err
+		}
+		lang += formatHLLinesAttr(nums)
+	}
+
 	fence := chooseFence(preferredDelim, srcText)
 
 	var lines []string
-	lines = append(lines, indent+"<!-- tutorial-file: "+relPath+" -->")
+	lines = append(lines, indent+"<!-- tutorial-file: "+relPath+rawAttrs+" -->")
 	lines = append(lines, indent+fence+lang)
 
 	if srcText != "" {
@@ -497,7 +704,7 @@ func renderSplicedBlock(indent, relPath string, existing []string, srcBytes []by
 
 	lines = append(lines, indent+fence)
 	lines = append(lines, indent+"<!-- /tutorial-file -->")
-	return lines
+	return lines, nil
 }
 
 func detectExistingFence(existing []string) (lang, delim string) {

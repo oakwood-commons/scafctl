@@ -1,11 +1,11 @@
 ---
-title: "Credential Injection & Redaction Tutorial"
+title: "Credential Injection & Redaction"
 weight: 20
 aliases:
   - "/docs/tutorials/credentials-tutorial/"
 ---
 
-# Credential Injection & Redaction Tutorial
+# Credential Injection & Redaction
 
 This tutorial shows how to inject secrets (`scrt:`) and short-lived authentication tokens (`tkn:`) directly into provider inputs -- both top-level fields and nested maps or arrays -- while keeping credential material out of rendered plans, dry-run previews, action inputs, logs, and terminal streams.
 
@@ -157,25 +157,27 @@ headers:
 ```
 <!-- /tutorial-file -->
 
+Interactive form (keeps secret values out of shell history):
+
+~~~shell
+scafctl secrets set -i
+~~~
+
+~~~shell
+scafctl secrets set api-token -i
+~~~
+
+Or pass a value non-interactively:
+
 {{< shell-toggle >}}
 {{< shell-pane "bash" >}}
 ~~~bash
-# Interactive form (keeps secret values out of shell history)
-scafctl secrets set -i
-scafctl secrets set api-token -i
-
-# Or pass a value non-interactively
 scafctl secrets set api-token "my-test-secret-value"
 scafctl run provider http @inputs.yaml --dry-run -o json
 ~~~
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
 ~~~powershell
-# Interactive form (keeps secret values out of shell history)
-scafctl secrets set -i
-scafctl secrets set api-token -i
-
-# Or pass a value non-interactively
 scafctl secrets set api-token "my-test-secret-value"
 scafctl run provider http '@inputs.yaml' --dry-run -o json
 ~~~
@@ -274,6 +276,6 @@ scafctl validate rules unmarked-sensitive-credential-resolver
 
 - [Mental Model & Execution Lifecycle](../../concepts/mental-model-and-lifecycle.md) -- Deferred credential resolution and `--dry-run` behavior
 - [Glossary](../../concepts/glossary.md) -- Terms and definitions
-- [Authentication Tutorial](auth-tutorial.md) -- Logging in with Entra, GitHub, GCP, and custom auth handlers
+- [Authentication](auth-tutorial.md) -- Logging in with Entra, GitHub, GCP, and custom auth handlers
 - [Security Hardening](../../concepts/security-hardening.md) -- Keyring security, SSRF policy, plugin digest verification, and API server hardening
-- [Dry-Run Tutorial](../authoring/dryrun-tutorial.md) -- Inspecting execution plans safely before applying changes
+- [Dry-Run](../authoring/dryrun-tutorial.md) -- Inspecting execution plans safely before applying changes

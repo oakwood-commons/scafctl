@@ -69,12 +69,12 @@ AI Agent                    MCP Server (scafctl)              scafctl Libraries
 
 ### It Is NOT Shelling Out to the CLI
 
-The MCP server would **not** run `scafctl lint solution.yaml` as a subprocess. Instead, it imports and calls the same Go library functions that the CLI commands use internally. This is the key architectural difference:
+The MCP server would **not** run `scafctl validate solution.yaml` as a subprocess. Instead, it imports and calls the same Go library functions that the CLI commands use internally. This is the key architectural difference:
 
 | Approach | How It Works | Pros | Cons |
 |----------|-------------|------|------|
 | **Library calls** (recommended) | MCP handler calls `solution.LoadFromBytes()`, `resolver.Execute()`, etc. directly as Go function calls | Fast, type-safe, structured output, proper error handling | Requires the MCP server to be part of the scafctl binary |
-| **Subprocess/CLI wrapping** | MCP handler runs `scafctl lint ...` as a child process and parses stdout | Simpler to implement, decoupled | Slow (process spawn per call), fragile text parsing, loses structured data |
+| **Subprocess/CLI wrapping** | MCP handler runs `scafctl validate ...` as a child process and parses stdout | Simpler to implement, decoupled | Slow (process spawn per call), fragile text parsing, loses structured data |
 
 Since scafctl already has clean library packages (`pkg/solution/`, `pkg/resolver/`, `pkg/provider/`, etc.) that are separate from the Cobra CLI layer, the library-call approach is straightforward. The MCP tool handlers would be very similar to what the CLI commands already do — just returning JSON instead of writing to a terminal.
 
@@ -92,13 +92,13 @@ func handleLintSolution(ctx context.Context, args map[string]any) (*mcp.CallTool
         return mcp.NewToolResultError("file not found: " + err.Error()), nil
     }
 
-    // Use the existing library to load + validate (same code path as `scafctl lint`)
+    // Use the existing library to load + validate (same code path as `scafctl validate`)
     sol := &solution.Solution{}
     if err := sol.LoadFromBytes(data); err != nil {
         return mcp.NewToolResultError("invalid solution: " + err.Error()), nil
     }
 
-    // Run linting (same code path as `scafctl lint`)
+    // Run linting (same code path as `scafctl validate`)
     findings := linter.Lint(ctx, sol)
 
     // Return structured result to the AI
@@ -170,7 +170,7 @@ There is no MCP library in `go.mod` today. We would add one:
 | `run_solution` | `scafctl run solution` | Execute a solution with parameters and optional selective `actions` |
 | `package_solution` | `scafctl package solution` | Verify bundle discovery (`dry_run: true` default) or package a solution into the local catalog |
 | `run_resolver` | `scafctl run resolver` | Run resolvers only (no actions) |
-| `lint_solution` | `scafctl lint` | Validate a solution file |
+| `lint_solution` | `scafctl validate` | Validate a solution file |
 | `render_solution` | `scafctl render solution` | Render without executing |
 | `list_providers` | `scafctl get provider` | List available providers |
 | `run_provider` | `scafctl run provider` | Execute a single provider |
@@ -293,7 +293,7 @@ These core packages can be called directly from an MCP handler today:
 
 The following changes were implemented to make MCP integration cleaner and improve the codebase independently (better testability, cleaner separation of concerns). All items are **complete** — tests pass and linter is clean.
 
-#### 1. Extract Command Logic from Cobra `RunE` Closures ✅
+#### 1. Extract Command Logic from Cobra `RunE` Closures 
 
 **Problem:** Command logic lived inside `SolutionOptions.Run(ctx)` methods on Options structs that bundled CLI concerns (`IOStreams`, `KvxOutputFlags`, `CliParams`) with execution config (`ResolverTimeout`, `PhaseTimeout`). An MCP handler could not call these without constructing fake CLI scaffolding.
 
@@ -310,7 +310,7 @@ Structured result types (`SolutionValidationResult`, `ResolverExecutionResult`, 
 
 **Files:** `pkg/cmd/scafctl/run/execute.go`, `pkg/cmd/scafctl/run/execute_test.go`
 
-#### 2. Extract `prepareSolutionForExecution` as a Standalone Function ✅
+#### 2. Extract `prepareSolutionForExecution` as a Standalone Function 
 
 **Problem:** This helper bundled solution loading + registry setup + bundle extraction + provider registration, but it was a method on the CLI-specific `SolutionOptions` struct.
 
@@ -331,7 +331,7 @@ Returns `Result{Solution, Registry, Cleanup}`. The CLI's `prepareSolutionForExec
 
 **Files:** `pkg/solution/prepare/prepare.go`, `pkg/solution/prepare/prepare_test.go`, `pkg/cmd/scafctl/run/common.go` (refactored)
 
-#### 3. Make `explain` Commands Return Structured Data ✅
+#### 3. Make `explain` Commands Return Structured Data 
 
 **Problem:** The `explain` commands (`solution`, `provider`, `schema`) wrote formatted text imperatively via `Writer` rather than building a struct first. An MCP handler needs structured data, not terminal text.
 
@@ -353,7 +353,7 @@ All types have JSON/YAML tags. The CLI `get solution` command and `explain <kind
 
 **Files:** `pkg/solution/inspect/` (`inspect.go`, `usage.go`, `run_command.go` -- the shared domain builders), consumed by `pkg/cmd/scafctl/get/solution/solution.go` (CLI) and `pkg/mcp/tools_solution.go` (MCP).
 
-#### 4. Fix Stray `os.Exit` Call ✅
+#### 4. Fix Stray `os.Exit` Call 
 
 **Problem:** `pkg/cmd/scafctl/secrets/exists.go` called `os.Exit(1)` directly instead of returning an error. This would crash an MCP server process.
 
@@ -361,7 +361,7 @@ All types have JSON/YAML tags. The CLI `get solution` command and `explain <kind
 
 **Files:** `pkg/cmd/scafctl/secrets/exists.go`
 
-#### 5. Create an MCP Context Helper ✅
+#### 5. Create an MCP Context Helper 
 
 **Problem:** Several libraries silently pull values from `context.Context` (logger, config, auth registry, writer). An MCP handler needs to know exactly which values to inject.
 
@@ -382,7 +382,7 @@ Provides sensible defaults: discard logger, empty auth registry, quiet/no-color 
 
 **Files:** `pkg/mcp/context.go`, `pkg/mcp/context_test.go`
 
-#### 6. Add `scafctl get cel-functions` CLI Command ✅
+#### 6. Add `scafctl get cel-functions` CLI Command 
 
 **Problem:** scafctl extends CEL with ~25 custom functions (`map.merge`, `json.unmarshal`, `filepath.join`, `guid.new`, `time.now`, etc.) plus standard CEL extensions (~50+ functions). The data was available programmatically via `ext.All()` in `pkg/celexp/ext/ext.go`, but there was no CLI command for users to discover available CEL functions.
 
@@ -398,7 +398,7 @@ Provides sensible defaults: discard logger, empty auth registry, quiet/no-color 
 
 **Files:** `pkg/cmd/scafctl/get/celfunction/celfunction.go`, `pkg/cmd/scafctl/get/celfunction/celfunction_test.go`, `pkg/cmd/scafctl/get/get.go` (wired up), `tests/integration/cli_test.go` (integration tests)
 
-#### 7. Initialize CEL Factories at Server Startup ✅
+#### 7. Initialize CEL Factories at Server Startup 
 
 **Problem:** `celexp.SetEnvFactory()` and `SetCacheFactory()` use `sync.Once` — they can only be called once per process. The MCP server needs to call these during initialization.
 
@@ -406,15 +406,15 @@ Provides sensible defaults: discard logger, empty auth registry, quiet/no-color 
 
 ### Preparatory Refactoring Summary
 
-| Change | Status | Key Files |
-|---|---|---|
-| Extract `ValidateSolution` / `ExecuteResolvers` from Options | ✅ Complete | `pkg/cmd/scafctl/run/execute.go` |
-| Extract `prepare.Solution` standalone function | ✅ Complete | `pkg/solution/prepare/prepare.go` |
-| Make `explain` commands return structs | ✅ Complete | `pkg/cmd/scafctl/explain/results.go` |
-| Fix `secrets/exists.go` `os.Exit` | ✅ Complete | `pkg/cmd/scafctl/secrets/exists.go` |
-| Create `mcp.NewContext` helper | ✅ Complete | `pkg/mcp/context.go` |
-| Add `scafctl get cel-functions` CLI command | ✅ Complete | `pkg/cmd/scafctl/get/celfunction/celfunction.go` |
-| CEL factory initialization at startup | ✅ No change needed | Inherited from `PersistentPreRun` |
+| Change | Key Files |
+|---|---|
+| Extract `ValidateSolution` / `ExecuteResolvers` from Options | `pkg/cmd/scafctl/run/execute.go` |
+| Extract `prepare.Solution` standalone function | `pkg/solution/prepare/prepare.go` |
+| Make `explain` commands return structs | `pkg/cmd/scafctl/explain/results.go` |
+| Fix `secrets/exists.go` `os.Exit` | `pkg/cmd/scafctl/secrets/exists.go` |
+| Create `mcp.NewContext` helper | `pkg/mcp/context.go` |
+| Add `scafctl get cel-functions` CLI command | `pkg/cmd/scafctl/get/celfunction/celfunction.go` |
+| CEL factory initialization at startup | Inherited from `PersistentPreRun` |
 
 **All preparatory refactoring is complete.** The codebase is ready for MCP server implementation.
 
@@ -429,14 +429,14 @@ Provides sensible defaults: discard logger, empty auth registry, quiet/no-color 
 
 An incremental rollout was used. All read-only phases are now **complete**.
 
-1. ~~**Preparatory refactoring** (~3-4 days)~~ — **✅ Complete.** Extracted command logic from Cobra closures, fixed `os.Exit`, created MCP context helper, added `cel-functions` command. See [Completed Preparatory Refactoring](#completed-preparatory-refactoring) for details.
-2. ~~**Start with read-only tools** (`list_solutions`, `inspect_solution`, `lint_solution`, `list_providers`)~~ — **✅ Complete.** All Phase 2 tools implemented in `pkg/mcp/tools_*.go`.
-3. ~~**Add `render_solution`** and evaluation/catalog tools~~ — **✅ Complete.** Phase 3 tools (`evaluate_cel`, `render_solution`, `auth_status`, `catalog_list`) implemented.
-4. ~~**MCP Resources**~~ — **✅ Complete.** `solution://{name}` and `solution://{name}/schema` resource templates implemented. `provider://{name}` and `provider://reference` resources added for comprehensive provider schema access.
-5. ~~**Schema, Examples & Prompts**~~ — **✅ Complete.** Added `get_solution_schema` and `explain_kind` tools (Huma-based JSON Schema generation), `list_examples` and `get_example` tools, and 4 MCP prompts (`create_solution`, `debug_solution`, `add_resolver`, `add_action`).
-6. ~~**Testing**~~ — **✅ Complete.** Unit tests for all tool handlers, resources, server, and context. Integration tests for CLI commands and MCP protocol.
-7. ~~**Documentation, Tutorials & Examples**~~ — **✅ Complete.** Tutorial at `docs/tutorials/mcp-server-tutorial.md`, example configs at `examples/mcp/`.
-8. ~~**Solution Developer Experience Enhancements**~~ — **✅ Complete.** Added 6 new tools (`evaluate_go_template`, `validate_expression`, `explain_lint_rule`, `scaffold_solution`, `preview_action`, `diff_solution`), 1 new resource (`solution://{name}/graph`), 1 new prompt (`compose_solution`), plus `resolver` filter on `preview_resolvers` and `verbose` mode on `run_solution_tests`.
+1. **Preparatory refactoring** (~3-4 days)~~ — ** Complete.** Extracted command logic from Cobra closures, fixed `os.Exit`, created MCP context helper, added `cel-functions` command. See [Completed Preparatory Refactoring](#completed-preparatory-refactoring) for details.
+2. **Start with read-only tools** (`list_solutions`, `inspect_solution`, `lint_solution`, `list_providers`)~~ — ** Complete.** All Phase 2 tools implemented in `pkg/mcp/tools_*.go`.
+3. **Add `render_solution`** and evaluation/catalog tools~~ — ** Complete.** Phase 3 tools (`evaluate_cel`, `render_solution`, `auth_status`, `catalog_list`) implemented.
+4. **MCP Resources** — ** Complete.** `solution://{name}` and `solution://{name}/schema` resource templates implemented. `provider://{name}` and `provider://reference` resources added for comprehensive provider schema access.
+5. **Schema, Examples & Prompts** — ** Complete.** Added `get_solution_schema` and `explain_kind` tools (Huma-based JSON Schema generation), `list_examples` and `get_example` tools, and 4 MCP prompts (`create_solution`, `debug_solution`, `add_resolver`, `add_action`).
+6. **Testing** — ** Complete.** Unit tests for all tool handlers, resources, server, and context. Integration tests for CLI commands and MCP protocol.
+7. **Documentation, Tutorials & Examples** — ** Complete.** Tutorial at `docs/tutorials/mcp-server-tutorial.md`, example configs at `examples/mcp/`.
+8. **Solution Developer Experience Enhancements** — ** Complete.** Added 6 new tools (`evaluate_go_template`, `validate_expression`, `explain_lint_rule`, `scaffold_solution`, `preview_action`, `diff_solution`), 1 new resource (`solution://{name}/graph`), 1 new prompt (`compose_solution`), plus `resolver` filter on `preview_resolvers` and `verbose` mode on `run_solution_tests`.
 9. **Add `run_solution` with `--dry-run` default** — preview execution without side effects (deferred to future release)
 10. **Add full `run_solution`** behind explicit confirmation — the AI must surface the plan before executing (deferred to future release)
 

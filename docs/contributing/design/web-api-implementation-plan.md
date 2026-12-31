@@ -430,7 +430,7 @@ Registered on the **root router**. Exposes:
 | GET | `/v1/solutions/{name}` | Inspect/get a solution's details | Yes |
 | POST | `/v1/solutions/run` | Run a solution (mirrors `scafctl run`) | Yes |
 | POST | `/v1/solutions/render` | Render solution templates (mirrors `scafctl render`) | Yes |
-| POST | `/v1/solutions/lint` | Validate solution structure (mirrors `scafctl lint`) | Yes |
+| POST | `/v1/solutions/lint` | Validate solution structure (mirrors `scafctl validate`) | Yes |
 | POST | `/v1/solutions/test` | Run functional tests (mirrors `scafctl test`) | Yes |
 | POST | `/v1/solutions/dryrun` | Dry-run a solution (mirrors `scafctl run --dry-run`) | Yes |
 

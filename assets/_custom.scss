@@ -323,14 +323,22 @@ body {
   pre.mermaid {
     background: linear-gradient(115deg, rgba(4, 16, 32, 0.82), rgba(7, 30, 61, 0.72)) !important;
     border: 1px solid $bp-border;
-    border-radius: 6px;
-    padding: 1.25rem;
+    border-radius: 8px;
+    padding: 1.35rem 1.5rem;
+    margin: 1.25rem 0;
     text-align: center;
     overflow-x: auto;
 
     svg {
-      max-width: 100%;
+      max-width: none;
       height: auto;
+      display: inline-block;
+    }
+
+    rect.basic,
+    .node rect {
+      rx: 6px;
+      ry: 6px;
     }
   }
 

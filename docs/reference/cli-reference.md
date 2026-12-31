@@ -3905,7 +3905,7 @@ scafctl eval refs --template-file template.tmpl -o json
 scafctl eval refs --expr '_.a + _.b' -o yaml
 
 # Read template from stdin
-cat template.tmpl | scafctl eval refs --template -
+echo '{{ ._.config.host }}' | scafctl eval refs --template -
 
 # Read CEL expression from stdin
 echo '_.config.host' | scafctl eval refs --expr -
@@ -5626,7 +5626,8 @@ scafctl mcp serve --transport sse --addr 127.0.0.1:8080
 scafctl mcp serve --transport http --addr 127.0.0.1:8080
 
 # Bind all interfaces with required bearer token authentication
-SCAFCTL_MCP_AUTH_TOKEN=<secret> scafctl mcp serve --transport http --addr 0.0.0.0:8080
+# Set SCAFCTL_MCP_AUTH_TOKEN in your environment first
+scafctl mcp serve --transport http --addr 0.0.0.0:8080
 
 # Allow specific browser origins for HTTP/SSE transport
 scafctl mcp serve --transport http --addr 127.0.0.1:8080 --allowed-origins https://app.example.com
@@ -5635,7 +5636,7 @@ scafctl mcp serve --transport http --addr 127.0.0.1:8080 --allowed-origins https
 scafctl mcp serve --info
 
 # Start with file-based logging for debugging
-scafctl mcp serve --log-file /tmp/scafctl-mcp.log
+scafctl mcp serve --log-file ./scafctl-mcp.log
 
 # Tune stdio worker pool and queue
 scafctl mcp serve --worker-pool-size 4 --queue-size 200

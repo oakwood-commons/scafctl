@@ -60,9 +60,7 @@ The `context` field carried the full `_` map (all resolved resolver values), whi
 
 ## Changes
 
-> **Status**: P0 is implemented and shipped. P1–P3 are planned future phases.
-
-### P0: Prune resolver context from plugin calls ✅
+### P0: Prune resolver context from plugin calls 
 
 **What**: Stop serializing `resolverContext` into `ExecuteProviderRequest.Context`.
 
@@ -77,7 +75,7 @@ The `context` field carried the full `_` map (all resolved resolver values), whi
 
 **Server-side behavior**: `applyRequestContext()` will simply not set resolver context on the Go context. `provider.ResolverContextFromContext()` returns `(nil, false)`. `NewInputResolver` handles this by creating an empty map. No crash, no behavior change for well-behaved plugins.
 
-### P0: Configurable gRPC max message size ✅
+### P0: Configurable gRPC max message size 
 
 **What**: Add `GRPCDialOptions` with `grpc.MaxCallRecvMsgSize(N)` and `grpc.MaxCallSendMsgSize(N)` to the `plugin.ClientConfig`. Expose the value via settings.
 
@@ -206,13 +204,13 @@ Deferred. `ExecuteProviderStream` already handles stdout/stderr streaming. Strea
 
 ## Implementation Order
 
-| Phase | Items | Scope | Breaking | Status |
-|-------|-------|-------|----------|--------|
-| 1 | P0: Prune context + configurable max message size | `pkg/plugin/`, `pkg/settings/` | Yes (plugin protocol) | ✅ Shipped |
-| 2 | P1: Host-side input validation | `pkg/resolver/` | No | Planned |
-| 3 | P1: Batch execution | Plugin SDK + `pkg/plugin/` + `pkg/resolver/` | No (additive) | Planned |
-| 4 | P2: Move static data to ConfigureProvider | Plugin SDK + `pkg/plugin/` | No (additive, then deprecate) | Planned |
-| 5 | P3: Response size bounds | `pkg/plugin/` | No | Planned |
+| Phase | Items | Scope | Breaking |
+|-------|-------|-------|----------|
+| 1 | P0: Prune context + configurable max message size | `pkg/plugin/`, `pkg/settings/` | Yes (plugin protocol) |
+| 2 | P1: Host-side input validation | `pkg/resolver/` | No |
+| 3 | P1: Batch execution | Plugin SDK + `pkg/plugin/` + `pkg/resolver/` | No (additive) |
+| 4 | P2: Move static data to ConfigureProvider | Plugin SDK + `pkg/plugin/` | No (additive, then deprecate) |
+| 5 | P3: Response size bounds | `pkg/plugin/` | No |
 
 Phase 1 resolves the immediate issue (#451). Each subsequent phase is independently valuable and can be shipped separately.
 
@@ -220,8 +218,8 @@ Phase 1 resolves the immediate issue (#451). Each subsequent phase is independen
 
 ## Testing
 
-- **P0 context pruning** ✅: `TestBuildExecuteProviderRequest_RoundTrip` asserts `req.Context` is empty. `TestBuildExecuteProviderRequest_ResolverContextPruned` creates 100 resolvers × 10KB each and verifies no context is sent.
-- **P0 max message size** ✅: `TestWithGRPCMaxMessageSize_SetsClientOption` and `TestWithGRPCMaxMessageSize_DefaultUsedWhenZero` cover the client option. Full e2e plugin tests pass with the new dial options.
+- **P0 context pruning** : `TestBuildExecuteProviderRequest_RoundTrip` asserts `req.Context` is empty. `TestBuildExecuteProviderRequest_ResolverContextPruned` creates 100 resolvers × 10KB each and verifies no context is sent.
+- **P0 max message size** : `TestWithGRPCMaxMessageSize_SetsClientOption` and `TestWithGRPCMaxMessageSize_DefaultUsedWhenZero` cover the client option. Full e2e plugin tests pass with the new dial options.
 - **P1 batch execution** (planned): Test forEach with 100+ items via batch RPC. Verify results match per-item execution. Test fallback when plugin doesn't implement batch.
 - **P1 host-side validation** (planned): Test that invalid inputs fail before the gRPC call with schema-specific error messages.
 - **P2 static data** (planned): Verify parameters and metadata are available in plugin context after ConfigureProvider, even when not sent in ExecuteProvider.

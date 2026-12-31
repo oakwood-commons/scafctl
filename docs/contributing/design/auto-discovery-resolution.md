@@ -150,7 +150,7 @@ and only appear when `--verbose` is enabled.
 ### Single match (common case)
 
 ~~~
-$ scafctl lint --verbose
+$ scafctl validate --verbose
 Using solution.yaml
 ...
 ~~~
@@ -158,7 +158,7 @@ Using solution.yaml
 ### Multiple matches, low-risk command
 
 ~~~
-$ scafctl lint --verbose
+$ scafctl validate --verbose
 Using solution.yaml
 WARNING: Multiple solution files found (also: taskfile.yaml); using first match
 ...

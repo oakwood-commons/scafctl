@@ -953,7 +953,12 @@ Instead of compiling your provider into the scafctl binary, you can ship it as a
 
 ```mermaid
 flowchart LR
-  A["scafctl<br/>- Discovers plugin<br/>- Calls providers<br/>- Manages lifecycle"] <-- "gRPC" --> B["Your Plugin<br/>- Implements gRPC<br/>- Exposes providers<br/>- Handles execution"]
+  A["<b>scafctl (Host)</b><br/>Discovers plugin<br/>Calls providers &amp; manages lifecycle"] <-->|"gRPC"| B["<b>Your Plugin</b><br/>Implements gRPC<br/>Exposes providers &amp; executes"]
+
+  classDef primary fill:#0b2547,stroke:#00e9f2,stroke-width:1.5px,color:#eff7ff
+  classDef accent fill:#0d2e57,stroke:#a4f6c5,stroke-width:1.5px,color:#eff7ff
+  class A primary
+  class B accent
 ```
 
 Plugins use [hashicorp/go-plugin](https://github.com/hashicorp/go-plugin) with gRPC for communication.
@@ -1365,7 +1370,7 @@ scafctl resolves plugins through two mechanisms:
 1. **Catalog Auto-Fetch** -- Declared in `bundle.plugins`, fetched from OCI registries, cached locally.
 2. **Directory Scanning** -- For local dev, plugins at `$XDG_CACHE_HOME/scafctl/plugins/` are discovered automatically.
 
-See the [Plugin Auto-Fetching Tutorial](../packaging/plugin-auto-fetch-tutorial.md) for full details on catalog-based distribution.
+See the [Plugin Auto-Fetching](../packaging/plugin-auto-fetch-tutorial.md) for full details on catalog-based distribution.
 
 ### Plugin CLI Commands
 
@@ -1411,6 +1416,6 @@ scafctl --log-level -1 run solution -f solution.yaml
 
 - [Extension Concepts](../../concepts/extension-concepts.md) -- Provider vs Auth Handler vs Plugin terminology
 - [Auth Handler Development Guide](auth-handler-development.md) -- Build custom auth handlers (builtin and plugin)
-- [Plugin Auto-Fetching Tutorial](../packaging/plugin-auto-fetch-tutorial.md) -- How consumers auto-fetch your plugin at runtime
+- [Plugin Auto-Fetching](../packaging/plugin-auto-fetch-tutorial.md) -- How consumers auto-fetch your plugin at runtime
 - [Provider Reference](../../reference/provider-reference.md) -- Built-in provider examples
 - [Contributing Guidelines](https://github.com/oakwood-commons/scafctl/blob/main/CONTRIBUTING.md) -- Code standards

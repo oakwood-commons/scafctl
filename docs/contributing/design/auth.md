@@ -26,23 +26,24 @@ Authentication is a system concern, not a provider implementation detail.
 
 ---
 
-## Built-in vs External Auth Handlers
+## Official vs Third-Party Auth Handlers
 
-scafctl provides built-in auth handlers for common identity providers:
+All official authentication handlers ship as external gRPC plugin binaries distributed via the official catalog and auto-fetched on first use (there are no compiled-in default handlers; declarative `auth.customOAuth2` handles standard OAuth2/OIDC endpoints without a plugin binary):
 
-| Handler | Status | Description |
-| --------- | -------- | ------------- |
-| `entra` | ✅ Implemented | Microsoft Entra ID (Azure AD) |
-| `github` | ✅ Implemented | GitHub OAuth (Device Code + PAT) |
-| `gcp` | ✅ Implemented | Google Cloud Platform (ADC, Service Account, Metadata, Workload Identity, gcloud ADC, Impersonation) |
+| Handler | Description |
+| --- | --- |
+| `entra` | Microsoft Entra ID (PKCE browser, device code, service principal, workload identity) |
+| `github` | GitHub & Enterprise Server (device code, PKCE with `clientSecret`, PAT, GitHub App) |
+| `gcp` | Google Cloud Platform (ADC/PKCE, service account, metadata, workload identity, gcloud ADC, impersonation) |
+| `openshift` | Red Hat OpenShift clusters (host-aware per-cluster OAuth2 PKCE + kubeconfig exec-credential wiring) |
 
 **External (third-party) Auth Handlers** are distributed via the catalog as
 `auth-handler` artifacts and resolved by name, exactly like providers:
 
 ```bash
 # Publish a third-party auth handler to a catalog
-scafctl package plugin --name openshift --kind auth-handler --version 0.1.0 \
-  --platform darwin/arm64=./dist/scafctl-plugin-auth-openshift
+scafctl package plugin --name acme-sso --kind auth-handler --version 0.1.0 \
+  --platform darwin/arm64=./dist/scafctl-plugin-auth-acme-sso
 
 # Resolve and use it by name -- no allowlist gate
 scafctl plugins install openshift
@@ -61,7 +62,7 @@ exec-credential helper), scafctl resolves it by name in this order:
 
 1. **Config pin** -- if `auth.handlers.<name>.plugin` is set, its catalog
    artifact `ref`/`version` is used.
-2. **Official allowlist** -- `entra`, `github`, and `gcp` resolve to their
+2. **Official allowlist** -- `entra`, `github`, `gcp`, and `openshift` resolve to their
    first-party catalog artifacts. The official list is a convenience and trust
    anchor, **not** a hard gate.
 3. **Bare catalog name** -- any other name is resolved directly against the
@@ -77,8 +78,8 @@ Two settings gate resolution for locked-down embedders:
 
 | Setting | Effect |
 |---------|--------|
-| `settings.disableOfficialAuthHandlers` | Blocks auto-resolution of the official trio (`entra`, `github`, `gcp`), including by bare catalog name. |
-| `settings.disableThirdPartyAuthHandlers` | Blocks resolution of every non-official handler. Only the official trio resolves; all other names -- config-pinned (`auth.handlers.<name>.plugin`) and bare catalog names alike -- are rejected even if present in a catalog. |
+| `settings.disableOfficialAuthHandlers` | Blocks auto-resolution of the official handlers (`entra`, `github`, `gcp`, `openshift`), including by bare catalog name. |
+| `settings.disableThirdPartyAuthHandlers` | Blocks resolution of every non-official handler. Only the official handlers resolve; all other names -- config-pinned (`auth.handlers.<name>.plugin`) and bare catalog names alike -- are rejected even if present in a catalog. |
 
 ### Pinning a Third-Party Handler
 
@@ -88,15 +89,15 @@ use the `auth.handlers.<name>` namespace:
 ```yaml
 auth:
   handlers:
-    openshift:
+    acme-sso:
       # Pin the catalog artifact (ref defaults to the handler name, version to "latest").
       plugin:
-        ref: openshift-auth
+        ref: acme-sso-auth
         version: "^0.1.0"
       # Third-party handlers do NOT inherit the hardcoded official trust
       # domains; declare their device-code verification domains here.
       trustedVerificationDomains:
-        - sso.openshift.example.com
+        - sso.acme.example.com
 ```
 
 ---
@@ -120,7 +121,8 @@ Examples:
 
 - `entra`
 - `github`
-- `gcloud`
+- `gcp`
+- `openshift`
 
 Auth handlers are responsible for:
 
@@ -136,14 +138,14 @@ Auth handlers are not action providers and do not perform side effects outside a
 
 Each handler declares a set of capabilities that describe which features it supports. CLI commands use these capabilities to dynamically validate flags and provide meaningful errors.
 
-| Capability | Description | Entra | GitHub | GCP |
-| ------------ | ------------- | ------- | -------- | ----- |
-| `scopes_on_login` | Supports specifying scopes at login time | ✅ | ✅ | ✅ |
-| `scopes_on_token_request` | Supports per-request scopes when acquiring tokens | ✅ | ❌ | ✅ |
-| `tenant_id` | Supports tenant ID parameter | ✅ | ❌ | ❌ |
-| `hostname` | Supports hostname parameter (enterprise/self-hosted) | ❌ | ✅ | ❌ |
-| `federated_token` | Supports federated token input (workload identity) | ✅ | ❌ | ✅ |
-| `callback_port` | Supports `--callback-port` for fixed OAuth redirect URI | ✅ | ❌ | ✅ |
+| Capability | Description | Entra | GitHub | GCP | OpenShift |
+| --- | --- | --- | --- | --- | --- |
+| `scopes_on_login` | Supports specifying scopes at login time | Yes | Yes | Yes | Yes |
+| `scopes_on_token_request` | Supports per-request scopes when acquiring tokens | Yes | No | Yes | No |
+| `tenant_id` | Supports tenant ID parameter | Yes | No | No | No |
+| `hostname` | Supports hostname parameter (enterprise/self-hosted/per-cluster) | No | Yes | No | Yes |
+| `federated_token` | Supports federated token input (workload identity) | Yes | No | Yes | No |
+| `callback_port` | Supports `--callback-port` for fixed OAuth redirect URI | Yes | No | Yes | Yes |
 
 **Why capabilities matter**: GitHub's OAuth does not support changing scopes on token refresh -- scopes are fixed at login time. Entra ID supports requesting different resource scopes per token request. Instead of hardcoding these differences in CLI commands, each handler declares its capabilities, and the CLI validates flags accordingly.
 
@@ -174,7 +176,7 @@ Auth handlers are managed via a thread-safe registry (`auth.Registry`). CLI comm
 
 - Built-in handlers registered at startup
 - Plugin-loaded handlers registered after discovery
-- Dynamic handler enumeration for commands like `get auth-handler`, `auth handlers`, `auth token list`, and `auth status` (shows all registered and locally cached handlers)
+- Dynamic handler enumeration for `scafctl get auth-handlers`, `scafctl auth token list`, and `scafctl auth status` (shows all registered and locally cached handlers)
 
 ---
 
@@ -530,11 +532,11 @@ Providers never see refresh tokens.
 ~~~yaml
 clustersByID:
   authProvider: entra
-  authScope: "{{ .platform.scope }}"
+  scope: "{{ .platform.scope }}"
   headers:
     Accept: application/json, application/problem+json
   method: GET
-  uri: https://{{ .platform.host }}/api/v1/resources/find?clientID={{ .platformClientID }}
+  url: https://{{ .platform.host }}/api/v1/resources/find?clientID={{ .platformClientID }}
 ~~~
 
 Meaning:
@@ -683,7 +685,7 @@ auth:
 
 ### Registration
 
-Custom handlers are registered at startup from config and report `source: custom-oauth2` in `scafctl auth handlers` and `scafctl auth diagnose`. Name conflicts with built-in, official (`github`, `entra`, `gcp`, `openshift`), or plugin-pinned handlers are rejected dynamically. Each handler creates its own token cache under `scafctl.auth.oauth2.<name>.token.*` in the secrets store.
+Custom handlers are registered at startup from config and report `source: custom-oauth2` in `scafctl get auth-handlers` and `scafctl auth diagnose`. Name conflicts with built-in, official (`github`, `entra`, `gcp`, `openshift`), or plugin-pinned handlers are rejected dynamically. Each handler creates its own token cache under `scafctl.auth.oauth2.<name>.token.*` in the secrets store.
 
 ### Registry Auto-Detection
 
@@ -693,24 +695,9 @@ See [examples/auth/custom-oauth2-config.md](https://github.com/oakwood-commons/s
 
 ---
 
-## Future Enhancements
+## Auth Claims & Identity Exposure
 
-### Auth Claims Provider
-
-A dedicated provider will be created to expose authentication claims (tenant ID, subject, scopes, etc.) for use in expressions and conditions. This enables conditional logic based on the authenticated identity without exposing raw tokens or secrets.
-
-Example usage (proposed):
-
-~~~yaml
-inputs:
-  tenantId:
-    provider: auth
-    inputs:
-      handler: entra
-      claim: tenantId
-~~~
-
----
+Authenticated token claims (tenant ID, subject, username, object ID, groups) are exposed to solutions via the built-in `identity` provider (`pkg/provider/builtin/identityprovider/`). See [Provider Reference: `identity`](../../reference/provider-reference.md#identity) for live inputs and claim fields.
 
 ## Summary
 

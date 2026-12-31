@@ -376,17 +376,24 @@ The HTTP provider will:
 
 ```mermaid
 flowchart TD
-    Req["API Request (Bearer token + optional X-Authorization-* headers)"] --> AuthMW["Auth Middleware (Azure OIDC): validates JWT, stores AuthClaims + raw token"]
-    AuthMW --> PassMW["TokenPassthrough Middleware: extracts X-Authorization-* headers into context"]
-    PassMW --> HttpProv["Solution Execution: HTTP Provider"]
+    Req["<b>API Request</b><br/>Bearer token + optional X-Authorization-* headers"] --> AuthMW["<b>Auth Middleware</b><br/>Azure OIDC JWT check; stores AuthClaims + token"]
+    AuthMW --> PassMW["<b>TokenPassthrough Middleware</b><br/>Extracts X-Authorization-* headers into context"]
+    PassMW --> HttpProv["<b>Solution Execution</b><br/>HTTP Provider"]
     HttpProv --> Check{"authProvider set?"}
-    Check -->|Pass-through match| Direct["Use X-Authorization-* header token directly"]
-    Check -->|Handler lookup| Reg["auth.Registry"]
-    Reg --> Entra["entra handler: Delegate+Assertion -> OBO flow / Server -> CC flow"]
-    Reg --> GitHub["github handler: Server -> App/PAT"]
-    Direct --> Out["Authorization: Bearer <token>"]
+    Check -->|"Pass-through match"| Direct["<b>Direct Token</b><br/>Use X-Authorization-* header token"]
+    Check -->|"Handler lookup"| Reg["<b>auth.Registry</b><br/>Select configured handler"]
+    Reg --> Entra["<b>entra Handler</b><br/>Delegate+Assertion -> OBO / Server -> CC"]
+    Reg --> GitHub["<b>github Handler</b><br/>Server -> App / PAT"]
+    Direct --> Out["<b>Outbound Request</b><br/>Authorization: Bearer &lt;token&gt;"]
     Entra --> Out
     GitHub --> Out
+
+    classDef primary fill:#0b2547,stroke:#00e9f2,stroke-width:1.5px,color:#eff7ff
+    classDef accent fill:#0d2e57,stroke:#a4f6c5,stroke-width:1.5px,color:#eff7ff
+    classDef subtle fill:#071e3d,stroke:#2e5a88,stroke-width:1px,color:#b0d0ec
+    class Req,AuthMW,PassMW subtle
+    class HttpProv,Check,Reg,Entra,GitHub primary
+    class Direct,Out accent
 ```
 
 ## Calling Context: Delegate vs Server
@@ -436,7 +443,7 @@ The caller type is only populated when the `authProvider` input matches the OIDC
 
 ## Next Steps
 
-- [API Server Tutorial](../../reference/api-reference.md) -- Full API server setup
-- [Authentication Tutorial](../auth/auth-tutorial.md) -- CLI-mode auth handlers
+- [API Server](../../reference/api-reference.md) -- Full API server setup
+- [Authentication](../auth/auth-tutorial.md) -- CLI-mode auth handlers
 - [Provider Reference (HTTP)](../../reference/provider-reference.md#http) -- HTTP provider reference
-- [Configuration Tutorial](config-tutorial.md) -- Config file management
+- [Configuration](config-tutorial.md) -- Config file management

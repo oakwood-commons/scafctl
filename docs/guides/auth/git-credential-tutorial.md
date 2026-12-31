@@ -1,11 +1,11 @@
 ---
-title: "Git HTTPS Credential Helper Tutorial"
+title: "Git HTTPS Credential Helper"
 weight: 60
 aliases:
   - "/docs/tutorials/git-credential-tutorial/"
 ---
 
-# Git HTTPS Credential Helper Tutorial
+# Git HTTPS Credential Helper
 
 This tutorial shows how to use `scafctl git-credential` to authenticate `git clone`, `git fetch`, and `git push` over HTTPS using `scafctl`'s authentication handlers and AES-256-GCM encrypted secrets store -- with zero plaintext Personal Access Tokens in `.gitconfig` or `.git-credentials`.
 
@@ -13,7 +13,7 @@ This tutorial shows how to use `scafctl git-credential` to authenticate `git clo
 
 - `scafctl` installed and available on your `PATH`
 - `git` installed
-- Familiarity with the [Authentication Tutorial](auth-tutorial.md) and [Auth Profiles Tutorial](auth-profiles-tutorial.md)
+- Familiarity with the [Authentication](auth-tutorial.md) and [Auth Profiles](auth-profiles-tutorial.md)
 
 ## Overview
 
@@ -97,16 +97,8 @@ Routing precedence:
 
 Register any OAuth2-capable self-hosted Git service (such as GitLab, Gitea, or Forgejo) with `--git-host` and `--git-username`:
 
-~~~bash
-scafctl auth oauth2 add gitlab-internal \
-  --display-name "Internal GitLab" \
-  --authorize-url https://git.example.com/oauth/authorize \
-  --token-url https://git.example.com/oauth/token \
-  --client-id your-gitlab-app-id \
-  --default-flow interactive \
-  --scopes read_repository,write_repository \
-  --git-host git.example.com \
-  --git-username oauth2
+~~~shell
+scafctl auth oauth2 add gitlab-internal --display-name "Internal GitLab" --authorize-url https://git.example.com/oauth/authorize --token-url https://git.example.com/oauth/token --client-id your-gitlab-app-id --default-flow interactive --scopes read_repository,write_repository --git-host git.example.com --git-username oauth2
 
 scafctl auth login gitlab-internal
 scafctl git-credential install

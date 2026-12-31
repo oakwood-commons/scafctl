@@ -1,11 +1,11 @@
 ---
-title: "Directory Provider Tutorial"
+title: "Directory Provider"
 weight: 40
 aliases:
   - "/docs/tutorials/directory-provider-tutorial/"
 ---
 
-# Directory Provider Tutorial
+# Directory Provider
 
 This tutorial walks you through using the `directory` provider to list, scan, create, remove, and copy directories. You'll learn how to use filtering, recursive traversal, content reading, and checksums for filesystem-oriented workflows.
 
@@ -471,7 +471,7 @@ workflow:
 
 ## Next Steps
 
-- [Logging & Debugging Tutorial](../api-and-ops/logging-tutorial.md) -- Control log verbosity, format, and output
-- [Cache Tutorial](../api-and-ops/cache-tutorial.md) -- Manage cached data and reclaim disk space
+- [Logging & Debugging](../api-and-ops/logging-tutorial.md) -- Control log verbosity, format, and output
+- [Cache](../api-and-ops/cache-tutorial.md) -- Manage cached data and reclaim disk space
 - [Provider Reference](../../reference/provider-reference.md) -- Complete directory provider input/output schema
 - [Resolver Tutorial](../../getting-started/resolver-tutorial.md) -- Combining providers with dependencies and transforms

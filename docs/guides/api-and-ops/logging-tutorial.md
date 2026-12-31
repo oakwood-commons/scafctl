@@ -5,7 +5,7 @@ aliases:
   - "/docs/tutorials/logging-tutorial/"
 ---
 
-# Logging & Debugging Tutorial
+# Logging & Debugging
 
 This tutorial covers controlling scafctl's log output — verbosity, format, destination, and environment variable overrides.
 
@@ -162,21 +162,43 @@ scafctl run solution -f solution.yaml --log-level debug --log-format json 2>&1 |
 
 Write logs to a file instead of (or in addition to) stderr:
 
-```shell
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+~~~bash
 # Logs go to file only; stderr shows just styled output
-scafctl run solution -f solution.yaml --log-level debug --log-file /tmp/scafctl.log
+scafctl run solution -f solution.yaml --log-level debug --log-file ./scafctl.log
 
 # Logs go to BOTH file and stderr (combine with --debug)
-scafctl run solution -f solution.yaml --debug --log-file /tmp/scafctl.log
-```
+scafctl run solution -f solution.yaml --debug --log-file ./scafctl.log
+~~~
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+# Logs go to file only; stderr shows just styled output
+scafctl run solution -f solution.yaml --log-level debug --log-file ./scafctl.log
+
+# Logs go to BOTH file and stderr (combine with --debug)
+scafctl run solution -f solution.yaml --debug --log-file ./scafctl.log
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 When `--debug` and `--log-file` are used together, logs are written to both destinations. Without `--debug`, the file receives the logs and stderr stays clean.
 
 View the log file:
 
-```shell
-tail -f /tmp/scafctl.log
-```
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+~~~bash
+tail -f ./scafctl.log
+~~~
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+Get-Content -Path ./scafctl.log -Wait
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ## Environment Variables
 
@@ -260,6 +282,8 @@ Precedence for color control (highest priority first):
 2. `settings.noColor` in `config.yaml`, any non-empty `NO_COLOR` environment variable, or `TERM=dumb`
 3. Default: color enabled when connected to a terminal (unset `NO_COLOR` in your shell to restore full terminal color)
 
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
 ~~~bash
 # Disable color and emoji for a single invocation via NO_COLOR
 NO_COLOR=1 scafctl run action test --verbose
@@ -267,6 +291,15 @@ NO_COLOR=1 scafctl run action test --verbose
 # Re-run with full terminal color when NO_COLOR is set in your shell
 env -u NO_COLOR scafctl run action test --verbose
 ~~~
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+# Disable color and emoji for a single invocation via NO_COLOR
+$env:NO_COLOR = "1"
+try { scafctl run action test --verbose } finally { Remove-Item Env:NO_COLOR -ErrorAction SilentlyContinue }
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ## Configuration File
 
@@ -332,13 +365,26 @@ steps:
 
 Use `--log-file` to keep stderr clean while still capturing logs:
 
-```shell
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+~~~bash
 # Logs to file, styled output to stderr, data to stdout
-scafctl run solution -f solution.yaml --log-level debug --log-file /tmp/run.log -o json > results.json
+scafctl run solution -f solution.yaml --log-level debug --log-file ./run.log -o json > results.json
 
 # Review logs separately
-cat /tmp/run.log
-```
+cat ./run.log
+~~~
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+# Logs to file, styled output to stderr, data to stdout
+scafctl run solution -f solution.yaml --log-level debug --log-file ./run.log -o json | Out-File -FilePath results.json -Encoding utf8
+
+# Review logs separately
+Get-Content ./run.log
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ### Temporary Debug Session
 
@@ -357,9 +403,19 @@ scafctl config unset logging.level
 
 Or use the environment variable (no config changes needed):
 
-```shell
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+~~~bash
 SCAFCTL_DEBUG=1 scafctl run solution -f solution.yaml
-```
+~~~
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+$env:SCAFCTL_DEBUG = "1"
+try { scafctl run solution -f solution.yaml } finally { Remove-Item Env:SCAFCTL_DEBUG -ErrorAction SilentlyContinue }
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ## OpenTelemetry Integration
 
@@ -412,7 +468,7 @@ OTEL_EXPORTER_OTLP_ENDPOINT=localhost:4317 `
 Local console-format logs (without `--log-format json`) do **not** include the
 trace/span IDs — they only appear in the OTLP log stream and in JSON format.
 
-See the [Telemetry Tutorial](telemetry-tutorial.md) for a complete walkthrough.
+See the [Telemetry (Traces, Metrics, Logs)](telemetry-tutorial.md) for a complete walkthrough.
 
 ## Summary
 
@@ -428,8 +484,8 @@ See the [Telemetry Tutorial](telemetry-tutorial.md) for a complete walkthrough.
 
 ## Next Steps
 
-- [Telemetry Tutorial](telemetry-tutorial.md) — Ship traces and metrics to Jaeger / Prometheus
-- [Cache Tutorial](cache-tutorial.md) — Manage cached data and reclaim disk space
+- [Telemetry (Traces, Metrics, Logs)](telemetry-tutorial.md) — Ship traces and metrics to Jaeger / Prometheus
+- [Cache](cache-tutorial.md) — Manage cached data and reclaim disk space
 - [Provider Reference](../../reference/provider-reference.md) — Complete provider documentation
-- [Configuration Tutorial](config-tutorial.md) — Manage all application settings
+- [Configuration](config-tutorial.md) — Manage all application settings
 - [Getting Started](../../getting-started/getting-started.md) — Run your first solution

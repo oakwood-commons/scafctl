@@ -50,8 +50,8 @@ This document describes the architecture and best practices for integrating Comm
 
 ### CEL Environment (Global, Singleton)
 
-**Created:** Application startup  
-**Lifecycle:** Lives for entire application runtime  
+**Created:** Application startup
+**Lifecycle:** Lives for entire application runtime
 **Contains:**
 - All built-in CEL functions
 - All custom extension functions (from `pkg/celexp/ext/`)
@@ -62,8 +62,8 @@ This document describes the architecture and best practices for integrating Comm
 
 ### Execution Context (Per-Request/Command)
 
-**Created:** Start of API request or CLI command execution  
-**Lifecycle:** Lives only for the duration of one request/command  
+**Created:** Start of API request or CLI command execution
+**Lifecycle:** Lives only for the duration of one request/command
 **Contains:**
 - `sync.Map` storing resolver results
 - Maps resolver name → resolved value
@@ -73,10 +73,10 @@ This document describes the architecture and best practices for integrating Comm
 
 ### AST Cache
 
-**Location:** Part of the global CEL environment  
-**Scope:** Shared across all requests and commands  
-**Cache Key:** Expression string (or normalized AST when AST-based caching is enabled), cost limit, cache scope, container, function declarations, variable declarations, and checked AST metadata  
-**Cache Scope Isolation:** Runtime evaluations in scafctl share the single global standard-registry CEL environment under the default scope (`""`). Embedders or callers compiling with custom type providers, custom type adapters, or distinct registered protobuf or struct types on a shared `ProgramCache` should isolate entries via `celexp.WithCacheScope("<scope>")` (which caches and restores the environment's type adapter under that scope) or pass a dedicated cache via `celexp.WithCache(cache)`.  
+**Location:** Part of the global CEL environment
+**Scope:** Shared across all requests and commands
+**Cache Key:** Expression string (or normalized AST when AST-based caching is enabled), cost limit, cache scope, container, function declarations, variable declarations, and checked AST metadata
+**Cache Scope Isolation:** Runtime evaluations in scafctl share the single global standard-registry CEL environment under the default scope (`""`). Embedders or callers compiling with custom type providers, custom type adapters, or distinct registered protobuf or struct types on a shared `ProgramCache` should isolate entries via `celexp.WithCacheScope("<scope>")` (which caches and restores the environment's type adapter under that scope) or pass a dedicated cache via `celexp.WithCache(cache)`.
 **Benefits:**
 - Each unique CEL expression is compiled once
 - Subsequent evaluations reuse the compiled AST
@@ -98,8 +98,8 @@ scoped, err := expr.Compile(customEnvOptions, celexp.WithCache(cache), celexp.Wi
 
 ### The `_` Variable (Resolver Context)
 
-**Type:** `map[string]any`  
-**Purpose:** Provides access to resolver results  
+**Type:** `map[string]any`
+**Purpose:** Provides access to resolver results
 **Lifecycle:** Updated after each resolver phase completes
 
 #### Phase-by-Phase Lifecycle
@@ -149,7 +149,7 @@ resolvers:
 
 ### The `__self` Variable (Context-Specific)
 
-**Purpose:** Refers to the current value being processed  
+**Purpose:** Refers to the current value being processed
 **Contexts:**
 - **Resolve phase:** Value from previous source (available in `until:` conditions)
 - **Transform phase:** Value from previous transform step
@@ -173,15 +173,15 @@ resolvers:
 
 ### The `__item` Variable (Context-Specific)
 
-**Purpose:** Refers to the current item in iteration contexts  
-**Contexts:** Set during array operations, loops, or collection processing  
+**Purpose:** Refers to the current item in iteration contexts
+**Contexts:** Set during array operations, loops, or collection processing
 **Lifecycle:** Scoped to the specific iteration operation
 
 ### The `__actions` Variable (Workflow Context)
 
-**Purpose:** Provides access to results from completed actions in workflow contexts  
-**Type:** `map[string]any`  
-**Lifecycle:** Updated as actions complete during workflow execution  
+**Purpose:** Provides access to results from completed actions in workflow contexts
+**Type:** `map[string]any`
+**Lifecycle:** Updated as actions complete during workflow execution
 **Access:** Results from dependent actions via `__actions.<actionName>.results`
 
 **Example:**
@@ -190,7 +190,7 @@ actions:
   build:
     with:
       command: "go build -o app"
-  
+
   deploy:
     dependsOn: [build]
     with:
@@ -225,21 +225,21 @@ resolvers:
         - provider: static
           inputs:
             value: 10
-  
+
   b:  # Phase 2 (depends on 'a')
     resolve:
       with:
         - provider: cel
           inputs:
             expression: "_.a + 5"  # References _.a
-  
+
   c:  # Phase 2 (depends on 'a', concurrent with 'b')
     resolve:
       with:
         - provider: cel
           inputs:
             expression: "_.a * 2"  # References _.a
-  
+
   d:  # Phase 3 (depends on 'b' and 'c')
     resolve:
       with:
@@ -297,13 +297,13 @@ When a resolver fails during execution:
 ```yaml
 # Phase 2: Three resolvers executing concurrently
 resolvers:
-  config:      # ✅ Succeeds
+  config:      # Succeeds
     resolve: ...
-  
-  database:    # ❌ Fails (invalid connection string)
+
+  database:    # Fails (invalid connection string)
     resolve: ...
-  
-  credentials: # ❌ Fails (missing secret)
+
+  credentials: # Fails (missing secret)
     resolve: ...
 ```
 
@@ -332,28 +332,28 @@ Errors should include:
 ### AST Caching Best Practices
 
 **Do:**
-- ✅ Reuse the same CEL environment across all executions
-- ✅ Enable AST caching on the global environment
-- ✅ Use consistent expression strings (cache key includes expression)
-- ✅ Declare variables consistently (cache key includes variable types)
+- Reuse the same CEL environment across all executions
+- Enable AST caching on the global environment
+- Use consistent expression strings (cache key includes expression)
+- Declare variables consistently (cache key includes variable types)
 
 **Don't:**
-- ❌ Create new CEL environments per request
-- ❌ Disable caching for production workloads
-- ❌ Dynamically generate expressions with unique strings (defeats caching)
+- Create new CEL environments per request
+- Disable caching for production workloads
+- Dynamically generate expressions with unique strings (defeats caching)
 
 ### Execution Context Optimization
 
 **Do:**
-- ✅ Create execution context once per request/command
-- ✅ Discard context after completion (automatic garbage collection)
-- ✅ Use `sync.Map` for concurrent resolver writes
-- ✅ Execute independent resolvers concurrently within phases
+- Create execution context once per request/command
+- Discard context after completion (automatic garbage collection)
+- Use `sync.Map` for concurrent resolver writes
+- Execute independent resolvers concurrently within phases
 
 **Don't:**
-- ❌ Share execution contexts between requests
-- ❌ Manually lock/unlock around `sync.Map` operations (it's already thread-safe)
-- ❌ Serialize resolver execution when parallel execution is safe
+- Share execution contexts between requests
+- Manually lock/unlock around `sync.Map` operations (it's already thread-safe)
+- Serialize resolver execution when parallel execution is safe
 
 ### Variable Updates
 
@@ -369,72 +369,72 @@ Errors should include:
 ### Application Initialization
 
 - [x] Create global CEL environment with all extensions
-  - **Status**: ✅ Completed in `pkg/celexp/env/global.go`
+  - **Status**: Completed in `pkg/celexp/env/global.go`
   - Uses `sync.Once` for singleton pattern
   - Loads all extensions from `pkg/celexp/ext/`
 - [x] Initialize AST cache for the environment
-  - **Status**: ✅ Completed in `pkg/celexp/env/global.go`
+  - **Status**: Completed in `pkg/celexp/env/global.go`
   - 10,000 entry cache via `celexp.NewProgramCache(10000)`
 - [x] Configure cache size limits (see `pkg/celexp/README.md`)
-  - **Status**: ✅ Completed - set to 10,000 entries
+  - **Status**: Completed - set to 10,000 entries
   - Constant: `GlobalCacheSize = 10000`
 - [x] Store environment in application context or singleton
-  - **Status**: ✅ Completed - singleton via `env.Global(ctx)` and `env.GlobalCache()`
+  - **Status**: Completed - singleton via `env.Global(ctx)` and `env.GlobalCache()`
   - Eager initialization in `cmd/scafctl/scafctl.go` at startup
 
 ### Request/Command Handling
 
 - [x] Create new `sync.Map` for execution context
-  - **Status**: ✅ Completed in `pkg/resolver/context.go`
+  - **Status**: Completed in `pkg/resolver/context.go`
   - `Context` struct uses `sync.Map` for both `data` and `results`
 - [x] Initialize `_` variable (empty initially)
-  - **Status**: ✅ Completed in `pkg/celexp/context.go`
+  - **Status**: Completed in `pkg/celexp/context.go`
   - `BuildCELContext()` adds `_` variable with root data
 - [x] Analyze resolver dependencies to build DAG
-  - **Status**: ✅ Completed in `pkg/resolver/phase.go`
+  - **Status**: Completed in `pkg/resolver/phase.go`
   - `BuildPhases()` uses `pkg/dag` for dependency analysis
 - [x] Execute resolvers phase by phase
-  - **Status**: ✅ Completed in `pkg/resolver/executor.go`
+  - **Status**: Completed in `pkg/resolver/executor.go`
   - `Execute()` iterates through phases sequentially
 - [x] Update `_` variable after each phase completes
-  - **Status**: ✅ Completed - resolver context updated via `SetResult()`
+  - **Status**: Completed - resolver context updated via `SetResult()`
 - [x] Collect and return errors if any resolver fails
-  - **Status**: ✅ Completed with `AggregatedExecutionError`
+  - **Status**: Completed with `AggregatedExecutionError`
   - Supports `--validate-all` mode for collecting all errors
 - [x] Discard execution context after completion
-  - **Status**: ✅ Automatic via Go garbage collection
+  - **Status**: Automatic via Go garbage collection
 
 ### Resolver Execution
 
 - [x] Compile CEL expressions using global environment + AST cache
-  - **Status**: ✅ Completed via `celexp.SetCacheFactory(env.GlobalCache)`
+  - **Status**: Completed via `celexp.SetCacheFactory(env.GlobalCache)`
   - Global cache automatically used when no explicit cache specified
 - [x] Inject `_` variable with current resolver context
-  - **Status**: ✅ Completed in `pkg/celexp/context.go`
+  - **Status**: Completed in `pkg/celexp/context.go`
   - `BuildCELContext()` and `EvaluateExpression()` handle this
 - [x] Inject `__self` or `__item` variables when applicable
-  - **Status**: ✅ Completed with `VarSelf`, `VarItem`, `VarIndex` constants
+  - **Status**: Completed with `VarSelf`, `VarItem`, `VarIndex` constants
 - [x] Execute resolvers in current phase concurrently
-  - **Status**: ✅ Completed in `pkg/resolver/executor.go`
+  - **Status**: Completed in `pkg/resolver/executor.go`
   - Uses goroutines with optional semaphore for concurrency limit
 - [x] Write successful results to `sync.Map` immediately after emit
-  - **Status**: ✅ Completed via `resolverCtx.SetResult()`
+  - **Status**: Completed via `resolverCtx.SetResult()`
 - [x] Collect errors for failed resolvers
-  - **Status**: ✅ Completed with `resultChan` pattern in `executePhase()`
+  - **Status**: Completed with `resultChan` pattern in `executePhase()`
 - [x] Wait for all resolvers in phase to complete before proceeding
-  - **Status**: ✅ Completed with `sync.WaitGroup` in `executePhase()`
+  - **Status**: Completed with `sync.WaitGroup` in `executePhase()`
 
 ### Type Safety
 
 - [x] Validate variable types before CEL evaluation (use `ValidateVars()`)
-  - **Status**: ✅ Completed in `pkg/celexp/validation.go`
+  - **Status**: Completed in `pkg/celexp/validation.go`
   - `CompileWithVarDecls()` enables `ValidateVars()` functionality
 - [x] Ensure `_` is always `map[string]any` type
-  - **Status**: ✅ Completed - `BuildCELContext()` uses `cel.DynType`
+  - **Status**: Completed - `BuildCELContext()` uses `cel.DynType`
 - [x] Use `int64` for integers, `float64` for floats (CEL types)
-  - **Status**: ✅ Documented in `pkg/celexp/README.md` Type Mapping table
+  - **Status**: Documented in `pkg/celexp/README.md` Type Mapping table
 - [x] See `pkg/celexp/README.md` Type Safety section
-  - **Status**: ✅ Comprehensive documentation available
+  - **Status**: Comprehensive documentation available
 
 ---
 
@@ -473,13 +473,13 @@ func handleRequest() {
 func handleRequest(w http.ResponseWriter, r *http.Request) {
     resolverResults := &sync.Map{}
     ctx := context.WithValue(r.Context(), resolverContextKey, resolverResults)
-    
+
     // Execute resolvers with isolated context
     executeResolvers(ctx)
 }
 
 // Bad: Sharing sync.Map across requests
-var globalResults sync.Map  // ❌ Don't do this
+var globalResults sync.Map  // Don't do this
 ```
 
 ### 3. Error Handling
@@ -489,7 +489,7 @@ var globalResults sync.Map  // ❌ Don't do this
 func executePhase(resolvers []Resolver) error {
     var wg sync.WaitGroup
     errChan := make(chan error, len(resolvers))
-    
+
     for _, resolver := range resolvers {
         wg.Add(1)
         go func(r Resolver) {
@@ -499,16 +499,16 @@ func executePhase(resolvers []Resolver) error {
             }
         }(resolver)
     }
-    
+
     wg.Wait()
     close(errChan)
-    
+
     // Collect all errors
     var errors []error
     for err := range errChan {
         errors = append(errors, err)
     }
-    
+
     if len(errors) > 0 {
         return combineErrors(errors)
     }
@@ -526,11 +526,11 @@ func executePhasedResolvers(phases [][]Resolver, resolverResults *sync.Map) erro
         if err := executePhase(phase); err != nil {
             return fmt.Errorf("phase %d failed: %w", i+1, err)
         }
-        
+
         // Update _ variable with current results
         celVars := syncMapToMap(resolverResults)
         updateCELVariable("_", celVars)
-        
+
         // Proceed to next phase
     }
     return nil
@@ -550,10 +550,10 @@ func extractDependencies(expression string) ([]string, error) {
     if err != nil {
         return nil, err
     }
-    
+
     // Extract variable references using AST
     deps := refs.ExtractVariableReferences(compiled.AST)
-    
+
     // Filter for resolver references (starts with "_.")
     var resolverDeps []string
     for _, dep := range deps {
@@ -562,7 +562,7 @@ func extractDependencies(expression string) ([]string, error) {
             resolverDeps = append(resolverDeps, resolverName)
         }
     }
-    
+
     return resolverDeps, nil
 }
 ```

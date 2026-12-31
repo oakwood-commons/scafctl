@@ -1,18 +1,18 @@
 ---
-title: "Provider Extraction Tutorial"
-weight: 50
+title: "Extracting a Built-In Provider"
+weight: 20
 aliases:
   - "/docs/tutorials/provider-extraction-tutorial/"
+  - "/docs/guides/extending/provider-extraction-tutorial/"
 ---
 
-# Provider Extraction Tutorial
+# Extracting a Built-In Provider
 
-This tutorial walks through extracting a built-in scafctl provider into an
-external plugin repo. It covers the full pipeline: scaffold, port logic, test,
-build, publish, and verify auto-fetch.
+> **Note:** This maintainer guide uses the `static` provider as a code walkthrough example; `static` itself remains a built-in provider compiled into `scafctl` core.
 
-The examples use the `static` provider as the reference extraction, but the
-workflow applies to any provider.
+This guide walks through extracting a built-in `scafctl` provider into an
+external plugin repository. It covers the full pipeline: scaffold, port logic,
+test, build, publish, and verify auto-fetch.
 
 ## Prerequisites
 
@@ -353,12 +353,12 @@ kind: Solution
 metadata:
   name: auto-fetch-test
   version: 1.0.0
+bundle:
+  plugins:
+    - name: static
+      kind: provider
+      version: "^1.0.0"
 spec:
-  bundle:
-    plugins:
-      - name: static
-        kind: provider
-        version: "^1.0.0"
   resolvers:
     greeting:
       resolve:

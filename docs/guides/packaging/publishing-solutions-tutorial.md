@@ -10,12 +10,25 @@ aliases:
 This guide walks end to end through designing, bundling, testing, publishing, signing, and running a reusable catalog solution -- from a clean `sln-<name>` repository to zero-clone execution with `scafctl run solution <name>`.
 
 ```mermaid
-flowchart LR
-    A["Author (sln-service-scaffold)"] --> B["Verify (validate --strict + test)"]
-    B --> C["Package (package solution + solution.lock)"]
-    C --> D["Publish (catalog push + SPDX SBOM)"]
-    D --> E["Sign (Cosign Keyless OIDC)"]
-    E --> F["Consume (run solution service-scaffold)"]
+flowchart TB
+    subgraph Build ["Author & Package"]
+        direction LR
+        A["<b>Author</b><br/>sln-service-scaffold"] --> B["<b>Verify</b><br/>validate --strict + test"] --> C["<b>Package</b><br/>package solution + lock"]
+    end
+
+    subgraph Ship ["Publish & Consume"]
+        direction LR
+        D["<b>Publish</b><br/>catalog push + SPDX SBOM"] --> E["<b>Sign</b><br/>Cosign Keyless OIDC"] --> F["<b>Consume</b><br/>run solution service-scaffold"]
+    end
+
+    Build --> Ship
+
+    classDef primary fill:#0b2547,stroke:#00e9f2,stroke-width:1.5px,color:#eff7ff
+    classDef accent fill:#0d2e57,stroke:#a4f6c5,stroke-width:1.5px,color:#eff7ff
+    classDef subtle fill:#071e3d,stroke:#2e5a88,stroke-width:1px,color:#b0d0ec
+    class A,B,C subtle
+    class D,E primary
+    class F accent
 ```
 
 ## Prerequisites
@@ -463,6 +476,8 @@ In the six steps below, you will create `sln-service-scaffold`, verify it locall
 
    To verify a signed **solution** before executing it, resolve its manifest digest, run `cosign verify` against your expected OIDC issuer and workflow identity, and chain execution to verification with `&&` so the signature gate fails closed while `@sha256:...` digest pinning prevents tag substitution between verification and execution:
 
+   {{< shell-toggle >}}
+   {{< shell-pane "bash" >}}
    ~~~bash
    # Resolve the immutable manifest digest, verify its keyless OIDC signature,
    # and execute the verified digest only when verification succeeds (&& fails closed).
@@ -477,6 +492,22 @@ In the six steps below, you will create `sln-service-scaffold`, verify it locall
        "$IMAGE_REF" \
      && scafctl run solution "$IMAGE_REF" serviceName=billing-api environment=prod
    ~~~
+   {{< /shell-pane >}}
+   {{< shell-pane "powershell" >}}
+   ~~~powershell
+   $ErrorActionPreference = "Stop"
+   $DIGEST = (scafctl catalog inspect service-scaffold@1.0.0 -c ghcr.io/my-org -o json | ConvertFrom-Json).digest
+   if (-not $DIGEST) { throw "Missing digest" }
+   $IMAGE_REF = "ghcr.io/my-org/solutions/service-scaffold@$DIGEST"
+   cosign verify `
+     --certificate-oidc-issuer="https://token.actions.githubusercontent.com" `
+     --certificate-identity-regexp="^https://github\.com/my-org/sln-service-scaffold/\.github/workflows/.*$" `
+     "$IMAGE_REF"
+   if ($LASTEXITCODE -ne 0) { throw "Signature verification failed" }
+   scafctl run solution "$IMAGE_REF" serviceName=billing-api environment=prod
+   ~~~
+   {{< /shell-pane >}}
+   {{< /shell-toggle >}}
 
    If your solution also declares external **plugins** in `bundle.plugins`, consumers running a `cosign`-enabled `scafctl` build can enforce per-repository `{name}` / `{kind}` templates for those plugins in `~/.config/scafctl/config.yaml`:
 
@@ -500,31 +531,47 @@ In the six steps below, you will create `sln-service-scaffold`, verify it locall
 
    A consumer on another machine can register your organization's catalog once and discover, inspect, and execute `service-scaffold` from any empty working directory -- no `git clone` needed:
 
-   ~~~bash
+   ~~~shell
    # Register the organization catalog once (scafctl appends /solutions/<name> under --url)
-   scafctl catalog remote add my-org \
-     --type oci \
-     --url oci://ghcr.io/my-org \
-     --auth-provider github \
-     --artifact-kind solution \
-     --default
+   scafctl catalog remote add my-org --type oci --url oci://ghcr.io/my-org --auth-provider github --artifact-kind solution --default
 
    # Discover parameters, actions, and curated examples before running
    scafctl get solution service-scaffold --usage
+   ~~~
 
-   # Run the default workflow in a fresh project directory with positional key=value params
+   Then run the workflow from a fresh project directory:
+
+   {{< shell-toggle >}}
+   {{< shell-pane "bash" >}}
+   ~~~bash
    mkdir -p ~/work/billing-api && cd ~/work/billing-api
    scafctl run solution service-scaffold serviceName=billing-api environment=prod
 
    # Pin an exact version (@1.0.0), semver range (--version), or verified digest (@sha256:...)
    scafctl run solution service-scaffold@1.0.0 serviceName=billing-api environment=prod
    scafctl run solution service-scaffold --version "^1.0" serviceName=billing-api environment=prod
-   # For signature-verified execution, chain 'cosign verify ... && scafctl run solution ...' as shown in Step 5
 
    # Invoke the opt-in explicit: true 'clean' action via -a or 'run action -s'
    scafctl run solution service-scaffold -a clean
    scafctl run action clean -s service-scaffold
    ~~~
+   {{< /shell-pane >}}
+   {{< shell-pane "powershell" >}}
+   ~~~powershell
+   New-Item -ItemType Directory -Force -Path "$HOME/work/billing-api" | Out-Null
+   Set-Location "$HOME/work/billing-api"
+   scafctl run solution service-scaffold serviceName=billing-api environment=prod
+
+   # Pin an exact version (@1.0.0), semver range (--version), or verified digest (@sha256:...)
+   scafctl run solution service-scaffold@1.0.0 serviceName=billing-api environment=prod
+   scafctl run solution service-scaffold --version "^1.0" serviceName=billing-api environment=prod
+
+   # Invoke the opt-in explicit: true 'clean' action via -a or 'run action -s'
+   scafctl run solution service-scaffold -a clean
+   scafctl run action clean -s service-scaffold
+   ~~~
+   {{< /shell-pane >}}
+   {{< /shell-toggle >}}
 {{% /steps %}}
 
 ---
@@ -545,6 +592,6 @@ Before tagging a `sln-<name>` release, confirm every item below passes:
 
 - [Catalog Tutorial](../../getting-started/catalog-tutorial.md) -- Local catalog operations, tar archives, and `diff bundle`
 - [Bundle Plugins & Built-in Providers](bundle-plugins-tutorial.md) -- Managing `bundle.plugins`, `solution.lock`, and `lock update`
-- [Plugin Lock Modes Tutorial](lock-modes-tutorial.md) -- `strict`, `constrained`, and `bestEffort` runtime lock modes
-- [Functional Testing Tutorial](../authoring/functional-testing.md) -- Authoring sandboxed `spec.testing.cases` and golden snapshots
+- [Plugin Lock Modes](lock-modes-tutorial.md) -- `strict`, `constrained`, and `bestEffort` runtime lock modes
+- [Functional Testing](../authoring/functional-testing.md) -- Authoring sandboxed `spec.testing.cases` and golden snapshots
 - [OCI Artifact Signing & Verification](../../contributing/design/artifact-signing.md) -- Keyless Cosign OIDC architecture and `trustedIdentities` policy

@@ -18,10 +18,10 @@ The core state system is fully implemented (package, types, manager, lifecycle,
 CLI commands, lint rules, file provider backend, state provider, fingerprinting).
 Both previously-planned features are now also implemented:
 
-| # | Feature | Status |
-|---|---------|--------|
-| 1 | Render command state support | **Implemented** -- see `pkg/cmd/scafctl/render/solution.go` (`loadStateIntoContext`) |
-| 2 | MCP `state_set` tool | **Implemented** -- see `pkg/mcp/tools_state.go` |
+| # | Feature |
+|---|---------|
+| 1 | Render command state support |
+| 2 | MCP `state_set` tool |
 
 The `github` provider state backend is intentionally out of scope -- it lives in
 a separate repository and is not part of this project.

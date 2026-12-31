@@ -51,25 +51,25 @@ State does not:
 
 ---
 
-## Implementation Status
+## Architecture Concerns
 
-| Feature | Status | Location |
-|---------|--------|----------|
-| `CapabilityState` on provider system | Done | `pkg/provider/provider.go` |
-| `state.Config` on Solution struct | Done | `pkg/solution/solution.go` |
-| Parameter replay (save / merge / replay CLI params) | Done | `pkg/state/manager.go`, `pkg/cmd/scafctl/run/` |
-| Load/save config split (`state.load` + `state.save`) | Done | `pkg/state/types.go`, `pkg/state/override.go` |
-| `pkg/state/` package (types, manager, context, store, override, legacy) | Done | `pkg/state/` |
-| Legacy key rejection (`state.backend`, `state.emit`, `saveOverrides`) | Done | `pkg/state/legacy.go` |
-| Checkpoint writes before actions | Done | `pkg/state/manager.go`, `pkg/cmd/scafctl/run/` |
-| `file` provider state operations | Done | `pkg/provider/builtin/fileprovider/file_state.go` |
-| `http` provider state operations | Done | `pkg/provider/builtin/httpprovider/http_state.go` |
-| `github` provider state operations | External | Separate repository (not part of this project) |
-| State loading lifecycle (pre-execution) | Done | `pkg/cmd/scafctl/run/solution.go`, `resolver.go` |
-| `--no-state`, `--state-file`, `--state-output`, `--no-state-output`, `--allow-missing-locks` flags | Done | `pkg/cmd/scafctl/run/`, `pkg/cmd/scafctl/render/solution.go` |
-| `scafctl state` CLI commands | Done | `pkg/cmd/scafctl/state/` |
-| Lint rules (state.load / state.save configuration) | Done | `pkg/lint/` |
-| Immutable resolver support | Done | `pkg/resolver/resolver.go` (field), `pkg/state/manager.go` (enforcement), `pkg/lint/` (rules) |
+| Feature | Location |
+|---------|----------|
+| `CapabilityState` on provider system | `pkg/provider/provider.go` |
+| `state.Config` on Solution struct | `pkg/solution/solution.go` |
+| Parameter replay (save / merge / replay CLI params) | `pkg/state/manager.go`, `pkg/cmd/scafctl/run/` |
+| Load/save config split (`state.load` + `state.save`) | `pkg/state/types.go`, `pkg/state/override.go` |
+| `pkg/state/` package (types, manager, context, store, override, legacy) | `pkg/state/` |
+| Legacy key rejection (`state.backend`, `state.emit`, `saveOverrides`) | `pkg/state/legacy.go` |
+| Checkpoint writes before actions | `pkg/state/manager.go`, `pkg/cmd/scafctl/run/` |
+| `file` provider state operations | `pkg/provider/builtin/fileprovider/file_state.go` |
+| `http` provider state operations | `pkg/provider/builtin/httpprovider/http_state.go` |
+| `github` provider state operations | Separate repository (not part of this project) |
+| State loading lifecycle (pre-execution) | `pkg/cmd/scafctl/run/solution.go`, `resolver.go` |
+| `--no-state`, `--state-file`, `--state-output`, `--no-state-output`, `--allow-missing-locks` flags | `pkg/cmd/scafctl/run/`, `pkg/cmd/scafctl/render/solution.go` |
+| `scafctl state` CLI commands | `pkg/cmd/scafctl/state/` |
+| Lint rules (state.load / state.save configuration) | `pkg/lint/` |
+| Immutable resolver support | `pkg/resolver/resolver.go` (field), `pkg/state/manager.go` (enforcement), `pkg/lint/` (rules) |
 
 > Note: a `saveToState` resolver field appeared in an earlier draft of this
 > design. It was **removed** in favor of parameter replay and is not part of
@@ -428,7 +428,7 @@ a solution with immutable resolvers is additionally guarded at run time; see
 
 A save target's `parameters` field narrows which saved parameters an
 `"intent"`-format target projects. It is only meaningful under
-`format: intent` -- `scafctl lint` rejects it on a `"full"` (or unset) target
+`format: intent` -- `scafctl validate` rejects it on a `"full"` (or unset) target
 (`invalid-state-parameter-narrowing`), because narrowing the authoritative
 state document would silently drop a parameter the solution still relies on
 for replay, with no error to catch it.

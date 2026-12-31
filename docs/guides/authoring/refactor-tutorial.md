@@ -1,11 +1,11 @@
 ---
-title: "Refactoring Tutorial"
+title: "Refactoring"
 weight: 70
 aliases:
   - "/docs/tutorials/refactor-tutorial/"
 ---
 
-# Refactoring Tutorial
+# Refactoring
 
 This tutorial covers `scafctl refactor`, which applies source-preserving edits to
 a solution file. It can rename a **resolver** (`refactor rename resolver`), a
@@ -22,7 +22,14 @@ single, comment-preserving edit.
 
 ```mermaid
 flowchart LR
-  A["Solution<br/>YAML"] --> B["scafctl refactor<br/>rename resolver"] --> C["Same file,<br/>all references renamed"]
+  A["<b>Solution YAML</b><br/>Original symbols"] --> B["<b>scafctl refactor</b><br/>rename resolver"] --> C["<b>Updated File</b><br/>All references updated"]
+
+  classDef primary fill:#0b2547,stroke:#00e9f2,stroke-width:1.5px,color:#eff7ff
+  classDef accent fill:#0d2e57,stroke:#a4f6c5,stroke-width:1.5px,color:#eff7ff
+  classDef subtle fill:#071e3d,stroke:#2e5a88,stroke-width:1px,color:#b0d0ec
+  class A subtle
+  class B primary
+  class C accent
 ```
 
 It updates every form of reference:
@@ -112,9 +119,8 @@ spec:
 Always preview first. `--dry-run` lists every occurrence that would change and
 leaves the file untouched:
 
-```bash
-scafctl refactor rename resolver environment env \
-  -f solution.yaml --dry-run
+```shell
+scafctl refactor rename resolver environment env -f solution.yaml --dry-run
 ```
 
 ```text
@@ -180,10 +186,9 @@ reference to it:
 - CEL `__actions.name` uses (in inputs and in `when`/`until` conditions)
 - explicit Go-template `.__actions.name` uses
 
-```bash
+```shell
 # Preview, then apply (using action-solution.yaml in the lab folder)
-scafctl refactor rename action build compile \
-  -f action-solution.yaml --dry-run
+scafctl refactor rename action build compile -f action-solution.yaml --dry-run
 scafctl refactor rename action build compile -f action-solution.yaml
 ```
 
@@ -292,9 +297,8 @@ you can inspect or update them explicitly.
 `ext-templates/templates/main.tf` via `bundle.include`, which references `{{ ._.environment }}`
 twice:
 
-```bash
-scafctl refactor rename resolver environment env \
-  -f ext-templates/solution.yaml --include-templates --dry-run
+```shell
+scafctl refactor rename resolver environment env -f ext-templates/solution.yaml --include-templates --dry-run
 ```
 
 ```text
@@ -344,4 +348,4 @@ files were written and which remain unwritten.
 ## See also
 
 - [Resolver Tutorial](../../getting-started/resolver-tutorial.md) -- how resolvers and references work
-- [Linting Tutorial](linting-tutorial.md) -- validate a solution after refactoring
+- [Linting](linting-tutorial.md) -- validate a solution after refactoring

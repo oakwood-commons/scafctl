@@ -41,7 +41,7 @@ These decisions were made during planning and are **final** for this implementat
 
 ---
 
-## Phase 1: Scaffold & Infrastructure ✅ COMPLETE
+## Phase 1: Scaffold & Infrastructure 
 
 **Estimated effort: ~1 day** | **Actual: completed**
 
@@ -503,7 +503,7 @@ echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":
 
 ---
 
-## Phase 2: Read-Only Tools — Core Discovery ✅ COMPLETE
+## Phase 2: Read-Only Tools — Core Discovery 
 
 **Estimated effort: ~2-3 days** | **Actual: completed**
 
@@ -659,7 +659,7 @@ func (s *Server) handleInspectSolution(ctx context.Context, request mcp.CallTool
 
 **Purpose:** Validate a solution file and return structured lint findings.
 
-**Maps to:** `scafctl lint`
+**Maps to:** `scafctl validate`
 
 **Input schema:**
 
@@ -929,7 +929,7 @@ func (s *Server) handleListCELFunctions(ctx context.Context, request mcp.CallToo
 
 ---
 
-## Phase 3: Read-Only Tools — Evaluation & Rendering ✅ COMPLETE
+## Phase 3: Read-Only Tools — Evaluation & Rendering 
 
 **Estimated effort: ~2 days** | **Actual: completed**
 
@@ -1226,7 +1226,7 @@ func (s *Server) handleCatalogList(ctx context.Context, request mcp.CallToolRequ
 
 ---
 
-## Phase 4: MCP Resources ✅ COMPLETE
+## Phase 4: MCP Resources 
 
 **Estimated effort: ~1 day** | **Actual: completed**
 
@@ -1341,11 +1341,11 @@ func (s *Server) handleSolutionSchemaResource(_ context.Context, request mcp.Rea
 
 ---
 
-## Phase 5: Testing ✅ COMPLETE
+## Phase 5: Testing 
 
 **Estimated effort: ~2-3 days** | **Actual: completed**
 
-### Step 5.1: Unit Tests for Tool Handlers ✅
+### Step 5.1: Unit Tests for Tool Handlers 
 
 Each tool handler file gets a corresponding `_test.go` file.
 
@@ -1404,22 +1404,22 @@ func TestHandleListProviders(t *testing.T) {
 
 | Tool | Test Cases |
 |------|------------|
-| `list_solutions` | ✅ Empty catalog, name filter |
-| `inspect_solution` | ✅ Valid solution, missing path, nonexistent solution |
-| `lint_solution` | ✅ Clean solution, nonexistent file, severity filter, missing file |
-| `list_providers` | ✅ All providers, capability filter, category filter, no matches, nil registry |
-| `get_provider_schema` | ✅ Valid provider, unknown provider, missing name |
-| `list_cel_functions` | ✅ All functions, custom only, builtin only, by name, not found |
-| `evaluate_cel` | ✅ Simple expression, with data, with variables, with data file, both data+file, invalid expression, file not found, no data |
-| `render_solution` | ✅ Action graph, resolver graph, action-deps, missing path, no workflow, no resolvers, invalid graph_type, invalid params |
-| `auth_status` | ✅ No auth, empty registry, authenticated, unauthenticated, status error, multiple sorted, expired token, capabilities/flows |
-| `catalog_list` | ✅ All kinds, by kind, invalid kind, name filter |
-| `resources` | ✅ Solution YAML content, schema generation, type mapping, URI extraction (20 test cases) |
-| `server` | ✅ Default options, all options, version, Info JSON, tool registration, mergeContext |
-| `context` | ✅ Defaults, config, logger, auth registry, settings, IO streams |
-| `serve command` | ✅ CommandMCP subcommands, CommandServe flags, RunE, ServeOptions |
+| `list_solutions` | Empty catalog, name filter |
+| `inspect_solution` | Valid solution, missing path, nonexistent solution |
+| `lint_solution` | Clean solution, nonexistent file, severity filter, missing file |
+| `list_providers` | All providers, capability filter, category filter, no matches, nil registry |
+| `get_provider_schema` | Valid provider, unknown provider, missing name |
+| `list_cel_functions` | All functions, custom only, builtin only, by name, not found |
+| `evaluate_cel` | Simple expression, with data, with variables, with data file, both data+file, invalid expression, file not found, no data |
+| `render_solution` | Action graph, resolver graph, action-deps, missing path, no workflow, no resolvers, invalid graph_type, invalid params |
+| `auth_status` | No auth, empty registry, authenticated, unauthenticated, status error, multiple sorted, expired token, capabilities/flows |
+| `catalog_list` | All kinds, by kind, invalid kind, name filter |
+| `resources` | Solution YAML content, schema generation, type mapping, URI extraction (20 test cases) |
+| `server` | Default options, all options, version, Info JSON, tool registration, mergeContext |
+| `context` | Defaults, config, logger, auth registry, settings, IO streams |
+| `serve command` | CommandMCP subcommands, CommandServe flags, RunE, ServeOptions |
 
-### Step 5.2: Integration Tests ✅
+### Step 5.2: Integration Tests 
 
 **File:** `tests/integration/cli_test.go`
 
@@ -1471,7 +1471,7 @@ func TestIntegration_MCPHelp(t *testing.T) {
 }
 ```
 
-### Step 5.3: MCP Protocol Integration Test ✅
+### Step 5.3: MCP Protocol Integration Test 
 
 Test the full JSON-RPC lifecycle by spawning the server as a subprocess:
 
@@ -1544,11 +1544,11 @@ Create a test configuration file for manual verification:
 
 ---
 
-## Phase 6: Documentation, Tutorials & Examples ✅ COMPLETE
+## Phase 6: Documentation, Tutorials & Examples 
 
 **Estimated effort: ~1 day** | **Actual: completed**
 
-### Step 6.1: Tutorial ✅
+### Step 6.1: Tutorial 
 
 **File:** `docs/tutorials/mcp-server-tutorial.md`
 
@@ -1565,7 +1565,7 @@ Structure (all sections implemented):
 9. **Debugging** — `--info`, `--log-file`, raw JSON-RPC testing, debug logging
 10. **Troubleshooting** — Binary not found, tools not appearing, auth errors, config not found, proxy configuration
 
-### Step 6.2: Examples ✅
+### Step 6.2: Examples 
 
 **Files created:**
 
@@ -1575,7 +1575,7 @@ Structure (all sections implemented):
 - `examples/mcp/cursor-mcp.json` — Cursor configuration
 - `examples/mcp/windsurf-mcp.json` — Windsurf configuration
 
-### Step 6.3: Update Design Docs ✅
+### Step 6.3: Update Design Docs 
 
 Updated `docs/design/mcp-server.md` with:
 
@@ -1583,7 +1583,7 @@ Updated `docs/design/mcp-server.md` with:
 - Added links to this implementation guide, the tutorial, and example configs
 - Updated step numbering to reflect the completed work and remaining deferred items
 
-### Step 6.4: CLI Help Text ✅
+### Step 6.4: CLI Help Text 
 
 The `scafctl mcp serve` command's `Long` description (in `pkg/cmd/scafctl/mcp/serve.go`) already includes:
 
@@ -1618,58 +1618,58 @@ The `scafctl mcp serve` command's `Long` description (in `pkg/cmd/scafctl/mcp/se
 
 ```
 pkg/mcp/
-  context.go              # ✅ EXISTS — MCP context builder
-  context_test.go         # ✅ EXISTS
-  server.go               # ✅ EXISTS — Server struct, construction, Serve(), Info()
-  server_test.go          # ✅ EXISTS — Server construction tests
-  tools_solution.go       # ✅ EXISTS — list_solutions, inspect_solution, lint_solution, render_solution, preview_resolvers, run_solution_tests, get_run_command
-  tools_solution_test.go  # ✅ EXISTS
-  tools_provider.go       # ✅ EXISTS — list_providers, get_provider_schema
-  tools_provider_test.go  # ✅ EXISTS
-  tools_cel.go            # ✅ EXISTS — list_cel_functions, evaluate_cel
-  tools_cel_test.go       # ✅ EXISTS
-  tools_catalog.go        # ✅ EXISTS — catalog_list
-  tools_catalog_test.go   # ✅ EXISTS
-  tools_auth.go           # ✅ EXISTS — auth_status
-  tools_auth_test.go      # ✅ EXISTS
-  resources.go            # ✅ EXISTS — solution:// resource templates + generateSolutionInputSchema
-  resources_test.go       # ✅ EXISTS — resource handler tests (20 test cases)
+  context.go              # EXISTS — MCP context builder
+  context_test.go         # EXISTS
+  server.go               # EXISTS — Server struct, construction, Serve(), Info()
+  server_test.go          # EXISTS — Server construction tests
+  tools_solution.go       # EXISTS — list_solutions, inspect_solution, lint_solution, render_solution, preview_resolvers, run_solution_tests, get_run_command
+  tools_solution_test.go  # EXISTS
+  tools_provider.go       # EXISTS — list_providers, get_provider_schema
+  tools_provider_test.go  # EXISTS
+  tools_cel.go            # EXISTS — list_cel_functions, evaluate_cel
+  tools_cel_test.go       # EXISTS
+  tools_catalog.go        # EXISTS — catalog_list
+  tools_catalog_test.go   # EXISTS
+  tools_auth.go           # EXISTS — auth_status
+  tools_auth_test.go      # EXISTS
+  resources.go            # EXISTS — solution:// resource templates + generateSolutionInputSchema
+  resources_test.go       # EXISTS — resource handler tests (20 test cases)
 
 pkg/cmd/scafctl/mcp/
-  mcp.go                  # ✅ EXISTS — Parent `scafctl mcp` command
-  serve.go                # ✅ EXISTS — `scafctl mcp serve` command
-  serve_test.go           # ✅ EXISTS — Command construction, flags, options tests
+  mcp.go                  # EXISTS — Parent `scafctl mcp` command
+  serve.go                # EXISTS — `scafctl mcp serve` command
+  serve_test.go           # EXISTS — Command construction, flags, options tests
 
 pkg/cmd/scafctl/lint/
-  lint.go                 # ✅ MODIFIED — Export Solution() (renamed from LintSolution to avoid stutter), FilterBySeverity()
+  lint.go                 # MODIFIED — Export Solution() (renamed from LintSolution to avoid stutter), FilterBySeverity()
 
-pkg/cmd/scafctl/root.go   # ✅ MODIFIED — Wire mcp command
+pkg/cmd/scafctl/root.go   # MODIFIED — Wire mcp command
 
 tests/integration/
-  cli_test.go             # ✅ MODIFIED — Add MCP integration tests (4 tests: help, serve help, info, protocol)
+  cli_test.go             # MODIFIED — Add MCP integration tests (4 tests: help, serve help, info, protocol)
 
 docs/tutorials/
-  mcp-server-tutorial.md  # ✅ EXISTS — Full tutorial with setup, usage, debugging, troubleshooting
+  mcp-server-tutorial.md  # EXISTS — Full tutorial with setup, usage, debugging, troubleshooting
 
 docs/design/
-  mcp-server.md           # ✅ MODIFIED — Linked to guide/tutorial, all phases marked complete
+  mcp-server.md           # MODIFIED — Linked to guide/tutorial, all phases marked complete
 
 examples/mcp/
-  README.md               # ✅ EXISTS — Overview, quick start, per-client instructions
-  vscode-mcp.json         # ✅ EXISTS — VS Code / Copilot config
-  claude-desktop-config.json  # ✅ EXISTS — Claude Desktop config
-  cursor-mcp.json         # ✅ EXISTS — Cursor config
-  windsurf-mcp.json       # ✅ EXISTS — Windsurf config
+  README.md               # EXISTS — Overview, quick start, per-client instructions
+  vscode-mcp.json         # EXISTS — VS Code / Copilot config
+  claude-desktop-config.json  # EXISTS — Claude Desktop config
+  cursor-mcp.json         # EXISTS — Cursor config
+  windsurf-mcp.json       # EXISTS — Windsurf config
 ```
 
 ### Required Code Extractions
 
-| Package | Current | Change | Status | Used By |
-|---------|---------|--------|--------|---------|
-| `pkg/cmd/scafctl/lint/` | `lintSolution()` (unexported) | Exported as `Solution()` (renamed to avoid `lint.LintSolution` stutter) | ✅ Done | `lint_solution` tool |
-| `pkg/cmd/scafctl/lint/` | `filterBySeverity()` (unexported) | Exported as `FilterBySeverity()` | ✅ Done | `lint_solution` tool |
-| `pkg/cmd/scafctl/lint/` | `getRegistry()` (unexported) | Not needed — MCP server has its own registry | N/A | — |
-| `pkg/cmd/scafctl/render/` | Graph-building in `RunE` closure | Extract graph building to standalone function | ✅ Done (built inline in MCP handler) | `render_solution` tool |
+| Package | Current | Change | Used By |
+|---------|---------|--------|---------|
+| `pkg/cmd/scafctl/lint/` | `lintSolution()` (unexported) | Exported as `Solution()` (renamed to avoid `lint.LintSolution` stutter) | `lint_solution` tool |
+| `pkg/cmd/scafctl/lint/` | `filterBySeverity()` (unexported) | Exported as `FilterBySeverity()` | `lint_solution` tool |
+| `pkg/cmd/scafctl/lint/` | `getRegistry()` (unexported) | Not needed — MCP server has its own registry | — |
+| `pkg/cmd/scafctl/render/` | Graph-building in `RunE` closure | Extract graph building to standalone function | `render_solution` tool |
 
 ---
 
@@ -1813,47 +1813,47 @@ mcp.WithString("cwd",
 ## Implementation Order & Dependencies
 
 ```
-Phase 1: Scaffold & Infrastructure ✅ COMPLETE
-  ├── 1.1 Add mcp-go dependency ✅
-  ├── 1.2 Create pkg/mcp/server.go ✅
-  ├── 1.3 Create pkg/cmd/scafctl/mcp/ (mcp.go, serve.go) ✅
-  ├── 1.4 Wire into root.go ✅
-  ├── 1.5 Configure logging ✅
-  └── 1.6 Verify empty server works ✅
+Phase 1: Scaffold & Infrastructure 
+  ├── 1.1 Add mcp-go dependency 
+  ├── 1.2 Create pkg/mcp/server.go 
+  ├── 1.3 Create pkg/cmd/scafctl/mcp/ (mcp.go, serve.go) 
+  ├── 1.4 Wire into root.go 
+  ├── 1.5 Configure logging 
+  └── 1.6 Verify empty server works 
 
-Phase 2: Core Discovery Tools ✅ COMPLETE
-  ├── 2.1 list_solutions        ✅ catalog.NewLocalCatalog + List()
-  ├── 2.2 inspect_solution      ✅ explain.LoadSolution + BuildSolutionExplanation
-  ├── 2.3 lint_solution         ✅ lint.Solution() exported (renamed from LintSolution to avoid stutter)
-  ├── 2.4 list_providers        ✅ provider.Registry.ListProviders/ListByCapability/ListByCategory
-  ├── 2.5 get_provider_schema   ✅ explain.LookupProvider
-  └── 2.6 list_cel_functions    ✅ ext.All/Custom/BuiltIn + name substring filter
+Phase 2: Core Discovery Tools 
+  ├── 2.1 list_solutions catalog.NewLocalCatalog + List()
+  ├── 2.2 inspect_solution explain.LoadSolution + BuildSolutionExplanation
+  ├── 2.3 lint_solution lint.Solution() exported (renamed from LintSolution to avoid stutter)
+  ├── 2.4 list_providers provider.Registry.ListProviders/ListByCapability/ListByCategory
+  ├── 2.5 get_provider_schema explain.LookupProvider
+  └── 2.6 list_cel_functions ext.All/Custom/BuiltIn + name substring filter
 
-Phase 3: Evaluation & Rendering Tools ✅ COMPLETE
-  ├── 3.1 evaluate_cel          ✅ celexp.EvaluateExpression + inline/file data
-  ├── 3.2 render_solution       ✅ Graph building extracted inline
-  ├── 3.3 auth_status           ✅ auth.Registry.All() + handler.Status()
-  └── 3.4 catalog_list          ✅ catalog.NewLocalCatalog + List()
+Phase 3: Evaluation & Rendering Tools 
+  ├── 3.1 evaluate_cel celexp.EvaluateExpression + inline/file data
+  ├── 3.2 render_solution Graph building extracted inline
+  ├── 3.3 auth_status auth.Registry.All() + handler.Status()
+  └── 3.4 catalog_list catalog.NewLocalCatalog + List()
 
-Phase 4: MCP Resources ✅ COMPLETE
-  ├── 4.1 solution://{name}       ✅ explain.LoadSolution + sol.ToYAML()
-  └── 4.2 solution://{name}/schema ✅ generateSolutionInputSchema (built inline, introspects parameter resolvers)
+Phase 4: MCP Resources 
+  ├── 4.1 solution://{name} explain.LoadSolution + sol.ToYAML()
+  └── 4.2 solution://{name}/schema generateSolutionInputSchema (built inline, introspects parameter resolvers)
 
-Phase 4b: Schema, Examples & Prompts ✅ COMPLETE
-  ├── 4b.1 get_solution_schema    ✅ Huma-based JSON Schema generation for entire Solution YAML format
-  ├── 4b.2 explain_kind           ✅ Introspection-based kind documentation (solution, resolver, action, etc.)
-  ├── 4b.3 list_examples          ✅ Scan examples/ directory with category filtering
-  ├── 4b.4 get_example            ✅ Read example file contents with path traversal protection
-  ├── 4b.5 create_solution prompt ✅ Guided prompt for creating new solutions
-  ├── 4b.6 debug_solution prompt  ✅ Step-by-step debugging workflow
-  ├── 4b.7 add_resolver prompt    ✅ Guide for adding resolvers with provider info
-  └── 4b.8 add_action prompt      ✅ Guide for adding actions with feature reference
+Phase 4b: Schema, Examples & Prompts 
+  ├── 4b.1 get_solution_schema Huma-based JSON Schema generation for entire Solution YAML format
+  ├── 4b.2 explain_kind Introspection-based kind documentation (solution, resolver, action, etc.)
+  ├── 4b.3 list_examples Scan examples/ directory with category filtering
+  ├── 4b.4 get_example Read example file contents with path traversal protection
+  ├── 4b.5 create_solution prompt Guided prompt for creating new solutions
+  ├── 4b.6 debug_solution prompt Step-by-step debugging workflow
+  ├── 4b.7 add_resolver prompt Guide for adding resolvers with provider info
+  └── 4b.8 add_action prompt Guide for adding actions with feature reference
 
-Phase 5: Testing ✅ COMPLETE
-  ├── 5.1 Unit tests (per tool)           ✅ 57 unit tests across 9 test files, 93.4% coverage on pkg/mcp
-  ├── 5.2 Integration tests (CLI)         ✅ 4 integration tests (help, serve help, info, protocol)
-  ├── 5.3 Protocol integration test       ✅ JSON-RPC initialize + response validation
-  └── 5.4 Manual VS Code testing          ✅ Checklist provided
+Phase 5: Testing 
+  ├── 5.1 Unit tests (per tool) 57 unit tests across 9 test files, 93.4% coverage on pkg/mcp
+  ├── 5.2 Integration tests (CLI) 4 integration tests (help, serve help, info, protocol)
+  ├── 5.3 Protocol integration test JSON-RPC initialize + response validation
+  └── 5.4 Manual VS Code testing Checklist provided
 
 Phase 6: Documentation
   ├── 6.1 Tutorial
@@ -1870,16 +1870,16 @@ Phase 4 (resources) can be done in parallel with Phase 3.
 
 ## Estimated Total Effort
 
-| Phase | Effort | Status | Description |
-|-------|--------|--------|-------------|
-| Phase 1 | ~1 day | ✅ **Complete** | Scaffold, dependency, CLI command, wiring |
-| Phase 2 | ~2-3 days | ✅ **Complete** | 6 core tools + lint function export + unit tests |
-| Phase 3 | ~2 days | ✅ **Complete** | 4 evaluation/rendering tools + render extraction |
-| Phase 4 | ~1 day | ✅ **Complete** | 2 resource templates + input schema generation |
-| Phase 4b | ~2 days | ✅ **Complete** | 4 schema/example tools + 4 MCP prompts |
-| Phase 5 | ~2-3 days | ✅ **Complete** | Unit tests, integration tests, manual testing |
-| Phase 6 | ~1 day | Not started | Tutorial, examples, docs updates |
-| **Total** | **~9-11 days** | | |
+| Phase | Effort | Description |
+|-------|--------|-------------|
+| Phase 1 | ~1 day | Scaffold, dependency, CLI command, wiring |
+| Phase 2 | ~2-3 days | 6 core tools + lint function export + unit tests |
+| Phase 3 | ~2 days | 4 evaluation/rendering tools + render extraction |
+| Phase 4 | ~1 day | 2 resource templates + input schema generation |
+| Phase 4b | ~2 days | 4 schema/example tools + 4 MCP prompts |
+| Phase 5 | ~2-3 days | Unit tests, integration tests, manual testing |
+| Phase 6 | ~1 day | Tutorial, examples, docs updates |
+| **Total** | **~9-11 days** | |
 
 ---
 

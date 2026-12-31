@@ -82,7 +82,7 @@ Users interact with these as distinct artifact kinds:
 # Push a provider artifact
 scafctl catalog push provider aws-provider@1.0.0 --catalog ghcr.io/myorg
 
-# Pull a provider artifact  
+# Pull a provider artifact
 scafctl catalog pull ghcr.io/myorg/providers/aws-provider@1.0.0
 
 # Push an auth handler artifact

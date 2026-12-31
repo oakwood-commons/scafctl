@@ -1,5 +1,5 @@
 ---
-title: "Solution Diff Tutorial"
+title: "Solution Diff"
 weight: 30
 aliases:
   - "/docs/tutorials/soldiff-tutorial/"
@@ -13,9 +13,16 @@ Solution diffing answers the question: **"What structurally changed between two 
 
 ```mermaid
 flowchart LR
-    V1["solution-v1.yaml"] --> C["soldiff.Compare()"]
-    V2["solution-v2.yaml"] --> C
-    C --> R["Result (changes, summary)"]
+    V1["<b>Version 1</b><br/>solution-v1.yaml"] --> C["<b>Structural Diff</b><br/>soldiff.Compare()"]
+    V2["<b>Version 2</b><br/>solution-v2.yaml"] --> C
+    C --> R["<b>Diff Output</b><br/>changes, summary"]
+
+    classDef primary fill:#0b2547,stroke:#00e9f2,stroke-width:1.5px,color:#eff7ff
+    classDef accent fill:#0d2e57,stroke:#a4f6c5,stroke-width:1.5px,color:#eff7ff
+    classDef subtle fill:#071e3d,stroke:#2e5a88,stroke-width:1px,color:#b0d0ec
+    class V1,V2 subtle
+    class C primary
+    class R accent
 ```
 
 ## When to Use Solution Diff
@@ -304,22 +311,32 @@ for _, c := range result.Changes {
 All three `diff` subcommands (`solution`, `bundle`, and `snapshot`) share the same `-i` side-by-side `Before / After` viewer:
 
 ```shell
-# 1. Compare solution structure (add -i for side-by-side Before / After view)
+# 1. Compare solution structure in static view or side-by-side Before / After TUI
 scafctl diff solution -f v1.yaml -f v2.yaml
+```
+
+```shell
 scafctl diff solution -f v1.yaml -f v2.yaml -i
+```
 
-# 2. Compare bundled catalog versions
+```shell
+# 2. Compare bundled catalog versions interactively
 scafctl diff bundle my-app@1.0.0 my-app@2.0.0 -i
+```
 
-# 3. Compare runtime resolver snapshots
+```shell
+# 3. Capture and compare runtime resolver snapshots
 scafctl run resolver -f v1.yaml --snapshot --snapshot-file=before.json
 scafctl run resolver -f v2.yaml --snapshot --snapshot-file=after.json
 scafctl diff snapshot before.json after.json
+```
+
+```shell
 scafctl diff snapshot before.json after.json -i
 ```
 
 ## See Also
 
-- [Snapshots Tutorial](snapshots-tutorial.md) -- Runtime snapshot capture and comparison
-- [Dry-Run Tutorial](../authoring/dryrun-tutorial.md) -- Preview execution without side effects
+- [Snapshots](snapshots-tutorial.md) -- Runtime snapshot capture and comparison
+- [Dry-Run](../authoring/dryrun-tutorial.md) -- Preview execution without side effects
 - [examples/soldiff/](https://github.com/oakwood-commons/scafctl/tree/main/examples/soldiff) -- Example solution files for diffing

@@ -103,10 +103,12 @@ locally and in CI via `scafctl run action <name>`.
 - **Triggers**: Changes under `editors/vscode/**` (`vscode.yml`) and
   `vscode/v*` tags (`vscode-release.yml`)
 
-### 7. **`pages.yml`**, **`sign-plugin.yml`**, **`dco.yml`**
+### 7. **`docs.yml`**, **`pages.yml`**, **`sign-plugin.yml`**, **`dco.yml`**
 
-- Documentation deployment to GitHub Pages, reusable keyless plugin OCI signing,
-  and DCO sign-off verification
+- `docs.yml` runs documentation drift tests and Hugo build validation on
+  documentation pull requests (and pushes to `main`), complementing GitHub Pages
+  deployment (`pages.yml`), reusable keyless plugin OCI signing
+  (`sign-plugin.yml`), and DCO sign-off verification (`dco.yml`)
 
 ## Running CI Actions Locally
 

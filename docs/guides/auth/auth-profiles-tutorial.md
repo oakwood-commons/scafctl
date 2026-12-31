@@ -1,18 +1,18 @@
 ---
-title: "Auth Profiles Tutorial"
+title: "Auth Profiles"
 weight: 30
 aliases:
   - "/docs/tutorials/auth-profiles-tutorial/"
 ---
 
-# Auth Profiles Tutorial
+# Auth Profiles
 
 This tutorial covers multi-profile authentication in scafctl. Profiles let you maintain multiple sets of credentials for the same auth handler -- for example, separate GitHub accounts for work and personal use, or different Entra tenants for staging and production.
 
 ## Prerequisites
 
 - scafctl installed and available in your PATH
-- At least one auth handler configured (see [Authentication Tutorial](auth-tutorial.md))
+- At least one auth handler configured (see [Authentication](auth-tutorial.md))
 - A web browser for completing interactive login flows
 
 ## Table of Contents
@@ -376,9 +376,9 @@ Use interactive login for development and a service principal for CI pipelines:
 scafctl auth login entra --profile dev
 
 # CI: service principal (non-interactive)
-AZURE_CLIENT_ID=<app-id> AZURE_CLIENT_SECRET=<secret> \
+AZURE_CLIENT_ID="<app-id>" AZURE_CLIENT_SECRET="<secret>" \
   scafctl auth login entra --profile ci --flow service-principal \
-  --tenant <tenant-guid>
+  --tenant "<tenant-guid>"
 ```
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
@@ -390,7 +390,7 @@ scafctl auth login entra --profile dev
 $env:AZURE_CLIENT_ID = "<app-id>"
 $env:AZURE_CLIENT_SECRET = "<secret>"
 scafctl auth login entra --profile ci --flow service-principal `
-  --tenant <tenant-guid>
+  --tenant "<tenant-guid>"
 ~~~
 {{< /shell-pane >}}
 {{< /shell-toggle >}}

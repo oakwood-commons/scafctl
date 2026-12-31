@@ -1,11 +1,11 @@
 ---
-title: "Parameterized Calls Tutorial"
+title: "Parameterized Calls"
 weight: 30
 aliases:
   - "/docs/tutorials/calls-tutorial/"
 ---
 
-# Parameterized Calls Tutorial
+# Parameterized Calls
 
 This tutorial walks you through `spec.calls` -- reusable, argument-driven
 provider requests. A call is defined once with typed arguments and invoked from
@@ -64,12 +64,25 @@ Inside a definition's inputs, arguments are read from the **`args` namespace**:
 `_.args.x` in CEL and `{{ .args.x }}` in Go templates.
 
 ```mermaid
-flowchart LR
-  A[Call site<br/>call + args] --> B[Resolve arg ValueRefs<br/>caller context]
-  B --> C[Bind args<br/>defaults / required / coerce]
-  C --> D[Inject args namespace]
-  D --> E[Resolve definition inputs]
-  E --> F[Run definition.provider]
+flowchart TB
+  subgraph Caller ["Caller Argument Resolution"]
+    direction LR
+    A["<b>Call Site</b><br/>call + args"] --> B["<b>Resolve Args</b><br/>Evaluate caller ValueRefs"] --> C["<b>Bind Inputs</b><br/>Defaults / required / coerce"]
+  end
+
+  subgraph DefExec ["Definition Execution"]
+    direction LR
+    D["<b>Inject Context</b><br/>Bind args namespace"] --> E["<b>Resolve Inputs</b><br/>Evaluate definition inputs"] --> F["<b>Execute</b><br/>Run definition.provider"]
+  end
+
+  Caller --> DefExec
+
+  classDef primary fill:#0b2547,stroke:#00e9f2,stroke-width:1.5px,color:#eff7ff
+  classDef accent fill:#0d2e57,stroke:#a4f6c5,stroke-width:1.5px,color:#eff7ff
+  classDef subtle fill:#071e3d,stroke:#2e5a88,stroke-width:1px,color:#b0d0ec
+  class A,B,C subtle
+  class D,E primary
+  class F accent
 ```
 
 ---
@@ -447,6 +460,6 @@ resolver that needs it, passing `__self` as the argument.
 - Run the lab files in `scafctl-tutorials/core/calls/`, or browse embedded examples with `scafctl get examples --category calls`.
 - Read the [Actions Tutorial](../../getting-started/actions-tutorial.md) for the workflow features that
   compose with action calls.
-- See the [CEL Tutorial](cel-tutorial.md) and
-  [Go Templates Tutorial](../templates-and-files/go-templates-tutorial.md) for authoring definition
+- See the [CEL](cel-tutorial.md) and
+  [Go Templates](../templates-and-files/go-templates-tutorial.md) for authoring definition
   inputs.

@@ -1,11 +1,11 @@
 ---
-title: "File Provider Tutorial"
+title: "File Provider"
 weight: 30
 aliases:
   - "/docs/tutorials/file-provider-tutorial/"
 ---
 
-# File Provider Tutorial
+# File Provider
 
 This tutorial walks you through using the `file` provider to read, write, check existence, delete files, and write multiple files at once with `write-tree`. You'll learn how to use conflict strategies, backups, append with deduplication, and dry-run mode.
 
@@ -692,8 +692,8 @@ inputs:
 
 ## Next Steps
 
-- [Directory Provider Tutorial](directory-provider-tutorial.md) -- List, create, copy, and remove directories
+- [Directory Provider](directory-provider-tutorial.md) -- List, create, copy, and remove directories
 - [Reference-Data Lookups](../authoring/reference-data-lookups.md) -- Read a dataset file and query it with CEL
-- [Dry-Run Tutorial](../authoring/dryrun-tutorial.md) -- Preview solution changes without side effects
+- [Dry-Run](../authoring/dryrun-tutorial.md) -- Preview solution changes without side effects
 - [Provider Reference](../../reference/provider-reference.md) -- Complete file provider input/output schema
 - [File Conflict Strategies Design](../../contributing/design/file-conflict-strategies.md) -- Detailed design rationale

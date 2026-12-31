@@ -1,11 +1,11 @@
 ---
-title: "Snapshots Tutorial"
+title: "Snapshots"
 weight: 20
 aliases:
   - "/docs/tutorials/snapshots-tutorial/"
 ---
 
-# Snapshots Tutorial
+# Snapshots
 
 This tutorial covers using execution snapshots for debugging, testing, and comparing solution runs.
 
@@ -20,7 +20,14 @@ Snapshots capture the state of resolver execution -- values, timing, status, err
 
 ```mermaid
 flowchart LR
-  A["render<br/>solution"] --> B["Snapshot<br/>(JSON)"] --> C["show / diff<br/>commands"]
+  A["<b>Render</b><br/>solution"] --> B["<b>Snapshot</b><br/>JSON artifact"] --> C["<b>Inspect</b><br/>show / diff commands"]
+
+  classDef primary fill:#0b2547,stroke:#00e9f2,stroke-width:1.5px,color:#eff7ff
+  classDef accent fill:#0d2e57,stroke:#a4f6c5,stroke-width:1.5px,color:#eff7ff
+  classDef subtle fill:#071e3d,stroke:#2e5a88,stroke-width:1px,color:#b0d0ec
+  class A subtle
+  class B primary
+  class C accent
 ```
 
 ## When to Use Snapshots
@@ -181,8 +188,11 @@ Renders each resolver in a responsive kvx table showing status, phase, duration,
 ```shell
 # Render recorded execution phases as a phased terminal DAG
 scafctl get snapshot snapshot.json -o graph
+```
 
-# Browse phases interactively and drill into failed nodes (requires terminal)
+Browse phases interactively and drill into failed nodes (requires a terminal):
+
+```shell
 scafctl get snapshot snapshot.json -i
 ```
 
@@ -261,15 +271,30 @@ scafctl diff snapshot before.json after.json --ignore-unchanged
 # Human-readable (default)
 scafctl diff snapshot before.json after.json
 
-# Interactive side-by-side Before / After view (requires terminal)
-scafctl diff snapshot before.json after.json -i
-
 # JSON for CI pipelines
 scafctl diff snapshot before.json after.json -o json
+```
 
-# Save diff to file with shell redirection
+Open the interactive side-by-side Before / After view (requires a terminal):
+
+```shell
+scafctl diff snapshot before.json after.json -i
+```
+
+Save the diff report to a file:
+
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+```bash
 scafctl diff snapshot before.json after.json -o json > diff-report.json
 ```
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+```powershell
+scafctl diff snapshot before.json after.json -o json | Out-File -FilePath diff-report.json -Encoding utf8
+```
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ## Common Workflows
 
@@ -354,9 +379,8 @@ scafctl render solution -f solution.yaml -r env=staging \
 scafctl render solution -f solution.yaml -r env=production \
   --snapshot --snapshot-file=production.json
 
-# Compare configurations (add -i for side-by-side Before / After view)
+# Compare configurations
 scafctl diff snapshot staging.json production.json --ignore-unchanged
-scafctl diff snapshot staging.json production.json --ignore-unchanged -i
 ```
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
@@ -369,12 +393,17 @@ scafctl render solution -f solution.yaml -r env=staging `
 scafctl render solution -f solution.yaml -r env=production `
   --snapshot --snapshot-file=production.json
 
-# Compare configurations (add -i for side-by-side Before / After view)
+# Compare configurations
 scafctl diff snapshot staging.json production.json --ignore-unchanged
-scafctl diff snapshot staging.json production.json --ignore-unchanged -i
 ~~~
 {{< /shell-pane >}}
 {{< /shell-toggle >}}
+
+Or open the comparison directly in the interactive side-by-side Before / After TUI:
+
+```shell
+scafctl diff snapshot staging.json production.json --ignore-unchanged -i
+```
 
 ### Safe Sharing
 
@@ -426,8 +455,8 @@ The `analyze_execution` prompt automatically suggests using snapshots for debugg
 
 ## Next Steps
 
-- [Functional Testing Tutorial](../authoring/functional-testing.md) -- Write and run automated tests
-- [Configuration Tutorial](../api-and-ops/config-tutorial.md) -- Manage application configuration
+- [Functional Testing](../authoring/functional-testing.md) -- Write and run automated tests
+- [Configuration](../api-and-ops/config-tutorial.md) -- Manage application configuration
 - [Resolver Tutorial](../../getting-started/resolver-tutorial.md) -- Learn about resolvers that snapshots capture
-- [Cache Tutorial](../api-and-ops/cache-tutorial.md) -- Manage cached data from HTTP calls
-- [MCP Server Tutorial](../api-and-ops/mcp-server-tutorial.md) -- AI-assisted snapshot analysis
+- [Cache](../api-and-ops/cache-tutorial.md) -- Manage cached data from HTTP calls
+- [MCP Server](../api-and-ops/mcp-server-tutorial.md) -- AI-assisted snapshot analysis

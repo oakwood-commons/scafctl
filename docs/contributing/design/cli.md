@@ -22,46 +22,46 @@ scafctl <verb> <kind> [name[@version]] [key=value...] [flags]
 
 ---
 
-## Implementation Status
+## Architecture Concerns
 
-| Command | Status | Notes |
-|---------|--------|-------|
-| `run solution` | Implemented | Executes resolvers + workflow actions (`-a/--action` filters actions; accepts positional `key=value` params) |
-| `run action` | Implemented | Executes named workflow actions (`-s/--solution` for catalog/remote/URL, `-f/--file` for local files, `-l/--list` to list actions) |
-| `run resolver` | Implemented | Resolver-only execution for debugging and inspection (`-s/--solution` for catalog/remote/URL, `-a/--action` scope, `--show-execution`, `--graph`, `--snapshot`) |
-| `run provider` | Implemented | Executes a single provider directly for isolated testing and debugging |
-| `render` / `render solution` | Implemented | Renders executor-ready action graphs (`render` without subcommand runs `render solution` directly), `--action-graph`, `--effective` post-compose YAML, or `--snapshot --snapshot-file` |
-| `get solution/provider/auth-handler/example/openapi/schema/snapshot/cel/template/command` | Implemented | Lists resources or inspects an instance in detail (`get solution .`, `get solution --usage`, `get auth-handler`, `get example`, `get openapi`, `get schema`); both singular and plural forms resolve |
-| `explain <kind>` | Implemented | Schema documentation for resource kinds (`solution`, `provider`, `action`, `resolver`, `workflow`, `spec`, `valueref`, `tokenref`, etc.) |
-| `diff solution/bundle/snapshot` | Implemented | Structural comparison of solutions, bundled solution versions, or execution snapshots |
-| `package solution/plugin` | Implemented | Packages solutions or multi-platform plugins into the local OCI catalog (`build` alias retained) |
-| `extract bundle` | Implemented | Lists or extracts files from a bundled solution artifact (`--list-only`, `--output-dir`, `--resolver`, `--action`) |
-| `lock update` | Implemented | Re-resolves and updates `solution.lock` and vendored catalog dependencies (`vendor` hidden alias retained) |
-| `catalog *` | Implemented | `list`, `search`, `inspect`, `push`, `pull`, `delete`, `prune`, `save`, `load`, `tags`, `login`, `logout`, `remote` (`add`, `remove`, `default`, `list`), `attach`, `index` |
-| `config *` | Implemented | `init`, `view`, `get [key]`, `set`, `unset`, `paths`, `schema`, `validate`, `reset` |
-| `secrets *` | Implemented | `list`, `get <name>`, `set`, `delete`, `exists`, `export`, `import`, `rotate` |
-| `state *` | Implemented | `list`, `show` (alias `view`), `get [key]`, `set <key> <value>`, `delete <key>`, `clear`, `fingerprints` |
-| `auth *` | Implemented | `login`, `logout`, `status`, `token` (`get`, `list`, `purge`), `profile`, `switch`, `alias`, `oauth2`, `diagnose`, `migrate` |
-| `kube *` | Implemented | `login`, `logout`, `list`, `status` |
-| `cache *` | Implemented | `info`, `clear` (aliases `clean`, `rm`) |
-| `credential-helper *` | Implemented | Root-only Docker/Podman credential helper protocol: `install`, `uninstall`, `get`, `store`, `erase`, `list` |
-| `git-credential *` | Implemented | Root-only Git HTTPS credential helper protocol: `install`, `uninstall`, `get`, `store`, `erase` |
-| `plugins *` | Implemented | `install`, `list`, `remove`, `search`, `update`, `prune` |
-| `mcp *` | Implemented | `init`, `serve`, `list` |
-| `serve` | Implemented | Starts the REST API server (`get openapi` exports the OpenAPI specification; `serve openapi` retained as hidden deprecated shim) |
-| `lsp` / `lsp document-selectors` | Implemented | Runs the Language Server Protocol server over stdio and prints editor file-selector globs |
-| `explore` | Implemented | Interactively explores CLI commands and builds invocations |
-| `eval cel/template/validate/refs` | Implemented | Evaluates, validates syntax, or extracts resolver references from CEL expressions and Go templates |
-| `validate` / `validate solution/resolver/schema/rules` | Implemented | Primary pass/fail gate: validates solutions (`--strict`, `--fix`, `--fix-dry-run --diff`), lists/explains rules (`validate rules [name]`), validates resolvers, or checks JSON Schema conformance (`lint` retained as hidden deprecated shim) |
-| `test` / `test functional/init/list` | Implemented | Functional test execution (`test` without subcommand runs `test functional` with full flag parity) |
-| `refactor rename` | Implemented | Source-preserving rename across `resolver`, `action`, `call`, and `function` symbols |
-| `new solution` | Implemented | Scaffolds a new solution YAML from built-in templates |
-| `update` (alias `upgrade`) | Implemented | Checks for new releases, lists versions, rolls back backups, or upgrades the binary in place with SHA-256 + Sigstore verification |
-| `doctor` (alias `diagnose`) | Implemented | Runs categorized read-only environment and setup diagnostics across CLI shims, config, XDG paths, secrets, auth, catalogs, plugins, `solution.lock`, and MCP harnesses (`--offline`, `--category`, `--strict`, `--problems`) |
-| `version` (`--offline` / `--client`) | Implemented | Prints build metadata and latest release version (`--offline` skips remote lookup) |
-| `-c` / `--catalog` flag | Implemented | Targets a configured catalog name or OCI registry URL (`run`, `render`, `validate resolver`, `catalog *`) |
-| Version constraints (`--version "^1.2"`) | Implemented | Resolves semver ranges (`^1.2`, `~2.1`, `>=1.0 <2.0`) via `--version` on CLI commands (and `@^1.2` / `version: "^1.2"` in YAML dependencies) |
-| `resolver graph` | Removed | Use `run resolver --graph` instead |
+| Command | Notes |
+|---------|-------|
+| `run solution` | Executes resolvers + workflow actions (`-a/--action` filters actions; accepts positional `key=value` params) |
+| `run action` | Executes named workflow actions (`-s/--solution` for catalog/remote/URL, `-f/--file` for local files, `-l/--list` to list actions) |
+| `run resolver` | Resolver-only execution for debugging and inspection (`-s/--solution` for catalog/remote/URL, `-a/--action` scope, `--show-execution`, `--graph`, `--snapshot`) |
+| `run provider` | Executes a single provider directly for isolated testing and debugging |
+| `render` / `render solution` | Renders executor-ready action graphs (`render` without subcommand runs `render solution` directly), `--action-graph`, `--effective` post-compose YAML, or `--snapshot --snapshot-file` |
+| `get solution/provider/auth-handler/example/openapi/schema/snapshot/cel/template/command` | Lists resources or inspects an instance in detail (`get solution .`, `get solution --usage`, `get auth-handler`, `get example`, `get openapi`, `get schema`); both singular and plural forms resolve |
+| `explain <kind>` | Schema documentation for resource kinds (`solution`, `provider`, `action`, `resolver`, `workflow`, `spec`, `valueref`, `tokenref`, etc.) |
+| `diff solution/bundle/snapshot` | Structural comparison of solutions, bundled solution versions, or execution snapshots |
+| `package solution/plugin` | Packages solutions or multi-platform plugins into the local OCI catalog (`build` alias retained) |
+| `extract bundle` | Lists or extracts files from a bundled solution artifact (`--list-only`, `--output-dir`, `--resolver`, `--action`) |
+| `lock update` | Re-resolves and updates `solution.lock` and vendored catalog dependencies (`vendor` hidden alias retained) |
+| `catalog *` | `list`, `search`, `inspect`, `push`, `pull`, `delete`, `prune`, `save`, `load`, `tags`, `login`, `logout`, `remote` (`add`, `remove`, `default`, `list`), `attach`, `index` |
+| `config *` | `init`, `view`, `get [key]`, `set`, `unset`, `paths`, `schema`, `validate`, `reset` |
+| `secrets *` | `list`, `get <name>`, `set`, `delete`, `exists`, `export`, `import`, `rotate` |
+| `state *` | `list`, `show` (alias `view`), `get [key]`, `set <key> <value>`, `delete <key>`, `clear`, `fingerprints` |
+| `auth *` | `login`, `logout`, `status`, `token` (`get`, `list`, `purge`), `profile`, `switch`, `alias`, `oauth2`, `diagnose`, `migrate` |
+| `kube *` | `login`, `logout`, `list`, `status` |
+| `cache *` | `info`, `clear` (aliases `clean`, `rm`) |
+| `credential-helper *` | Root-only Docker/Podman credential helper protocol: `install`, `uninstall`, `get`, `store`, `erase`, `list` |
+| `git-credential *` | Root-only Git HTTPS credential helper protocol: `install`, `uninstall`, `get`, `store`, `erase` |
+| `plugins *` | `install`, `list`, `remove`, `search`, `update`, `prune` |
+| `mcp *` | `init`, `serve`, `list` |
+| `serve` | Starts the REST API server (`get openapi` exports the OpenAPI specification; `serve openapi` retained as hidden deprecated shim) |
+| `lsp` / `lsp document-selectors` | Runs the Language Server Protocol server over stdio and prints editor file-selector globs |
+| `explore` | Interactively explores CLI commands and builds invocations |
+| `eval cel/template/validate/refs` | Evaluates, validates syntax, or extracts resolver references from CEL expressions and Go templates |
+| `validate` / `validate solution/resolver/schema/rules` | Primary pass/fail gate: validates solutions (`--strict`, `--fix`, `--fix-dry-run --diff`), lists/explains rules (`validate rules [name]`), validates resolvers, or checks JSON Schema conformance (`lint` retained as hidden deprecated shim) |
+| `test` / `test functional/init/list` | Functional test execution (`test` without subcommand runs `test functional` with full flag parity) |
+| `refactor rename` | Source-preserving rename across `resolver`, `action`, `call`, and `function` symbols |
+| `new solution` | Scaffolds a new solution YAML from built-in templates |
+| `update` (alias `upgrade`) | Checks for new releases, lists versions, rolls back backups, or upgrades the binary in place with SHA-256 + Sigstore verification |
+| `doctor` (alias `diagnose`) | Runs categorized read-only environment and setup diagnostics across CLI shims, config, XDG paths, secrets, auth, catalogs, plugins, `solution.lock`, and MCP harnesses (`--offline`, `--category`, `--strict`, `--problems`) |
+| `version` (`--offline` / `--client`) | Prints build metadata and latest release version (`--offline` skips remote lookup) |
+| `-c` / `--catalog` flag | Targets a configured catalog name or OCI registry URL (`run`, `render`, `validate resolver`, `catalog *`) |
+| Version constraints (`--version "^1.2"`) | Resolves semver ranges (`^1.2`, `~2.1`, `>=1.0 <2.0`) via `--version` on CLI commands (and `@^1.2` / `version: "^1.2"` in YAML dependencies) |
+| `resolver graph` | Use `run resolver --graph` instead |
 
 ---
 
@@ -619,23 +619,23 @@ scafctl explain resolver
 
 Run `scafctl options` to list all global flags inherited by every command:
 
-| Flag | Short | Description | Status |
-|------|-------|-------------|--------|
-| `--cwd` | `-C` | Change the working directory before executing the command (similar to `git -C`) | Implemented |
-| `--quiet` | `-q` | Do not print additional informational output | Implemented |
-| `--verbose` | | Enable verbose diagnostic output across all commands | Implemented |
-| `--no-color` | | Disable colored output | Implemented |
-| `--no-input` | | Disable interactive prompts and forms (also via `<ENV_PREFIX>_NO_INPUT=1`) | Implemented |
-| `--config` | | Path to config file (default: `$XDG_CONFIG_HOME/scafctl/config.yaml` or `~/.config/scafctl/config.yaml`) | Implemented |
-| `--log-level` | | Set log level (`none`, `error`, `warn`, `info`, `debug`, `trace`, or numeric V-level; default `none`) | Implemented |
-| `--debug` | `-D` | Enable debug logging (shorthand for `--log-level debug`) | Implemented |
-| `--log-format` | | Set log output format (`console`, `json`; default `console`) | Implemented |
-| `--log-file` | | Write logs to a file instead of stderr | Implemented |
-| `--auth-profile` | | Override the active auth profile for all auth operations (e.g. `work`, `personal`) | Implemented |
-| `--allow-providers` | | Restrict execution to the listed built-in or plugin providers (comma-separated or repeatable; supports bare names and `catalog/name` patterns) | Implemented |
-| `--deny-providers` | | Block the listed built-in or plugin providers from executing (comma-separated or repeatable; always takes precedence over `--allow-providers`) | Implemented |
-| `--otel-endpoint` | | OpenTelemetry OTLP exporter endpoint (overrides `OTEL_EXPORTER_OTLP_ENDPOINT`) | Implemented |
-| `--otel-insecure` | | Disable TLS for OTLP gRPC connection (development only) | Implemented |
+| Flag | Short | Description |
+|------|-------|-------------|
+| `--cwd` | `-C` | Change the working directory before executing the command (similar to `git -C`) |
+| `--quiet` | `-q` | Do not print additional informational output |
+| `--verbose` | | Enable verbose diagnostic output across all commands |
+| `--no-color` | | Disable colored output |
+| `--no-input` | | Disable interactive prompts and forms (also via `<ENV_PREFIX>_NO_INPUT=1`) |
+| `--config` | | Path to config file (default: `$XDG_CONFIG_HOME/scafctl/config.yaml` or `~/.config/scafctl/config.yaml`) |
+| `--log-level` | | Set log level (`none`, `error`, `warn`, `info`, `debug`, `trace`, or numeric V-level; default `none`) |
+| `--debug` | `-D` | Enable debug logging (shorthand for `--log-level debug`) |
+| `--log-format` | | Set log output format (`console`, `json`; default `console`) |
+| `--log-file` | | Write logs to a file instead of stderr |
+| `--auth-profile` | | Override the active auth profile for all auth operations (e.g. `work`, `personal`) |
+| `--allow-providers` | | Restrict execution to the listed built-in or plugin providers (comma-separated or repeatable; supports bare names and `catalog/name` patterns) |
+| `--deny-providers` | | Block the listed built-in or plugin providers from executing (comma-separated or repeatable; always takes precedence over `--allow-providers`) |
+| `--otel-endpoint` | | OpenTelemetry OTLP exporter endpoint (overrides `OTEL_EXPORTER_OTLP_ENDPOINT`) |
+| `--otel-insecure` | | Disable TLS for OTLP gRPC connection (development only) |
 
 ### Common Per-Command Flag Conventions
 
@@ -1063,7 +1063,7 @@ scafctl validate rules builtin-in-bundle-plugins -o json
 ~~~
 
 > [!NOTE]
-> The former `scafctl lint`, `scafctl lint rules`, `scafctl lint rule <rule-id>`, and `scafctl lint explain <rule-id>` remain available only as hidden deprecated shims forwarding to `validate` and `validate rules`.
+> Legacy `lint` subcommands (`lint`, `lint rules`, `lint rule <rule-id>`, and `lint explain <rule-id>`) remain registered only as hidden deprecated compatibility shims forwarding to `validate` and `validate rules`.
 
 ---
 

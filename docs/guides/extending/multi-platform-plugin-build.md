@@ -1,11 +1,11 @@
 ---
-title: "Multi-Platform Plugin Build Tutorial"
+title: "Multi-Platform Plugin Builds"
 weight: 40
 aliases:
   - "/docs/tutorials/multi-platform-plugin-build/"
 ---
 
-# Multi-Platform Plugin Build Tutorial
+# Multi-Platform Plugin Builds
 
 This tutorial walks through building and distributing multi-platform plugin
 artifacts using OCI image indexes.
@@ -39,7 +39,9 @@ binary for the current platform.
 
 Use Go's cross-compilation to build binaries for each target platform:
 
-```bash
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+~~~bash
 # Set the plugin name and version
 PLUGIN_NAME=my-provider
 VERSION=1.0.0
@@ -50,7 +52,29 @@ GOOS=linux   GOARCH=arm64 go build -o dist/${PLUGIN_NAME}-linux-arm64   ./cmd/pl
 GOOS=darwin  GOARCH=amd64 go build -o dist/${PLUGIN_NAME}-darwin-amd64  ./cmd/plugin
 GOOS=darwin  GOARCH=arm64 go build -o dist/${PLUGIN_NAME}-darwin-arm64  ./cmd/plugin
 GOOS=windows GOARCH=amd64 go build -o dist/${PLUGIN_NAME}-windows-amd64.exe ./cmd/plugin
-```
+~~~
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+# Set the plugin name and version
+$PLUGIN_NAME = "my-provider"
+
+$targets = @(
+  @{ GOOS = "linux";   GOARCH = "amd64"; Ext = "" },
+  @{ GOOS = "linux";   GOARCH = "arm64"; Ext = "" },
+  @{ GOOS = "darwin";  GOARCH = "amd64"; Ext = "" },
+  @{ GOOS = "darwin";  GOARCH = "arm64"; Ext = "" },
+  @{ GOOS = "windows"; GOARCH = "amd64"; Ext = ".exe" }
+)
+foreach ($t in $targets) {
+  $env:GOOS = $t.GOOS
+  $env:GOARCH = $t.GOARCH
+  go build -o "dist/$PLUGIN_NAME-$($t.GOOS)-$($t.GOARCH)$($t.Ext)" ./cmd/plugin
+}
+Remove-Item Env:GOOS, Env:GOARCH -ErrorAction SilentlyContinue
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ## Step 2: Build Multi-Platform Artifact
 

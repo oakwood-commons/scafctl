@@ -8,7 +8,6 @@ aliases:
 # Multi-Profile Authentication
 
 **Issue**: [#283](https://github.com/oakwood-commons/scafctl/issues/283)
-**Status**: Design
 **Supersedes**: [#270](https://github.com/oakwood-commons/scafctl/issues/270) (closed)
 
 ---

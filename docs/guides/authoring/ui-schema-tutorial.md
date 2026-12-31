@@ -1,11 +1,11 @@
 ---
-title: "Parameter UI Schema Tutorial"
+title: "Parameter UI Schema"
 weight: 40
 aliases:
   - "/docs/tutorials/ui-schema-tutorial/"
 ---
 
-# Parameter UI Schema Tutorial
+# Parameter UI Schema
 
 `scafctl get schema` generates a deterministic JSON Schema (Draft 2020-12) from a solution's user-facing parameter resolvers (`provider: parameter`). Use it to drive dynamic workflow forms in Red Hat Developer Hub (RHDH) Orchestrator, Backstage Scaffolder, `react-jsonschema-form` (RJSF), or custom self-service portals without maintaining duplicate form definitions by hand.
 
@@ -80,11 +80,8 @@ properties:
 ~~~
 <!-- /tutorial-file -->
 
-~~~bash
-scafctl get schema \
-  -f ui-schema.yaml \
-  --override-file ui-schema-overrides.yaml \
-  -o json
+~~~shell
+scafctl get schema -f ui-schema.yaml --override-file ui-schema-overrides.yaml -o json
 ~~~
 
 Merge semantics:
@@ -107,14 +104,17 @@ scafctl validate schema --schema ./params.schema.json --data ./params.yaml
 
 All `kvx` output flags are supported:
 
-~~~bash
+~~~shell
 # Project required parameter names as bare plain-text lines
 scafctl get schema -f ui-schema.yaml -e '_.required'
 
 # Project a single scalar field
 scafctl get schema -f ui-schema.yaml -e '_.properties.registryToken.format'
+~~~
 
-# Explore the generated schema in the interactive kvx TUI
+Explore the generated schema in the interactive `kvx` TUI:
+
+~~~shell
 scafctl get schema -f ui-schema.yaml -i
 ~~~
 
@@ -125,9 +125,15 @@ scafctl get schema -f ui-schema.yaml -i
 ~~~shell
 # Prompt for all workflow parameters (masked password input for sensitive fields)
 scafctl run solution -f ui-schema.yaml --interactive-params
+~~~
 
-# Scope the form to parameters consumed by the explicit 'deploy' action
+Scope the interactive form to parameters consumed by an explicit `deploy` action:
+
+~~~shell
 scafctl run action deploy -f ui-schema.yaml --interactive-params
+~~~
+
+~~~shell
 scafctl run solution -f ui-schema.yaml -a deploy --interactive-params
 ~~~
 

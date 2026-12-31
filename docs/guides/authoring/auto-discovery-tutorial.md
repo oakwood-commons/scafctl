@@ -1,11 +1,11 @@
 ---
-title: "Auto-Discovery Tutorial"
+title: "Auto-Discovery"
 weight: 15
 aliases:
   - "/docs/tutorials/auto-discovery-tutorial/"
 ---
 
-# Auto-Discovery Tutorial
+# Auto-Discovery
 
 This tutorial explains how scafctl automatically discovers solution files, making the `-f` flag optional for most commands.
 

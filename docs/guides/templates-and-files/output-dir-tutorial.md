@@ -1,11 +1,11 @@
 ---
-title: "Output Directory Tutorial"
+title: "Output Directory"
 weight: 20
 aliases:
   - "/docs/tutorials/output-dir-tutorial/"
 ---
 
-# Output Directory Tutorial
+# Output Directory
 
 This tutorial walks you through controlling where workflow actions write files using `--output-dir`, `spec.workflow.defaultOutputDir`, `~` home directory expansion, `__outputDir`, and `__cwd`.
 
@@ -329,7 +329,7 @@ Because resolvers always use CWD and actions use `--output-dir`, this effectivel
 Use `--dry-run` with `--output-dir` to preview what files would be written and where:
 
 ```shell
-scafctl run solution -f solution.yaml --output-dir /tmp/demo-output --dry-run
+scafctl run solution -f solution.yaml --output-dir ./demo-output --dry-run
 ```
 
 This resolves all values and shows the action plan but doesn't create any files or directories. Use this to verify paths before a real run.
@@ -340,72 +340,22 @@ This resolves all values and shows the action plan but doesn't create any files 
 
 The `--output-dir` flag also works with `run provider` when the capability is `action`:
 
-{{< shell-toggle >}}
-{{< shell-pane "bash" >}}
-```bash
+```shell
 # Write a file to the output directory using the file provider directly
-scafctl run provider file --capability action --output-dir /tmp/demo-output \
-  -i '{"operation": "write", "path": "hello.txt", "content": "world"}'
-
-# Verify
-cat /tmp/demo-output/hello.txt
-# Output: world
+scafctl run provider file --capability action --output-dir ./demo-output operation=write path=hello.txt content=world
 ```
-{{< /shell-pane >}}
-{{< shell-pane "powershell" >}}
-~~~powershell
-# Write a file to the output directory using the file provider directly
-scafctl run provider file --capability action --output-dir /tmp/demo-output `
-  -i '{"operation": "write", "path": "hello.txt", "content": "world"}'
 
-# Verify
-cat /tmp/demo-output/hello.txt
-# Output: world
-~~~
-{{< /shell-pane >}}
-{{< /shell-toggle >}}
-
-{{< shell-toggle >}}
-{{< shell-pane "bash" >}}
-```bash
+```shell
 # Create a directory inside the output directory
-scafctl run provider directory --capability action --output-dir /tmp/demo-output \
-  -i '{"operation": "mkdir", "path": "sub/nested"}'
-
-# Verify
-ls -la /tmp/demo-output/sub/nested
+scafctl run provider directory --capability action --output-dir ./demo-output operation=mkdir path=sub/nested
 ```
-{{< /shell-pane >}}
-{{< shell-pane "powershell" >}}
-~~~powershell
-# Create a directory inside the output directory
-scafctl run provider directory --capability action --output-dir /tmp/demo-output `
-  -i '{"operation": "mkdir", "path": "sub/nested"}'
 
-# Verify
-ls -la /tmp/demo-output/sub/nested
-~~~
-{{< /shell-pane >}}
-{{< /shell-toggle >}}
+The flag only applies when `--capability action` is used. Resolver-mode provider runs (`--capability from`) ignore `--output-dir`:
 
-The flag only applies when `--capability action` is used. Resolver-mode provider runs ignore `--output-dir`:
-
-{{< shell-toggle >}}
-{{< shell-pane "bash" >}}
-```bash
-# --output-dir is ignored for resolver capability (reads from CWD)
-scafctl run provider file --capability resolver --output-dir /tmp/demo-output \
-  -i '{"operation": "read", "path": "source.txt"}'
+```shell
+# --output-dir is ignored for 'from' capability (reads from CWD)
+scafctl run provider file --capability from --output-dir ./demo-output operation=read path=source.txt
 ```
-{{< /shell-pane >}}
-{{< shell-pane "powershell" >}}
-~~~powershell
-# --output-dir is ignored for resolver capability (reads from CWD)
-scafctl run provider file --capability resolver --output-dir /tmp/demo-output `
-  -i '{"operation": "read", "path": "source.txt"}'
-~~~
-{{< /shell-pane >}}
-{{< /shell-toggle >}}
 
 ---
 
@@ -426,7 +376,7 @@ The CLI flag always overrides the configured default:
 scafctl run solution -f solution.yaml
 
 # Overrides the configured default
-scafctl run solution -f solution.yaml --output-dir /tmp/override
+scafctl run solution -f solution.yaml --output-dir ./override
 ```
 
 ---
@@ -468,9 +418,8 @@ The following providers use `--output-dir` for path resolution in action mode:
 | `file` | read, write, exists, delete, write-tree |
 | `directory` | list, mkdir, rmdir, copy |
 | `exec` | workingDir defaults to output-dir when empty |
-| `hcl` | parse, format, validate, list |
 
-Providers like `static`, `cel`, `http`, and `solution` are unaffected because they don't perform filesystem operations.
+Providers like `hcl`, `static`, `cel`, `http`, and `solution` are unaffected because they do not run as filesystem-mutating `action` providers under `--output-dir`.
 
 ### Exec Provider Special Behavior
 
@@ -557,13 +506,26 @@ scafctl run solution -f solution.yaml --output-dir ./generated/my-service
 
 ### CI/CD: Build Artifacts to a Staging Directory
 
-```shell
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+~~~bash
 # In a CI pipeline, write outputs to a staging dir
 scafctl run solution -f build.yaml --output-dir "$BUILD_DIR/artifacts"
 
 # Then upload or deploy from that directory
 aws s3 sync "$BUILD_DIR/artifacts" s3://my-bucket/
-```
+~~~
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+# In a CI pipeline, write outputs to a staging dir
+scafctl run solution -f build.yaml --output-dir "$env:BUILD_DIR/artifacts"
+
+# Then upload or deploy from that directory
+aws s3 sync "$env:BUILD_DIR/artifacts" s3://my-bucket/
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ### Template Rendering with Source Separation
 
@@ -614,4 +576,4 @@ scafctl run solution -f solution.yaml --output-dir ./dist
 - See the [Output Directory design doc](../../contributing/design/output-dir.md) for implementation details
 - Try the [complete example](https://github.com/oakwood-commons/scafctl/tree/main/examples/solutions/output-dir) for a working demonstration
 - Learn about [Dry-Run](../authoring/dryrun-tutorial.md) to preview output-dir behavior before executing
-- Explore the [Directory Provider Tutorial](directory-provider-tutorial.md) for more filesystem operations
+- Explore the [Directory Provider](directory-provider-tutorial.md) for more filesystem operations

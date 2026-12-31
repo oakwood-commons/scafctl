@@ -7,19 +7,19 @@ aliases:
 
 # Solutions
 
-## Implementation Status
+## Architecture Concerns
 
-| Feature | Status | Notes |
-| ------- | ------ | ----- |
-| Solution structure (apiVersion/kind/metadata/spec) | ✅ Implemented | `pkg/solution/solution.go` |
-| Metadata fields | ✅ Implemented | Includes icon/banner beyond original design |
-| Catalog fields | ✅ Implemented | visibility, beta, disabled |
-| Spec with resolvers | ✅ Implemented | `pkg/solution/spec.go` |
-| Workflow with actions/finally | ✅ Implemented | Uses `workflow.actions` and `workflow.finally` |
-| Dependencies (plugins) | ✅ Implemented | Declared under `bundle.plugins` — see [catalog-build-bundling.md](catalog-build-bundling.md) |
-| Validation | ✅ Implemented | `pkg/solution/spec_validation.go` |
-| Run command | ✅ Implemented | `scafctl run solution` |
-| Render command | ✅ Implemented | `scafctl render solution` |
+| Feature | Notes |
+| ------- | ----- |
+| Solution structure (apiVersion/kind/metadata/spec) | `pkg/solution/solution.go` |
+| Metadata fields | Includes icon/banner beyond original design |
+| Catalog fields | visibility, beta, disabled |
+| Spec with resolvers | `pkg/solution/spec.go` |
+| Workflow with actions/finally | Uses `workflow.actions` and `workflow.finally` |
+| Dependencies (plugins) | Declared under `bundle.plugins` — see [catalog-build-bundling.md](catalog-build-bundling.md) |
+| Validation | `pkg/solution/spec_validation.go` |
+| Run command | `scafctl run solution` |
+| Render command | `scafctl render solution` |
 
 ---
 

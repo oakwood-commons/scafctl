@@ -40,10 +40,10 @@ func renderBuiltinProvidersReference() (string, error) {
 	})
 
 	var b strings.Builder
-	b.WriteString(renderFrontmatter("Built-In Provider & Official Catalog Reference", 20))
+	b.WriteString(renderFrontmatter("Built-In Provider & Official Catalog Reference", 22))
 	b.WriteString("# Built-In Provider & Official Catalog Reference\n\n")
 	b.WriteString("Auto-generated offline schemas for all compiled-in providers (`pkg/provider/builtin`) alongside the official plugin provider and auth handler catalog manifests (`pkg/provider/official`, `pkg/auth/official`).\n\n")
-	fmt.Fprintf(&b, "For narrative guides, usage patterns, and detailed examples for the %d official plugin providers, see [Provider Reference](provider-reference.md). For quick output field lookups, see [Provider Output Shapes](provider-output-shapes.md).\n\n", len(officialProvs))
+	fmt.Fprintf(&b, "For the unified %d-provider directory, narrative guides, and detailed examples for the %d official plugin providers, see [Provider Reference](provider-reference.md). For quick output field lookups, see [Provider Output Shapes](provider-output-shapes.md).\n\n", len(names)+len(officialProvs), len(officialProvs))
 
 	// Built-in summary table.
 	fmt.Fprintf(&b, "## Built-In Providers (%d)\n\n", len(names))
@@ -398,28 +398,41 @@ func buildSafeProviderCLIExamples(desc *provider.Descriptor) []string {
 	}
 	sort.Strings(reqNames)
 
+	canInlineQuote := true
 	inputFlags := make([]string, 0, len(reqNames))
 	for _, name := range reqNames {
 		ph := detail.SchemaPlaceholder(name, desc.Schema.Properties[name])
 		arg := fmt.Sprintf("%s=%s", name, ph)
 		if needsShellQuotes(arg) {
-			arg = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+			if strings.ContainsRune(arg, '\'') {
+				canInlineQuote = false
+				break
+			}
+			arg = "'" + arg + "'"
 		}
 		inputFlags = append(inputFlags, arg)
 	}
 
 	bin := settings.CliBinaryName
-	baseCmd := fmt.Sprintf("%s run provider %s", bin, desc.Name)
-	if len(inputFlags) > 0 {
-		baseCmd += " " + strings.Join(inputFlags, " ")
-	}
-	cmds := []string{baseCmd}
-	if len(desc.Capabilities) > 1 {
-		for _, cp := range desc.Capabilities[1:] {
-			cmds = append(cmds, fmt.Sprintf("%s --capability %s", baseCmd, cp))
+	var cmds []string
+	if canInlineQuote {
+		baseCmd := fmt.Sprintf("%s run provider %s", bin, desc.Name)
+		if len(inputFlags) > 0 {
+			baseCmd += " " + strings.Join(inputFlags, " ")
+		}
+		cmds = append(cmds, baseCmd)
+		if len(desc.Capabilities) > 1 {
+			for _, cp := range desc.Capabilities[1:] {
+				cmds = append(cmds, fmt.Sprintf("%s --capability %s", baseCmd, cp))
+			}
 		}
 	}
-	cmds = append(cmds, fmt.Sprintf("%s run provider %s @inputs.yaml", bin, desc.Name))
+	cmds = append(cmds, fmt.Sprintf("%s run provider %s '@inputs.yaml'", bin, desc.Name))
+	if !canInlineQuote && len(desc.Capabilities) > 1 {
+		for _, cp := range desc.Capabilities[1:] {
+			cmds = append(cmds, fmt.Sprintf("%s run provider %s '@inputs.yaml' --capability %s", bin, desc.Name, cp))
+		}
+	}
 	return cmds
 }
 

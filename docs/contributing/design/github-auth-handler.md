@@ -233,50 +233,48 @@ pkg/auth/github/
 
 ## Implementation Tasks
 
-> **Status**: All phases complete. Implementation merged.
+### Phase 1: Core Handler (Tasks 1-6) — Complete
 
-### Phase 1: Core Handler (Tasks 1-6) — ✅ Complete
+| # | Task | Files |
+|---|------|-------|
+| 1 | Create handler skeleton | `config.go`, `handler.go` |
+| 2 | Implement HTTP client abstraction | `http.go` |
+| 3 | Implement device code flow | `device_flow.go` |
+| 4 | Implement PAT flow | `pat.go` |
+| 5 | Implement token cache | `cache.go`, `token.go` |
+| 6 | Implement claims extraction | `claims.go` |
 
-| # | Task | Files | Status |
-|---|------|-------|--------|
-| 1 | Create handler skeleton | `config.go`, `handler.go` | ✅ |
-| 2 | Implement HTTP client abstraction | `http.go` | ✅ |
-| 3 | Implement device code flow | `device_flow.go` | ✅ |
-| 4 | Implement PAT flow | `pat.go` | ✅ |
-| 5 | Implement token cache | `cache.go`, `token.go` | ✅ |
-| 6 | Implement claims extraction | `claims.go` | ✅ |
+### Phase 2: Additional Flows (Tasks 7-8) — Complete
 
-### Phase 2: Additional Flows (Tasks 7-8) — ✅ Complete
+| # | Task | Files |
+|---|------|-------|
+| 7 | Implement OAuth Auth Code + PKCE flow | `authcode_flow.go` |
+| 8 | Implement GitHub App installation token flow | `app_flow.go` |
 
-| # | Task | Files | Status |
-|---|------|-------|--------|
-| 7 | Implement OAuth Auth Code + PKCE flow | `authcode_flow.go` | ✅ |
-| 8 | Implement GitHub App installation token flow | `app_flow.go` | ✅ |
+### Phase 3: Wiring (Tasks 9-13) — Complete
 
-### Phase 3: Wiring (Tasks 9-13) — ✅ Complete
+| # | Task | Files |
+|---|------|-------|
+| 9 | Add `FlowPAT` and `FlowGitHubApp` flow constants | `pkg/auth/handler.go`, `pkg/auth/flow.go` |
+| 10 | Add GitHub config to global config (incl. App fields) | `pkg/config/types.go` |
+| 11 | Wire into root command | `pkg/cmd/scafctl/root.go` |
+| 12 | Wire into CLI auth commands | `pkg/cmd/scafctl/auth/handler.go` |
+| 13 | Update login command (default → interactive) | `pkg/cmd/scafctl/auth/login.go` |
 
-| # | Task | Files | Status |
-|---|------|-------|--------|
-| 9 | Add `FlowPAT` and `FlowGitHubApp` flow constants | `pkg/auth/handler.go`, `pkg/auth/flow.go` | ✅ |
-| 10 | Add GitHub config to global config (incl. App fields) | `pkg/config/types.go` | ✅ |
-| 11 | Wire into root command | `pkg/cmd/scafctl/root.go` | ✅ |
-| 12 | Wire into CLI auth commands | `pkg/cmd/scafctl/auth/handler.go` | ✅ |
-| 13 | Update login command (default → interactive) | `pkg/cmd/scafctl/auth/login.go` | ✅ |
+### Phase 4: Testing (Tasks 14-15) — Complete
 
-### Phase 4: Testing (Tasks 14-15) — ✅ Complete
+| # | Task | Files |
+|---|------|-------|
+| 14 | Write unit tests | `pkg/auth/github/*_test.go` |
+| 15 | Write CLI integration tests | `tests/integration/cli_test.go` |
 
-| # | Task | Files | Status |
-|---|------|-------|--------|
-| 14 | Write unit tests | `pkg/auth/github/*_test.go` | ✅ (50+ tests) |
-| 15 | Write CLI integration tests | `tests/integration/cli_test.go` | ✅ |
+### Phase 5: Documentation (Tasks 16-18) — Complete
 
-### Phase 5: Documentation (Tasks 16-18) — ✅ Complete
-
-| # | Task | Files | Status |
-|---|------|-------|--------|
-| 16 | Update auth design doc | `docs/design/github-auth-handler.md` | ✅ |
-| 17 | Update auth tutorial | `docs/tutorials/auth-tutorial.md` | ✅ |
-| 18 | Add examples | `examples/` | ✅ |
+| # | Task | Files |
+|---|------|-------|
+| 16 | Update auth design doc | `docs/design/github-auth-handler.md` |
+| 17 | Update auth tutorial | `docs/tutorials/auth-tutorial.md` |
+| 18 | Add examples | `examples/` |
 
 ---
 
@@ -471,4 +469,4 @@ All phases were implemented in order: **Phase 1 (core handler)** → **Phase 2 (
 - [GitHub App Installation Access Tokens](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app)
 - [GitHub REST API - Users](https://docs.github.com/en/rest/users/users#get-the-authenticated-user)
 - [PKCE (RFC 7636)](https://tools.ietf.org/html/rfc7636)
-- [Entra Handler (reference implementation)](../../../pkg/auth/entra/)
+- [Entra Auth Design](entra-auth-implementation.md)

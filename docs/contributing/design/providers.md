@@ -22,26 +22,26 @@ Providers are never invoked implicitly. A provider runs only when explicitly ref
 
 ---
 
-## Implementation Status
+## Architecture Concerns
 
-| Feature | Status | Location |
-|---------|--------|----------|
-| Provider Interface | Implemented | `pkg/provider/provider.go` |
-| Descriptor with schemas | Implemented | `pkg/provider/provider.go` |
-| All 5 Capabilities | Implemented | `from`, `transform`, `validation`, `authentication`, `action` |
-| Execution Context | Implemented | `pkg/provider/context.go` |
-| Input Resolution (literal, rslvr, expr, tmpl) | Implemented | `pkg/provider/inputs.go` |
-| Schema Validation | Implemented | `pkg/provider/validation.go` |
-| Executor Lifecycle | Implemented | `pkg/provider/executor.go` |
-| In-Memory Metrics (`--show-metrics`) | Implemented | `pkg/provider/metrics.go` |
-| Prometheus Metrics | Implemented | `pkg/metrics/metrics.go` |
-| Registry with versioning | Implemented | `pkg/provider/registry.go` |
-| Built-in Providers | Implemented | `pkg/provider/builtin/` |
-| Official Provider Registry | Implemented | `pkg/provider/official/` |
-| Capability-required output fields | Implemented | `CapabilityRequiredOutputFields` |
-| Per-operation metadata and write guard | Implemented | `OperationDescriptor`, `ValidateWriteOperation` (`pkg/provider/executor.go`, `pkg/provider/detail/detail.go`) |
-| Secret handling (`SensitiveFields`) | Implemented | Redaction via `SecretMask` |
-| Iteration Context | Implemented | `__item`, `__index`, aliases |
+| Feature | Location |
+|---------|----------|
+| Provider Interface | `pkg/provider/provider.go` |
+| Descriptor with schemas | `pkg/provider/provider.go` |
+| All 5 Capabilities | `from`, `transform`, `validation`, `authentication`, `action` |
+| Execution Context | `pkg/provider/context.go` |
+| Input Resolution (literal, rslvr, expr, tmpl) | `pkg/provider/inputs.go` |
+| Schema Validation | `pkg/provider/validation.go` |
+| Executor Lifecycle | `pkg/provider/executor.go` |
+| In-Memory Metrics (`--show-metrics`) | `pkg/provider/metrics.go` |
+| Prometheus Metrics | `pkg/metrics/metrics.go` |
+| Registry with versioning | `pkg/provider/registry.go` |
+| Built-in Providers | `pkg/provider/builtin/` |
+| Official Provider Registry | `pkg/provider/official/` |
+| Capability-required output fields | `CapabilityRequiredOutputFields` |
+| Per-operation metadata and write guard | `OperationDescriptor`, `ValidateWriteOperation` (`pkg/provider/executor.go`, `pkg/provider/detail/detail.go`) |
+| Secret handling (`SensitiveFields`) | Redaction via `SecretMask` |
+| Iteration Context | `__item`, `__index`, aliases |
 
 ---
 
@@ -67,8 +67,6 @@ A provider is not responsible for:
 ---
 
 ## Execution Context
-
-> **Status**: Implemented in `pkg/provider/context.go`
 
 Providers are invoked with a resolved execution context.
 
@@ -106,8 +104,6 @@ Both default names and aliases are available simultaneously in the context.
 ---
 
 ## Execution Lifecycle
-
-> **Status**: Implemented in `pkg/provider/executor.go`
 
 Providers follow a strict execution pipeline to ensure consistent behavior and validation:
 
@@ -161,13 +157,9 @@ This validation happens in the `Executor`, not in individual providers. Provider
 
 ## Observability & Metrics
 
-> **Status**: Implemented
-
 Provider execution is instrumented for observability at two levels:
 
 ### In-Memory Metrics (CLI Output)
-
-> **Status**: Implemented in `pkg/provider/metrics.go`
 
 When running with `--show-metrics`, scafctl collects per-provider execution statistics:
 
@@ -196,8 +188,6 @@ scafctl run solution -f solution.yaml --show-metrics
 ```
 
 ### Prometheus Metrics (Observability)
-
-> **Status**: Implemented in `pkg/metrics/metrics.go`
 
 Provider metrics are also exported as Prometheus metrics for integration with monitoring systems:
 
@@ -291,7 +281,7 @@ func (p *APIProvider) Execute(ctx context.Context, input any) (Output, error) {
   if !ok {
     return Output{}, fmt.Errorf("execution mode not provided in context")
   }
-  
+
   // Validate execution mode matches declared capabilities
   descriptor := p.Descriptor()
   supported := false
@@ -304,7 +294,7 @@ func (p *APIProvider) Execute(ctx context.Context, input any) (Output, error) {
   if !supported {
     return Output{}, fmt.Errorf("provider does not support capability: %s", execMode)
   }
-  
+
   // Adjust behavior based on execution mode
   switch execMode {
   case CapabilityFrom:
@@ -354,8 +344,6 @@ desc := &provider.Descriptor{
 ---
 
 ## Provider Capabilities
-
-> **Status**: Implemented - All 5 capability types active
 
 Providers declare their supported execution contexts through capabilities. Capabilities indicate which parts of the scafctl execution model a provider can participate in.
 
@@ -428,7 +416,7 @@ The capability model is designed for extension. Future capabilities may include:
 type Provider interface {
   // Descriptor returns the provider's metadata, schema, and capabilities.
   Descriptor() *Descriptor
-  
+
   // Execute runs the provider logic with resolved inputs.
   // The input parameter is either:
   //   - map[string]any if Descriptor().Decode is nil
@@ -528,7 +516,7 @@ type Descriptor struct {
   // Version uses github.com/Masterminds/semver/v3 for semantic versioning.
   Version     *semver.Version `json:"version" yaml:"version" doc:"Semantic version" required:"true"`
   Description string          `json:"description" yaml:"description" doc:"Provider description" minLength:"10" maxLength:"500" required:"true"`
-  
+
   // Schema definitions (using JSON Schema via github.com/google/jsonschema-go/jsonschema)
   Schema          *jsonschema.Schema                    `json:"schema" yaml:"schema" doc:"Input schema (JSON Schema)" required:"true"`
   OutputSchemas   map[Capability]*jsonschema.Schema      `json:"outputSchemas" yaml:"outputSchemas" doc:"Output schemas per capability (JSON Schema)" required:"true"`
@@ -537,7 +525,7 @@ type Descriptor struct {
   // Called after schema validation but before Execute(). Optional - providers can work with map[string]any directly.
   // When Decode is set, the Executor calls it and passes the result directly to Execute().
   Decode        func(map[string]any) (any, error) `json:"-" yaml:"-"`
-  
+
   // ExtractDependencies extracts resolver references from provider-specific input formats.
   // Called during dependency graph construction to determine resolver execution order.
   // Optional - if nil, the generic extraction logic is used which handles:
@@ -548,10 +536,10 @@ type Descriptor struct {
   // contain resolver references, such as templates with custom delimiters.
   // The function receives the raw inputs map and returns resolver names that this input depends on.
   ExtractDependencies func(inputs map[string]any) []string `json:"-" yaml:"-"`
-  
+
   // Execution behavior
   Capabilities []Capability `json:"capabilities" yaml:"capabilities" doc:"Supported execution contexts" minItems:"1" required:"true"`
-  
+
   // Catalog and distribution metadata
   Category   string    `json:"category,omitempty" yaml:"category,omitempty" doc:"Classification category" maxLength:"50" example:"network"`
   Tags       []string  `json:"tags,omitempty" yaml:"tags,omitempty" doc:"Searchable keywords" maxItems:"20"`
@@ -560,7 +548,7 @@ type Descriptor struct {
   Examples   []Example `json:"examples,omitempty" yaml:"examples,omitempty" doc:"Usage examples" maxItems:"10"`
   Deprecated bool      `json:"deprecated,omitempty" yaml:"deprecated,omitempty" doc:"Deprecation status"`
   Beta       bool      `json:"beta,omitempty" yaml:"beta,omitempty" doc:"Beta status"`
-  
+
   // Maintainer information
   Maintainers []Contact `json:"maintainers,omitempty" yaml:"maintainers,omitempty" doc:"Maintainer contacts" maxItems:"10"`
 }
@@ -690,8 +678,6 @@ This interface is illustrative. The exact implementation may evolve, but the con
 ---
 
 ## Input Resolution
-
-> **Status**: Implemented in `pkg/provider/inputs.go`
 
 Provider inputs are resolved by scafctl before execution.
 
@@ -1502,8 +1488,6 @@ expiresIn: "55m30s"
 
 ## Security Considerations
 
-> **Status**: Implemented
-
 Providers handle sensitive data through structured security mechanisms:
 
 ### Secret Handling
@@ -1579,8 +1563,6 @@ Providers with `CapabilityAuthentication` have additional requirements:
 
 ## Context Propagation
 
-> **Status**: Implemented in `pkg/provider/context.go`
-
 Providers receive and should respect standard Go context patterns:
 
 ### Execution Control Context
@@ -1609,7 +1591,7 @@ func (p *HTTPProvider) Execute(ctx context.Context, input any) (*Output, error) 
   if err != nil {
     return nil, err
   }
-  
+
   resp, err := p.client.Do(req)
   if err != nil {
     // Context cancellation will be reflected here
@@ -1656,40 +1638,40 @@ func (p *APIProvider) Execute(ctx context.Context, input any) (*Output, error) {
   if !ok {
     return nil, fmt.Errorf("execution mode not in context")
   }
-  
+
   isDryRun := DryRunFromContext(ctx)
-  
+
   // Extract timeout
   deadline, hasDeadline := ctx.Deadline()
   if hasDeadline {
     timeout := time.Until(deadline)
     // Adjust operation based on available time
   }
-  
+
   // Extract logger
   lgr := logger.FromContext(ctx)
   lgr.V(1).Info("executing provider", "mode", execMode, "dryRun", isDryRun)
-  
+
   // Access resolver context if needed
   // For example, in a CEL provider that needs to evaluate expressions:
   data := ResolverContextFromContext(ctx)
-  
+
   if execMode == CapabilityTransform || execMode == CapabilityValidation {
     selfValue := data["__self"] // Current value in transform/validate
     // Use selfValue in transformation or validation logic
   }
-  
+
   // Access other resolver values
   if environment, ok := data["environment"].(string); ok {
     lgr.V(1).Info("using environment", "env", environment)
   }
-  
+
   // Execute based on mode and dry-run flag
   // DryRunFromContext is set by `run provider --dry-run`
   if isDryRun {
     return p.mockExecute(execMode, input)
   }
-  
+
   return p.realExecute(ctx, execMode, input)
 }
 ~~~
@@ -1697,8 +1679,6 @@ func (p *APIProvider) Execute(ctx context.Context, input any) (*Output, error) {
 ---
 
 ## Trace Instrumentation
-
-> **Status**: Implemented in `pkg/provider/executor.go`
 
 Every provider execution is wrapped in an OpenTelemetry span, giving end-to-end visibility across resolver phases and provider calls.
 

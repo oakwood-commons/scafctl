@@ -267,7 +267,7 @@ If the digest is empty, no verification is performed.
 
 ## CLI Mode
 
-In CLI mode (`scafctl run`, `scafctl lint`, etc.), the cache performs direct
+In CLI mode (`scafctl run`, `scafctl validate`, etc.), the cache performs direct
 filesystem operations without any LRU, pinning, or version indexing. Binaries
 are written atomically and checked via `os.Stat`. There is no eviction --
 binaries persist until manually removed via `scafctl plugins remove` or by

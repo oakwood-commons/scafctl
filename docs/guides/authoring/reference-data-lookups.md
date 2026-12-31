@@ -228,7 +228,7 @@ cel.bind(t, _.regionsFile.object,
 
 To reshape a looked-up record, use the map helpers: `map.select` to keep an
 allow-list of keys, `map.omit` to drop sensitive fields, and `map.merge` to
-overlay computed values. See the [CEL Expressions Tutorial](cel-tutorial.md).
+overlay computed values. See the [CEL Expressions](cel-tutorial.md).
 
 ## Choosing a Pattern
 
@@ -360,6 +360,6 @@ A missing key (`-r region=antarctica`) falls back to the safe defaults --
 ## Related
 
 - [Resolver Tutorial](../../getting-started/resolver-tutorial.md) -- dynamic value resolution
-- [File Provider Tutorial](../templates-and-files/file-provider-tutorial.md) -- reading files
-- [CEL Expressions Tutorial](cel-tutorial.md) -- `json.unmarshal`, `cel.bind`,
+- [File Provider](../templates-and-files/file-provider-tutorial.md) -- reading files
+- [CEL Expressions](cel-tutorial.md) -- `json.unmarshal`, `cel.bind`,
   and the `map.*` helpers

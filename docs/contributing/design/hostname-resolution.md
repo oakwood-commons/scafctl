@@ -12,7 +12,6 @@ aliases:
 [#570](https://github.com/oakwood-commons/scafctl/issues/570),
 [#571](https://github.com/oakwood-commons/scafctl/issues/571),
 [#572](https://github.com/oakwood-commons/scafctl/issues/572)
-**Status**: Implemented (not yet released)
 
 ---
 

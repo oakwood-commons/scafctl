@@ -16,7 +16,7 @@ This document is the implementation plan for the next phase of MCP server improv
   - [Architecture: Shared Library Pattern](#architecture-shared-library-pattern)
   - [Phase 1A: `scafctl eval` Command Group](#phase-1a-scafctl-eval-command-group)
   - [Phase 1B: `scafctl new` Command](#phase-1b-scafctl-new-command)
-  - [Phase 1C: `scafctl lint` Subcommands](#phase-1c-scafctl-lint-subcommands)
+  - [Phase 1C: `scafctl validate` Subcommands](#phase-1c-scafctl-lint-subcommands)
   - [Phase 1E: `scafctl get examples` Command](#phase-1e-scafctl-get-examples-command)
   - [Phase 1F: Enhanced `--dry-run` Output](#phase-1f-enhanced---dry-run-output)
 - [Part 2: New MCP Tools](#part-2-new-mcp-tools)
@@ -239,28 +239,28 @@ Move `buildScaffoldYAML()` and helpers from `pkg/mcp/tools_scaffold.go` into thi
 
 ---
 
-### Phase 1C: `scafctl lint` Subcommands
+### Phase 1C: `scafctl validate` Subcommands
 
-**New commands:** `scafctl lint rules` and `scafctl lint explain`
+**New commands:** `scafctl validate rules` and `scafctl validate explain`
 
 ```
-scafctl lint rules                           # list all rules (table)
-scafctl lint rules --severity error          # filter by severity
-scafctl lint rules --category naming         # filter by category
-scafctl lint rules -o json                   # JSON output for tooling
+scafctl validate rules                           # list all rules (table)
+scafctl validate rules --severity error          # filter by severity
+scafctl validate rules --category naming         # filter by category
+scafctl validate rules -o json                   # JSON output for tooling
 
-scafctl lint explain missing-description     # explain a specific rule
-scafctl lint explain unknown-provider-input  # detailed fix guidance
+scafctl validate explain missing-description     # explain a specific rule
+scafctl validate explain unknown-provider-input  # detailed fix guidance
 ```
 
 **Files:**
 
-- `pkg/cmd/scafctl/lint/rules_cmd.go` — `scafctl lint rules`
-- `pkg/cmd/scafctl/lint/explain_cmd.go` — `scafctl lint explain`
+- `pkg/cmd/scafctl/lint/rules_cmd.go` — `scafctl validate rules`
+- `pkg/cmd/scafctl/lint/explain_cmd.go` — `scafctl validate explain`
 
 **Shared code:** `pkg/cmd/scafctl/lint/rules.go` already exports `ListRules()` and `GetRule()` — no extraction needed. CLI commands are thin wrappers.
 
-**`scafctl lint rules` outputs:**
+**`scafctl validate rules` outputs:**
 
 | Column | Description |
 |--------|-------------|
@@ -269,7 +269,7 @@ scafctl lint explain unknown-provider-input  # detailed fix guidance
 | Category | `naming`, `structure`, `dependency`, etc. |
 | Description | One-line summary |
 
-**`scafctl lint explain` outputs:**
+**`scafctl validate explain` outputs:**
 
 | Field | Description |
 |-------|-------------|
@@ -1137,7 +1137,7 @@ Recommended execution order balancing impact, dependencies, and effort:
 
 1. **Phase 1A:** `scafctl eval cel`, `scafctl eval template`, `scafctl eval validate`
 2. **Phase 1B:** `scafctl new solution`
-3. **Phase 1C:** `scafctl lint rules`, `scafctl lint explain`
+3. **Phase 1C:** `scafctl validate rules`, `scafctl validate explain`
 
 ### Sprint 4: Snapshot & Analysis Tools
 

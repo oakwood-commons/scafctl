@@ -84,13 +84,28 @@ httpClient:
 Every setting above is also readable from the environment, so a developer can
 reach a service on `localhost` without hand-editing a configuration file:
 
-```bash
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+~~~bash
 # reach anything private, for one command
 SCAFCTL_HTTPCLIENT_ALLOWPRIVATEIPS=true scafctl validate http://127.0.0.1:8080/solution.yaml
 
 # or stay narrow, even locally -- separate multiple ranges with commas
 SCAFCTL_HTTPCLIENT_ALLOWEDPRIVATECIDRS=127.0.0.0/8,10.42.0.0/16 scafctl run solution http://127.0.0.1:8080/solution.yaml
-```
+~~~
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+# reach anything private, for one process
+$env:SCAFCTL_HTTPCLIENT_ALLOWPRIVATEIPS = "true"
+try { scafctl validate http://127.0.0.1:8080/solution.yaml } finally { Remove-Item Env:SCAFCTL_HTTPCLIENT_ALLOWPRIVATEIPS -ErrorAction SilentlyContinue }
+
+# or stay narrow, even locally -- separate multiple ranges with commas
+$env:SCAFCTL_HTTPCLIENT_ALLOWEDPRIVATECIDRS = "127.0.0.0/8,10.42.0.0/16"
+try { scafctl run solution http://127.0.0.1:8080/solution.yaml } finally { Remove-Item Env:SCAFCTL_HTTPCLIENT_ALLOWEDPRIVATECIDRS -ErrorAction SilentlyContinue }
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 Substitute your binary's own prefix for `SCAFCTL_` when embedding.
 
@@ -262,9 +277,18 @@ settings:
 
 Or via environment variable:
 
-```bash
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+~~~bash
 export SCAFCTL_REQUIRE_SECURE_KEYRING=true
-```
+~~~
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+$env:SCAFCTL_REQUIRE_SECURE_KEYRING = "true"
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 When enabled, scafctl will fail with a clear error instead of falling back to insecure storage:
 
@@ -370,7 +394,9 @@ providers:
 
 The same policy can be supplied per-environment or per-invocation (precedence: CLI flags > environment variables > `config.yaml` > `config.d` > `RootOptions.ConfigDefaults` > defaults):
 
-~~~shell
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+~~~bash
 # Block exec via environment variable in a CI pipeline or MCP harness
 SCAFCTL_PROVIDERS_DENIED=exec scafctl run solution -f ./solution.yaml
 
@@ -384,6 +410,27 @@ SCAFCTL_PROVIDERS_ALLOW_EXTERNAL=false SCAFCTL_PROVIDERS_ALLOWED_CATALOGS=offici
 scafctl config get providers
 scafctl doctor --offline --category config
 ~~~
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+# Block exec via environment variable in a CI pipeline or MCP harness
+$env:SCAFCTL_PROVIDERS_DENIED = "exec"
+try { scafctl run solution -f ./solution.yaml } finally { Remove-Item Env:SCAFCTL_PROVIDERS_DENIED -ErrorAction SilentlyContinue }
+
+# Restrict a pipeline step to a narrow allowlist via CLI flags
+scafctl --allow-providers http,file,cel,parameter,validation --deny-providers exec run action build
+
+# Block non-official external bundle provider plugins and restrict catalog auto-fetch
+$env:SCAFCTL_PROVIDERS_ALLOW_EXTERNAL = "false"
+$env:SCAFCTL_PROVIDERS_ALLOWED_CATALOGS = "official"
+try { scafctl run solution -f ./solution.yaml } finally { Remove-Item Env:SCAFCTL_PROVIDERS_ALLOW_EXTERNAL, Env:SCAFCTL_PROVIDERS_ALLOWED_CATALOGS -ErrorAction SilentlyContinue }
+
+# Inspect active provider policy and diagnostics
+scafctl config get providers
+scafctl doctor --offline --category config
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 Embedders building a custom CLI with `scafctl.Root(&scafctl.RootOptions{...})` can ship baseline provider restrictions via `ConfigDefaults`, and environment overrides automatically follow `BinaryName` (`<BINARY_PREFIX>_PROVIDERS_ALLOWED`, `<BINARY_PREFIX>_PROVIDERS_DENIED`, `<BINARY_PREFIX>_PROVIDERS_ALLOW_EXTERNAL`, `<BINARY_PREFIX>_PROVIDERS_ALLOWED_CATALOGS`).
 

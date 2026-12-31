@@ -66,7 +66,9 @@ scafctl doctor --offline --problems -o json
 
 `scafctl doctor` integrates with `kvx` (`-o`, `-i`, `-e`, `-w`), emitting a homogeneous array of check objects (`status` in `pass|info|warn|fail`, `category`, `check`, `message`, `remediation`):
 
-~~~shell
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+~~~bash
 # Emit a bordered kvx table with Remediation footer
 scafctl doctor --offline -o table
 
@@ -76,8 +78,28 @@ scafctl doctor --offline -o yaml
 
 # Filter with CEL (combines with --problems)
 scafctl doctor --offline -w '_.status in ["warn", "fail"]' -o table
+~~~
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+# Emit a bordered kvx table with Remediation footer
+scafctl doctor --offline -o table
 
-# Browse check cards and remediation steps in the interactive TUI
+# Emit machine-readable JSON or YAML
+scafctl doctor --offline -o json
+scafctl doctor --offline -o yaml
+
+# Filter with CEL (combines with --problems)
+scafctl doctor --offline -w '_.status in ["warn", "fail"]' -o table
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
+
+> **PowerShell note:** Single-quoted inner double quotes target PowerShell 7.3+ (`Standard` mode); on PowerShell 5.1 or `Legacy` mode, escape inner quotes as `\"`.
+
+Browse check cards and remediation steps in the interactive TUI:
+
+~~~shell
 scafctl doctor -i
 ~~~
 

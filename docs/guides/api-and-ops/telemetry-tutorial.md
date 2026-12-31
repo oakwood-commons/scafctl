@@ -5,7 +5,7 @@ aliases:
   - "/docs/tutorials/telemetry-tutorial/"
 ---
 
-# Telemetry Tutorial
+# Telemetry (Traces, Metrics, Logs)
 
 scafctl emits **all three OpenTelemetry signals** -- logs, traces, and metrics.
 By default, telemetry is silent (noop providers). When you point scafctl at an
@@ -142,7 +142,7 @@ scafctl run solution -f hello-world.yaml `
 {{< /shell-pane >}}
 {{< /shell-toggle >}}
 
-See the [Logging Tutorial](logging-tutorial.md) for full flag reference.
+See the [Logging](logging-tutorial.md) for full flag reference.
 
 ### Traces
 
@@ -469,6 +469,6 @@ Every span, metric, and log record produced by scafctl includes:
 
 ## Next Steps
 
-- [Logging Tutorial](logging-tutorial.md) -- Log levels, formats, and file output
-- [MCP Server Tutorial](mcp-server-tutorial.md) -- Host the MCP server and scrape `/metrics`
+- [Logging](logging-tutorial.md) -- Log levels, formats, and file output
+- [MCP Server](mcp-server-tutorial.md) -- Host the MCP server and scrape `/metrics`
 - [examples/telemetry/README.md](https://github.com/oakwood-commons/scafctl/blob/main/examples/telemetry/README.md) -- Local Jaeger + Collector setup
