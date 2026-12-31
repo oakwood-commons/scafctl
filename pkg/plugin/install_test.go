@@ -101,7 +101,7 @@ func TestParseNameVersion_AndCompletionAndKeyExpansion(t *testing.T) {
 	ctx := config.WithConfig(t.Context(), cfg)
 
 	names := CompleteInstallPluginNames(ctx, "", []string{"entra@0.4.0"})
-	assert.Contains(t, names, "exec")
+	assert.Contains(t, names, "hcl")
 	assert.Contains(t, names, "github")
 	assert.Contains(t, names, "pinned-sso")
 	assert.NotContains(t, names, "entra")
@@ -146,11 +146,11 @@ func TestPlanStandalonePlugins_AndInstallStandalonePlans(t *testing.T) {
 		})),
 		official.NewRegistryFrom([]official.Provider{
 			{Name: "github", DefaultVersion: "latest"},
-			{Name: "exec", DefaultVersion: "latest"},
+			{Name: "hcl", DefaultVersion: "latest"},
 		}),
 	)
 
-	plans, err := PlanStandalonePlugins(ctx, []string{"exec", "github", "custom-auth"}, "", "")
+	plans, err := PlanStandalonePlugins(ctx, []string{"hcl", "github", "custom-auth"}, "", "")
 	require.NoError(t, err)
 	require.Len(t, plans, 3)
 	assert.Equal(t, StandaloneInstallSingle, plans[0].Mode)
@@ -160,7 +160,7 @@ func TestPlanStandalonePlugins_AndInstallStandalonePlans(t *testing.T) {
 
 	stubCat := &stubInstallCatalogFetcher{
 		artifacts: map[string][]byte{
-			"provider/exec":            []byte("exec-bin"),
+			"provider/hcl":             []byte("hcl-bin"),
 			"provider/github":          []byte("github-prov-bin"),
 			"auth-handler/custom-auth": []byte("custom-auth-bin"),
 		},
@@ -187,7 +187,7 @@ func TestPlanStandalonePlugins_AndInstallStandalonePlans(t *testing.T) {
 	defer ReleaseStandaloneFetchedPlugins(installed)
 
 	require.Len(t, installed, 3)
-	assert.Equal(t, []string{"provider/exec", "provider/github", "auth-handler/custom-auth"}, notified)
+	assert.Equal(t, []string{"provider/hcl", "provider/github", "auth-handler/custom-auth"}, notified)
 	assert.Equal(t, []string{"github:auth-handler"}, skipped)
 
 	// Unknown fallback with DisableThirdPartyAuthHandlers returns ConfigError.
@@ -349,11 +349,11 @@ func TestPlanOfficialPlugins(t *testing.T) {
 
 	plans, err := PlanOfficialPlugins(t.Context(), "", "")
 	require.NoError(t, err)
-	assert.Len(t, plans, 11, "default official set should plan 7 providers + 4 auth handlers")
+	assert.Len(t, plans, 9, "default official set should plan 5 providers + 4 auth handlers")
 
 	provPlans, err := PlanOfficialPlugins(t.Context(), "provider", ">=0.2.0")
 	require.NoError(t, err)
-	assert.Len(t, provPlans, 7)
+	assert.Len(t, provPlans, 5)
 	for _, p := range provPlans {
 		assert.Equal(t, StandaloneInstallSingle, p.Mode)
 		assert.Equal(t, solution.PluginKindProvider, p.Dependency.Kind)
@@ -420,7 +420,7 @@ func TestInstallStandalonePlans_SkipsBuiltinProviders(t *testing.T) {
 
 	stubCat := &stubInstallCatalogFetcher{
 		artifacts: map[string][]byte{
-			"provider/exec": []byte("exec-bin"),
+			"provider/hcl": []byte("hcl-bin"),
 		},
 	}
 	fetcher := NewFetcher(FetcherConfig{
@@ -430,7 +430,7 @@ func TestInstallStandalonePlans_SkipsBuiltinProviders(t *testing.T) {
 		Logger:         logr.Discard(),
 	})
 
-	plans, err := PlanStandalonePlugins(t.Context(), []string{"exec", "env", "metadata"}, "", "")
+	plans, err := PlanStandalonePlugins(t.Context(), []string{"hcl", "env", "metadata"}, "", "")
 	require.NoError(t, err)
 
 	installed, err := InstallStandalonePlans(t.Context(), plans, StandaloneInstallConfig{
@@ -440,7 +440,7 @@ func TestInstallStandalonePlans_SkipsBuiltinProviders(t *testing.T) {
 	require.NoError(t, err)
 	defer ReleaseStandaloneFetchedPlugins(installed)
 	require.Len(t, installed, 1)
-	assert.Equal(t, "exec", installed[0].Result.Name)
+	assert.Equal(t, "hcl", installed[0].Result.Name)
 }
 
 func TestInstallSolutionPlugins_SkipsAliasedBuiltinAndKeepsIndexAlignment(t *testing.T) {
@@ -448,7 +448,7 @@ func TestInstallSolutionPlugins_SkipsAliasedBuiltinAndKeepsIndexAlignment(t *tes
 
 	stubCat := &stubInstallCatalogFetcher{
 		artifacts: map[string][]byte{
-			"provider/exec": []byte("exec-bin"),
+			"provider/hcl": []byte("hcl-bin"),
 		},
 	}
 	fetcher := NewFetcher(FetcherConfig{
@@ -461,7 +461,7 @@ func TestInstallSolutionPlugins_SkipsAliasedBuiltinAndKeepsIndexAlignment(t *tes
 	deps := []solution.PluginDependency{
 		{Name: "env", Kind: solution.PluginKindProvider, Version: "latest"},
 		{Name: "my-env", Kind: solution.PluginKindProvider, Source: &solution.PluginSource{Artifact: "env"}},
-		{Name: "exec", Kind: solution.PluginKindProvider, Version: "latest"},
+		{Name: "hcl", Kind: solution.PluginKindProvider, Version: "latest"},
 	}
 
 	installed, err := InstallSolutionPlugins(t.Context(), SolutionInstallConfig{
@@ -472,6 +472,6 @@ func TestInstallSolutionPlugins_SkipsAliasedBuiltinAndKeepsIndexAlignment(t *tes
 	require.NoError(t, err)
 	defer ReleaseStandaloneFetchedPlugins(installed)
 	require.Len(t, installed, 1)
-	assert.Equal(t, "exec", installed[0].Result.Name)
+	assert.Equal(t, "hcl", installed[0].Result.Name)
 	assert.NotNil(t, installed[0].Fetcher)
 }

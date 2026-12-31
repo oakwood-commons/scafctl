@@ -75,10 +75,8 @@ type Provider struct {
 // by gRPC serialization cost when used as plugins.
 var defaultProviders = []Provider{
 	{Name: "cosign", DefaultVersion: "latest", Description: "Sign OCI artifacts using Sigstore/Cosign without external binaries", Capabilities: []string{"action"}},
-	{Name: "exec", DefaultVersion: "latest", Description: "Fallback provider to execute external CLI commands without a dedicated provider (prefer http, git, github, directory, file, env, metadata, oci, or cosign first; disabled by default on the API server)", Capabilities: []string{"action", "from", "transform"}},
 	{Name: "github", DefaultVersion: "latest", Description: "Interact with the GitHub API (repos, issues, PRs, releases, and more)", Capabilities: []string{"from", "transform", "action", "state"}, AuthHandler: "github"},
 	{Name: "hcl", DefaultVersion: "latest", Description: "Parse and evaluate HCL/Terraform configuration files", Capabilities: []string{"from", "transform"}},
-	{Name: "identity", DefaultVersion: "latest", Description: "Retrieve authenticated identity claims and token metadata", Capabilities: []string{"from"}},
 	{Name: "kubeconfig", DefaultVersion: "latest", Description: "Write and manage kubeconfig exec-credential entries and probe cluster auth", Capabilities: []string{"kubeconfig"}},
 	{Name: "oci", DefaultVersion: "latest", Description: "Perform daemonless OCI image and artifact operations", Capabilities: []string{"from", "action"}},
 }

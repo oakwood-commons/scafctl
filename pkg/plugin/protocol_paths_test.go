@@ -148,7 +148,7 @@ func TestPool_Spawn_RefusesAPluginTheHostDoesNotSupport(t *testing.T) {
 		t.Helper()
 		cache := NewCache(t.TempDir())
 		platform := CurrentPlatform()
-		_, err := cache.Put(PluginCacheKey("exec", solution.PluginKindProvider), "1.0.0", platform, []byte("bin"))
+		_, err := cache.Put(PluginCacheKey("hcl", solution.PluginKindProvider), "1.0.0", platform, []byte("bin"))
 		require.NoError(t, err)
 		fetcher := NewFetcher(FetcherConfig{Cache: cache, Platform: platform, BinaryName: "mycli", Logger: logr.Discard()})
 
@@ -156,26 +156,26 @@ func TestPool_Spawn_RefusesAPluginTheHostDoesNotSupport(t *testing.T) {
 		pool := NewPool(context.Background(), fetcher, reg, logr.Discard(), WithIdleTimeout(0),
 			WithClientSpawner(func(string, ...ClientOption) (*Client, error) {
 				refusing := &refusingPlugin{
-					stubPoolProviderPlugin: &stubPoolProviderPlugin{name: "exec", providers: []string{"git", "exec"}, version: "1.0.0"},
+					stubPoolProviderPlugin: &stubPoolProviderPlugin{name: "hcl", providers: []string{"git", "hcl"}, version: "1.0.0"},
 					err:                    configureErr,
 				}
-				return NewClientFromPlugin(refusing, "exec"), nil
+				return NewClientFromPlugin(refusing, "hcl"), nil
 			}))
 		t.Cleanup(pool.Shutdown)
 		return pool, reg
 	}
-	dep := solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider, Version: "latest"}
+	dep := solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider, Version: "latest"}
 
 	t.Run("a refused plugin fails the load and leaves nothing registered", func(t *testing.T) {
 		t.Parallel()
-		pool, reg := setup(t, rejectionFor(t, "exec"))
+		pool, reg := setup(t, rejectionFor(t, "hcl"))
 
 		err := pool.Ensure(context.Background(), []solution.PluginDependency{dep})
 
-		requireRefused(t, err, "exec")
+		requireRefused(t, err, "hcl")
 		assert.False(t, reg.Has("git"), "the provider registered before the refusal is taken back")
-		assert.False(t, reg.Has("exec"))
-		assert.False(t, pool.Has("exec"), "the failed entry is not kept")
+		assert.False(t, reg.Has("hcl"))
+		assert.False(t, pool.Has("hcl"), "the failed entry is not kept")
 	})
 
 	t.Run("a plugin that fails to configure for another reason still loads", func(t *testing.T) {
@@ -185,7 +185,7 @@ func TestPool_Spawn_RefusesAPluginTheHostDoesNotSupport(t *testing.T) {
 		require.NoError(t, pool.Ensure(context.Background(), []solution.PluginDependency{dep}))
 
 		assert.True(t, reg.Has("git"))
-		assert.True(t, reg.Has("exec"))
+		assert.True(t, reg.Has("hcl"))
 	})
 }
 

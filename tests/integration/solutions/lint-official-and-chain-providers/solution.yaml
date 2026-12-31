@@ -23,9 +23,9 @@ spec:
       description: Official provider, not declared
       resolve:
         with:
-          - provider: exec
+          - provider: hcl
             inputs:
-              command: hostname
+              content: 'variable "x" {}'
     team:
       description: Declared non-official provider without a source
       resolve:
@@ -69,7 +69,7 @@ spec:
           - expression: >
               __output.findings.exists(f, f.ruleName == "missing-provider"
                 && f.severity == "error"
-                && f.message.contains("exec"))
+                && f.message.contains("hcl"))
             message: "The undeclared official provider is reported under --strict"
           - expression: >
               !__output.findings.exists(f, f.ruleName == "missing-provider"

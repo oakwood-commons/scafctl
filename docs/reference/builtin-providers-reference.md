@@ -9,9 +9,9 @@ weight: 20
 
 Auto-generated offline schemas for all compiled-in providers (`pkg/provider/builtin`) alongside the official plugin provider and auth handler catalog manifests (`pkg/provider/official`, `pkg/auth/official`).
 
-For narrative guides, usage patterns, and detailed examples for the 7 official plugin providers, see [Provider Reference](provider-reference.md). For quick output field lookups, see [Provider Output Shapes](provider-output-shapes.md).
+For narrative guides, usage patterns, and detailed examples for the 5 official plugin providers, see [Provider Reference](provider-reference.md). For quick output field lookups, see [Provider Output Shapes](provider-output-shapes.md).
 
-## Built-In Providers (17)
+## Built-In Providers (19)
 
 Built-in providers are compiled into the `scafctl` binary and require zero network calls or plugin downloads.
 
@@ -21,10 +21,12 @@ Built-in providers are compiled into the `scafctl` binary and require zero netwo
 | [`debug`](#debug) | `1.0.0` | -- | `from`, `transform`, `validation`, `authentication`, `action` | Provides debugging capabilities for inspecting resolver data during workflow execution. Outputs formatted data to stdout, stderr, or file. Supports optional CEL expressions to filter or transform data before output. |
 | [`directory`](#directory) | `1.0.0` | filesystem | `from`, `action` | Provider for directory operations: listing contents with filtering, creating, removing, copying, and moving directories |
 | [`env`](#env) | `1.0.0` | system | `from` | Provider for reading and setting environment variables |
+| [`exec`](#exec) | `3.0.0` | Core | `action`, `from`, `transform` | Fallback provider that executes shell commands using an embedded cross-platform POSIX shell interpreter (disabled by default on the API server). Commands work identically on Linux, macOS, and Windows without requiring external shell binaries. Supports pipes, redirections, variable expansion, and common coreutils on all platforms. Optionally use external shells (bash, pwsh, cmd) for platform-specific features. |
 | [`file`](#file) | `1.0.0` | filesystem | `from`, `action`, `transform`, `state` | Provider for filesystem operations (read, write, merge, exists, delete) |
 | [`git`](#git) | `1.0.0` | vcs | `action`, `from` | Performs Git version control operations on local and remote repositories using the local git executable |
 | [`go-template`](#go-template) | `2.0.0` | data | `transform`, `action` | Transform and render data using Go text/template syntax with resolver data from context. Supports single template rendering (operation: render) and batch directory tree rendering (operation: render-tree). |
 | [`http`](#http) | `1.0.0` | network | `from`, `action`, `transform`, `state` | Makes HTTP/HTTPS requests to APIs and web services |
+| [`identity`](#identity) | `1.0.0` | security | `from` | Provides authentication identity information (claims, status, identity type) from auth handlers without exposing tokens or secrets |
 | [`message`](#message) | `2.0.0` | utility | `action` | Outputs styled terminal messages or renders structured data using kvx during solution execution. Text mode supports message types (success, warning, error, info, debug, plain) with custom formatting. Data mode renders arrays and objects as tables, lists, trees, mermaid diagrams, or rich card-list/detail views via kvx DisplaySchema. Respects --quiet and --no-color flags. |
 | [`metadata`](#metadata) | `3.2.0` | Core | `from` | Returns runtime metadata about the scafctl process and the currently-executing solution. Provides the scafctl version, CLI arguments, working directory, entrypoint type (cli/api), command path, solution metadata, and platform information (os, arch), and the user's default shell. Requires no inputs. |
 | [`parameter`](#parameter) | `1.0.0` | system | `from` | Provider for accessing CLI parameters passed via -r/--resolver flags |
@@ -35,17 +37,15 @@ Built-in providers are compiled into the `scafctl` binary and require zero netwo
 | [`static`](#static) | `1.0.0` | Core | `from`, `transform`, `action` | Returns a static value without performing any operations. Useful for constants, defaults, and testing. |
 | [`validation`](#validation) | `1.0.0` | validation | `validation`, `transform` | Provider for validation using regex patterns (match/notMatch) and CEL expressions |
 
-## Official Plugin Providers Catalog (7)
+## Official Plugin Providers Catalog (5)
 
 Official plugin providers are distributed via `ghcr.io/oakwood-commons/providers/<name>` and resolved automatically on first use. Inspect live schemas once cached via `scafctl get provider <name>`.
 
 | Provider | Default Version | Capabilities | Auth Handler | Description |
 |----------|-----------------|--------------|--------------|-------------|
 | [`cosign`](provider-reference.md#cosign) | `latest` | `action` | -- | Sign OCI artifacts using Sigstore/Cosign without external binaries |
-| [`exec`](provider-reference.md#exec) | `latest` | `action`, `from`, `transform` | -- | Fallback provider to execute external CLI commands without a dedicated provider (prefer http, git, github, directory, file, env, metadata, oci, or cosign first; disabled by default on the API server) |
 | [`github`](provider-reference.md#github) | `latest` | `from`, `transform`, `action`, `state` | `github` | Interact with the GitHub API (repos, issues, PRs, releases, and more) |
 | [`hcl`](provider-reference.md#hcl) | `latest` | `from`, `transform` | -- | Parse and evaluate HCL/Terraform configuration files |
-| [`identity`](provider-reference.md#identity) | `latest` | `from` | -- | Retrieve authenticated identity claims and token metadata |
 | [`kubeconfig`](provider-reference.md#kubeconfig) | `latest` | `kubeconfig` | -- | Write and manage kubeconfig exec-credential entries and probe cluster auth |
 | [`oci`](provider-reference.md#oci) | `latest` | `from`, `action` | -- | Perform daemonless OCI image and artifact operations |
 
@@ -473,6 +473,165 @@ provider: env
 inputs:
   operation: unset
   name: TEMP_VAR
+```
+
+### `exec`
+
+Fallback provider that executes shell commands using an embedded cross-platform POSIX shell interpreter (disabled by default on the API server). Commands work identically on Linux, macOS, and Windows without requiring external shell binaries. Supports pipes, redirections, variable expansion, and common coreutils on all platforms. Optionally use external shells (bash, pwsh, cmd) for platform-specific features.
+
+- **Version:** `3.0.0` (`v1`)
+- **Capabilities:** `action`, `from`, `transform`
+- **Category:** Core
+
+#### Inputs
+
+| Field | Type | Required | Default | Constraints | Description |
+|-------|------|----------|---------|-------------|-------------|
+| `command` | `string` | Yes | -- | maxLen: 100000 | Command to execute. Supports POSIX shell syntax including pipes (\|), redirections (>, >>), variable expansion ($VAR), command substitution ($(cmd)), and conditionals by default |
+| `args` | `array` | No | -- | maxItems: 100 | Additional arguments appended to the command. Arguments are automatically shell-quoted for safety |
+| `echo` | `boolean` | No | -- | -- | Print the resolved command to stderr before executing. Useful for debugging dynamic commands built with expr:. Default: false |
+| `env` | `any` | No | -- | -- | Environment variables to set (key-value pairs). Merged with the parent process environment. NO_COLOR=1 and TERM=dumb are injected automatically to prevent child processes from emitting ANSI escape codes in captured output (override by setting them explicitly) |
+| `failOnError` | `boolean` | No | `true` | -- | Return an error to the engine when the command exits with a non-zero exit code. Set to false to inspect non-zero exit codes in the structured result map (cannot be combined with raw: true in from/transform mode). Default: true |
+| `passthrough` | `boolean` | No | -- | -- | Stream stdout and stderr to the terminal in real-time while still capturing both in the provider output. Defaults to true for action capability and false for from/transform capabilities (set to false on an action to buffer output instead) |
+| `raw` | `boolean` | No | -- | -- | Return trimmed stdout string instead of the full result map. Only applies in from/transform mode; action mode always returns the full map. Cannot be combined with failOnError: false because raw mode discards exitCode from Output.Data (exitCode and stderr remain in Output.Metadata for failOnError diagnostics) |
+| `shell` | `string` | No | `auto` | enum: auto, sh, bash, pwsh, cmd; maxLen: 10 | Shell interpreter to use. 'auto' (default): embedded POSIX shell that works identically on all platforms (Linux, macOS, Windows). 'sh': alias for 'auto'. 'bash': external bash binary from PATH. 'pwsh': external PowerShell Core (pwsh) from PATH. 'cmd': external cmd.exe (Windows only) |
+| `stdin` | `string` | No | -- | maxLen: 1000000 | Standard input to provide to the command |
+| `timeout` | `integer` | No | -- | range: 0..3600 | Timeout in seconds (0 or omit for no timeout) |
+| `workingDir` | `string` | No | -- | maxLen: 500 | Working directory for command execution |
+
+#### Output Schemas
+
+**Capability `action`:**
+
+| Field | Type | Required | Default | Constraints | Description |
+|-------|------|----------|---------|-------------|-------------|
+| `command` | `string` | No | -- | -- | The full command that was executed |
+| `exitCode` | `integer` | No | -- | -- | Command exit code |
+| `shell` | `string` | No | -- | -- | The shell interpreter that was used |
+| `stderr` | `string` | No | -- | -- | Standard error output from the command |
+| `stdout` | `string` | No | -- | -- | Standard output from the command |
+| `success` | `boolean` | No | -- | -- | Whether the command succeeded (exit code 0) |
+
+**Capability `from`:**
+
+Returns a dynamic value (`any`).
+
+**Capability `transform`:**
+
+Returns a dynamic value (`any`).
+
+#### CLI Usage
+
+```shell
+scafctl run provider exec 'command=echo hello | tr a-z A-Z'
+scafctl run provider exec 'command=echo hello | tr a-z A-Z' --capability from
+scafctl run provider exec 'command=echo hello | tr a-z A-Z' --capability transform
+scafctl run provider exec @inputs.yaml
+```
+
+#### Examples
+
+**Simple command execution** -- Execute a simple echo command -- pipes and shell features work by default
+
+```yaml
+name: echo-hello
+provider: exec
+inputs:
+  command: echo "Hello, World!"
+```
+
+**Raw string output** -- Capture trimmed stdout string in a resolver -- fails fast on non-zero exit by default
+
+```yaml
+name: git-sha
+provider: exec
+inputs:
+  command: git rev-parse --short HEAD
+  raw: true
+```
+
+**Inspect non-zero exit code** -- Opt into structured exit-code inspection with failOnError: false
+
+```yaml
+name: check-tool
+provider: exec
+inputs:
+  command: which jq
+  failOnError: false
+```
+
+**Command with arguments** -- Pass explicit arguments that are automatically shell-quoted
+
+```yaml
+name: echo-args
+provider: exec
+inputs:
+  command: echo
+  args:
+    - "Hello"
+    - "World"
+```
+
+**Pipeline command** -- Use pipes, redirections, and shell features -- works on all platforms
+
+```yaml
+name: pipeline
+provider: exec
+inputs:
+  command: "echo 'hello world' | tr a-z A-Z"
+```
+
+**Command with timeout** -- Run a command with a 30 second timeout
+
+```yaml
+name: curl-with-timeout
+provider: exec
+inputs:
+  command: curl -s https://api.example.com/data
+  timeout: 30
+```
+
+**Command with custom environment** -- Execute a script with custom environment variables and working directory
+
+```yaml
+name: custom-env-script
+provider: exec
+inputs:
+  command: ./build.sh
+  workingDir: /project/src
+  env:
+    BUILD_ENV: production
+    VERSION: "1.0.0"
+```
+
+**PowerShell command** -- Use PowerShell for Windows-specific operations
+
+```yaml
+name: pwsh-example
+provider: exec
+inputs:
+  command: "Get-ChildItem | Select-Object Name"
+  shell: pwsh
+```
+
+**External bash** -- Use an external bash shell for bash-specific features
+
+```yaml
+name: bash-specific
+provider: exec
+inputs:
+  command: 'shopt -s globstar; echo **/*.go'
+  shell: bash
+```
+
+**Echo resolved command** -- Print the resolved command to stderr before executing -- action output streams live by default
+
+```yaml
+name: build
+provider: exec
+inputs:
+  command: go build -trimpath -o dist/app .
+  echo: true
 ```
 
 ### `file`
@@ -1475,6 +1634,100 @@ inputs:
     failWhen: "_.body.status == 'failed'"
     interval: "10s"
     maxAttempts: 30
+```
+
+### `identity`
+
+Provides authentication identity information (claims, status, identity type) from auth handlers without exposing tokens or secrets
+
+- **Version:** `1.0.0` (`v1`)
+- **Capabilities:** `from`
+- **Category:** security
+
+#### Inputs
+
+| Field | Type | Required | Default | Constraints | Description |
+|-------|------|----------|---------|-------------|-------------|
+| `operation` | `string` | Yes | -- | enum: status, claims, groups, list; maxLen: 10 | Operation to perform: 'status' to get auth status, 'claims' to get identity claims, 'groups' to get group memberships (Entra only), 'list' to list available handlers |
+| `handler` | `string` | No | -- | maxLen: 128; pattern: `^[a-z][a-z0-9-]*(@[a-zA-Z0-9][a-zA-Z0-9_-]*)?$` | Name of the auth handler to query (e.g., 'entra' or 'entra@work'). If not specified, uses the first registered handler. |
+| `scope` | `string` | No | -- | maxLen: 1024 | OAuth scope for scoped token operations. When set, 'claims' and 'status' operations mint a token with this scope and return its details instead of stored metadata. Required for device-code (and other token-only) sessions where no ID token is cached: without a scope, live 'claims'/'status' return an error (dry-run and placeholder modes return the unauthenticated fallback with a warning). Not supported for 'groups' or 'list' operations. |
+
+#### Output Schemas
+
+**Capability `from`:**
+
+| Field | Type | Required | Default | Constraints | Description |
+|-------|------|----------|---------|-------------|-------------|
+| `authenticated` | `boolean` | No | -- | -- | Whether the user is authenticated |
+| `claims` | `any` | No | -- | -- | Identity claims (name, email, subject, etc.) |
+| `count` | `any` | No | -- | -- | Number of items returned |
+| `expiresAt` | `string` | No | -- | -- | Token expiration time in RFC3339 format |
+| `expiresIn` | `string` | No | -- | -- | Human-readable duration until token expires |
+| `groups` | `array` | No | -- | -- | List of group names the user belongs to (groups operation only) |
+| `handler` | `string` | No | -- | -- | Name of the auth handler queried |
+| `handlers` | `array` | No | -- | -- | List of available auth handler names (for 'list' operation) |
+| `identityType` | `string` | No | -- | -- | Type of identity: 'user' or 'service-principal' |
+| `operation` | `string` | No | -- | -- | Operation that was performed |
+| `scopedToken` | `boolean` | No | -- | -- | Whether the response was derived from a scoped access token |
+| `tenantId` | `string` | No | -- | -- | Tenant ID for the authenticated identity |
+| `tokenScope` | `string` | No | -- | -- | The OAuth scope the token was minted for |
+| `tokenType` | `string` | No | -- | -- | Token type, typically Bearer |
+
+#### CLI Usage
+
+```shell
+scafctl run provider identity operation=claims
+scafctl run provider identity @inputs.yaml
+```
+
+#### Examples
+
+**Get identity claims** -- Retrieve claims (name, email, etc.) from the authenticated user
+
+```yaml
+name: get-claims
+provider: identity
+inputs:
+  operation: claims
+```
+
+**Check authentication status** -- Check if user is authenticated and get status details
+
+```yaml
+name: check-auth
+provider: identity
+inputs:
+  operation: status
+  handler: entra
+```
+
+**Get group memberships** -- Retrieve group names the authenticated user belongs to
+
+```yaml
+name: user-groups
+provider: identity
+inputs:
+  operation: groups
+  handler: entra
+```
+
+**List available handlers** -- List all registered auth handlers
+
+```yaml
+name: list-handlers
+provider: identity
+inputs:
+  operation: list
+```
+
+**Get claims from a scoped token** -- Mint a token for a specific OAuth scope and return the claims parsed from the access token JWT
+
+```yaml
+name: scoped-claims
+provider: identity
+inputs:
+  operation: claims
+  scope: api://my-app/.default
 ```
 
 ### `message`

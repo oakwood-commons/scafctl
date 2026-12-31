@@ -30,8 +30,10 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
 	"github.com/oakwood-commons/scafctl/pkg/plugin/identity"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/execprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/fileprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/gitprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/identityprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/solutionprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
@@ -1997,4 +1999,216 @@ spec:
 	})
 	assert.Equal(t, http.StatusInternalServerError, cloneResp.Code)
 	assert.Contains(t, cloneResp.Body.String(), "action execution failed")
+}
+
+func TestAPI_BuiltinExecDefaultDeniedAndOptInSandbox(t *testing.T) {
+	t.Setenv("SECRET_HOST_ENV", "should-be-stripped")
+	t.Setenv("APP_PUBLIC_ENV", "visible-to-sandbox")
+
+	solExecYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: api-builtin-exec-test
+  version: 1.0.0
+spec:
+  resolvers:
+    env_check:
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: "pwd && echo SECRET=${SECRET_HOST_ENV:-unset} PUBLIC=${APP_PUBLIC_ENV:-unset}"
+`
+	var execSol solution.Solution
+	require.NoError(t, execSol.UnmarshalFromBytes([]byte(solExecYAML)))
+
+	makeTestServer := func(t *testing.T, cfg *config.Config, sol *solution.Solution) *httptest.Server {
+		t.Helper()
+		baseReg := provider.NewRegistry()
+		require.NoError(t, baseReg.Register(execprovider.New()))
+		require.NoError(t, baseReg.Register(identityprovider.New()))
+		compReg := provider.NewCompositeRegistryFromBase(baseReg)
+
+		srv, err := api.NewServer(
+			api.WithServerConfig(cfg),
+			api.WithServerRegistry(baseReg),
+			api.WithServerCompositeRegistry(compReg),
+			api.WithServerOfficialProviders(official.NewRegistry()),
+			api.WithServerSolutionLoader((&recordingLoader{ms: &load.MaterializedSolution{Solution: sol}}).factory()),
+		)
+		require.NoError(t, err)
+		apiRouter, err := api.SetupMiddleware(t.Context(), srv.Router(), &srv.Config().APIServer, logr.Discard())
+		require.NoError(t, err)
+		srv.SetAPIRouter(apiRouter)
+		srv.InitAPI()
+		RegisterAll(srv.API(), srv.Router(), srv.HandlerCtx())
+		ts := httptest.NewServer(srv.Router())
+		t.Cleanup(ts.Close)
+		return ts
+	}
+
+	t.Run("default config denies builtin exec on providers and solution endpoints", func(t *testing.T) {
+		ts := makeTestServer(t, &config.Config{
+			APIServer: config.APIServerConfig{APIVersion: settings.DefaultAPIVersion},
+		}, &execSol)
+
+		listResp, err := http.Get(ts.URL + "/v1/providers") //nolint:noctx // test helper
+		require.NoError(t, err)
+		var listBuf bytes.Buffer
+		_, _ = listBuf.ReadFrom(listResp.Body)
+		listResp.Body.Close()
+		assert.Equal(t, http.StatusOK, listResp.StatusCode)
+		assert.NotContains(t, listBuf.String(), `"name":"exec"`)
+		assert.Contains(t, listBuf.String(), `"name":"identity"`)
+
+		detailResp, err := http.Get(ts.URL + "/v1/providers/exec") //nolint:noctx // test helper
+		require.NoError(t, err)
+		detailResp.Body.Close()
+		assert.Equal(t, http.StatusForbidden, detailResp.StatusCode)
+
+		schemaResp, err := http.Get(ts.URL + "/v1/providers/exec/schema") //nolint:noctx // test helper
+		require.NoError(t, err)
+		schemaResp.Body.Close()
+		assert.Equal(t, http.StatusForbidden, schemaResp.StatusCode)
+
+		idResp, err := http.Get(ts.URL + "/v1/providers/identity") //nolint:noctx // test helper
+		require.NoError(t, err)
+		idResp.Body.Close()
+		assert.Equal(t, http.StatusOK, idResp.StatusCode)
+
+		for _, ep := range []string{"/v1/solutions/run", "/v1/solutions/render", "/v1/solutions/dryrun"} {
+			payload, _ := json.Marshal(map[string]any{"path": "https://example.com/exec.yaml"})
+			resp, err := http.Post(ts.URL+ep, "application/json", bytes.NewReader(payload)) //nolint:noctx // test helper
+			require.NoError(t, err)
+			resp.Body.Close()
+			assert.Equal(t, http.StatusForbidden, resp.StatusCode, "endpoint %s must deny exec by default", ep)
+		}
+	})
+
+	t.Run("legacy official/identity denylist entry blocks builtin identity", func(t *testing.T) {
+		ts := makeTestServer(t, &config.Config{
+			APIServer: config.APIServerConfig{
+				APIVersion: settings.DefaultAPIVersion,
+				Plugins: config.APIPluginConfig{
+					DeniedPlugins: []string{"official/identity", "official/exec"},
+				},
+			},
+		}, &execSol)
+
+		idResp, err := http.Get(ts.URL + "/v1/providers/identity") //nolint:noctx // test helper
+		require.NoError(t, err)
+		idResp.Body.Close()
+		assert.Equal(t, http.StatusForbidden, idResp.StatusCode)
+	})
+
+	t.Run("cross-qualifier deniedPlugins takes precedence over allowedPlugins", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			denied  []string
+			allowed []string
+		}{
+			{
+				name:    "official/exec denies builtin/exec and bare exec allowlist",
+				denied:  []string{"official/exec"},
+				allowed: []string{"builtin/exec", "exec"},
+			},
+			{
+				name:    "builtin/exec denies official/exec and bare exec allowlist",
+				denied:  []string{"builtin/exec"},
+				allowed: []string{"official/exec", "exec"},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				ts := makeTestServer(t, &config.Config{
+					APIServer: config.APIServerConfig{
+						APIVersion: settings.DefaultAPIVersion,
+						Plugins: config.APIPluginConfig{
+							DeniedPlugins:  tc.denied,
+							AllowedPlugins: tc.allowed,
+						},
+					},
+				}, &execSol)
+
+				detailResp, err := http.Get(ts.URL + "/v1/providers/exec") //nolint:noctx // test helper
+				require.NoError(t, err)
+				detailResp.Body.Close()
+				assert.Equal(t, http.StatusForbidden, detailResp.StatusCode)
+
+				payload, _ := json.Marshal(map[string]any{"path": "https://example.com/exec.yaml"})
+				runResp, err := http.Post(ts.URL+"/v1/solutions/run", "application/json", bytes.NewReader(payload)) //nolint:noctx // test helper
+				require.NoError(t, err)
+				runResp.Body.Close()
+				assert.Equal(t, http.StatusForbidden, runResp.StatusCode)
+			})
+		}
+	})
+
+	for _, allowed := range [][]string{{"exec"}, {"builtin/exec"}, {"official/exec"}} {
+		t.Run("opt-in allowedPlugins="+allowed[0]+" permits sandboxed exec", func(t *testing.T) {
+			ts := makeTestServer(t, &config.Config{
+				APIServer: config.APIServerConfig{
+					APIVersion: settings.DefaultAPIVersion,
+					Plugins: config.APIPluginConfig{
+						AllowedPlugins: allowed,
+					},
+					Sandbox: config.APISandboxConfig{
+						AllowedEnvPrefixes: []string{"APP_PUBLIC_"},
+					},
+				},
+			}, &execSol)
+
+			detailResp, err := http.Get(ts.URL + "/v1/providers/exec") //nolint:noctx // test helper
+			require.NoError(t, err)
+			detailResp.Body.Close()
+			assert.Equal(t, http.StatusOK, detailResp.StatusCode)
+
+			payload, _ := json.Marshal(map[string]any{"path": "https://example.com/exec.yaml"})
+			resp, err := http.Post(ts.URL+"/v1/solutions/run", "application/json", bytes.NewReader(payload)) //nolint:noctx // test helper
+			require.NoError(t, err)
+			var body bytes.Buffer
+			_, _ = body.ReadFrom(resp.Body)
+			resp.Body.Close()
+			require.Equal(t, http.StatusOK, resp.StatusCode, body.String())
+			assert.Contains(t, body.String(), "SECRET=unset")
+			assert.Contains(t, body.String(), "PUBLIC=visible-to-sandbox")
+			assert.NotContains(t, body.String(), "should-be-stripped")
+		})
+	}
+
+	t.Run("opted-in exec still rejects escaping workingDir", func(t *testing.T) {
+		var escapeSol solution.Solution
+		require.NoError(t, escapeSol.UnmarshalFromBytes([]byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: api-exec-escape
+  version: 1.0.0
+spec:
+  resolvers:
+    pwn:
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: pwd
+              workingDir: "../outside"
+`)))
+		ts := makeTestServer(t, &config.Config{
+			APIServer: config.APIServerConfig{
+				APIVersion: settings.DefaultAPIVersion,
+				Plugins: config.APIPluginConfig{
+					AllowedPlugins: []string{"builtin/exec"},
+				},
+			},
+		}, &escapeSol)
+
+		payload, _ := json.Marshal(map[string]any{"path": "https://example.com/escape.yaml"})
+		resp, err := http.Post(ts.URL+"/v1/solutions/run", "application/json", bytes.NewReader(payload)) //nolint:noctx // test helper
+		require.NoError(t, err)
+		var body bytes.Buffer
+		_, _ = body.ReadFrom(resp.Body)
+		resp.Body.Close()
+		assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+		assert.Contains(t, body.String(), "resolver execution failed")
+	})
 }

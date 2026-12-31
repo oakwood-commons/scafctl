@@ -96,8 +96,24 @@ var builtinProviderNames = map[string]bool{
 	"directory":   true,
 	"git":         true,
 	"secret":      true,
+	"identity":    true,
+	"exec":        true,
 	"solution":    true,
 	"state":       true,
+}
+
+// repatriatedBuiltinProviderNames tracks built-in providers that formerly shipped
+// as official catalog plugins so API/runtime allowlists and denylists can honor
+// legacy "official/<name>" rules alongside "builtin/<name>" and bare names.
+var repatriatedBuiltinProviderNames = map[string]bool{
+	"directory": true,
+	"env":       true,
+	"exec":      true,
+	"git":       true,
+	"identity":  true,
+	"metadata":  true,
+	"secret":    true,
+	"sleep":     true,
 }
 
 // SourceBuiltin identifies a provider compiled into the host binary.
@@ -218,6 +234,28 @@ func ResolveProviderInfo(reg any, name string) (version, source string, found bo
 // not be fetched from a catalog.
 func IsBuiltinProvider(name string) bool {
 	return builtinProviderNames[name]
+}
+
+// IsRepatriatedBuiltinProvider reports whether name is a built-in provider that
+// previously shipped as an official catalog plugin.
+func IsRepatriatedBuiltinProvider(name string) bool {
+	return builtinProviderNames[name] && repatriatedBuiltinProviderNames[name]
+}
+
+// ArtifactName returns the underlying provider artifact name for p when p is
+// wrapped or aliased, falling back to p's descriptor name and then fallback.
+func ArtifactName(p Provider, fallback string) string {
+	if p != nil {
+		if ap, ok := p.(interface{ ProviderArtifactName() string }); ok {
+			if underlying := ap.ProviderArtifactName(); underlying != "" {
+				return underlying
+			}
+		}
+		if d := p.Descriptor(); d != nil && d.Name != "" {
+			return d.Name
+		}
+	}
+	return fallback
 }
 
 // IsBuiltinProviderDependency reports whether a plugin dependency with the

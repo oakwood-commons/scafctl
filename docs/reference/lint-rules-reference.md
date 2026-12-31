@@ -73,7 +73,7 @@ Browse rules live in your terminal with `scafctl validate rules -i` or explain a
 | [`empty-validate-with`](#empty-validate-with) | `warning` | `structure` | No | A resolver has a validate phase with an empty 'with' array. |
 | [`empty-workflow`](#empty-workflow) | `warning` | `structure` | No | A workflow section is defined (spec.workflow) but contains no actions. |
 | [`exec-command-injection`](#exec-command-injection) | `warning` | `security` | No | The exec provider's 'command' input uses a dynamic expression or template, which risks command injection via shell metacharacters. |
-| [`exec-source-without-fail-on-error`](#exec-source-without-fail-on-error) | `warning` | `provider` | No | An exec source in a resolver's resolve.with fallback chain is followed by another source but does not set 'failOnError: true'. |
+| [`exec-source-without-fail-on-error`](#exec-source-without-fail-on-error) | `warning` | `provider` | No | An exec source in a resolver's resolve.with fallback chain is followed by another source with 'failOnError' disabled (or omitted on an explicitly sourced external exec plugin). |
 | [`explicit-on-finally`](#explicit-on-finally) | `warning` | `workflow` | No | A finally action has explicit: true, which has no effect because finally actions always run. |
 | [`fingerprint-without-sources`](#fingerprint-without-sources) | `warning` | `workflow` | No | An action has a fingerprint block but no sources defined. |
 | [`http-mutating-in-resolver`](#http-mutating-in-resolver) | `warning` | `provider` | No | A resolver step sends an HTTP PUT, PATCH, DELETE, GraphQL mutation POST, or generic REST POST request using the 'http' provider. |
@@ -1296,16 +1296,16 @@ inputs:
 - **Category:** `provider`
 - **Auto-Fixable:** No
 
-An exec source in a resolver's resolve.with fallback chain is followed by another source but does not set 'failOnError: true'.
+An exec source in a resolver's resolve.with fallback chain is followed by another source with 'failOnError' disabled (or omitted on an explicitly sourced external exec plugin).
 
-**Why:** For the 'from' and 'transform' capabilities, the exec provider defaults 'failOnError' to false so callers can inspect non-zero exit codes. In a multi-source resolve.with fallback chain, however, a failing command therefore succeeds with empty stdout instead of returning an error, so subsequent fallback sources never run.
+**Why:** The built-in exec provider defaults 'failOnError' to true, while older explicitly sourced external exec plugins default 'failOnError' to false. When 'failOnError' evaluates to false in a multi-source resolve.with fallback chain, a failing command succeeds with empty output instead of returning an error, preventing subsequent fallback sources from running.
 
-**How to fix:** Add 'failOnError: true' to the exec source's inputs (or set 'defaults.failOnError: true' on the exec entry in bundle.plugins for direct provider steps). When the source invokes a reusable call via 'call:', set 'failOnError: true' on 'spec.calls.<name>.inputs' because bundle.plugins defaults do not apply to call definitions.
+**How to fix:** Remove 'failOnError: false' (or set 'failOnError: true') on the exec source's inputs (or on 'spec.calls.<name>.inputs' when using 'call:'). For explicitly sourced external exec plugins, set 'failOnError: true' inline or via 'bundle.plugins[].defaults.failOnError: true'.
 
 **Examples:**
 
 ```yaml
-# Problem: failing exec command succeeds with empty output; env fallback never runs
+# Problem: failing exec command succeeds with failOnError: false; env fallback never runs
 resolvers:
   token:
     resolve:
@@ -1313,13 +1313,13 @@ resolvers:
         - provider: exec
           inputs:
             command: some-cli create token
-            raw: true
+            failOnError: false
         - provider: env
           inputs:
             operation: get
             name: FEDERATED_TOKEN
 
-# Fix: set failOnError: true so non-zero exit codes trigger the fallback
+# Fix: rely on the built-in default (true) or set failOnError: true
 resolvers:
   token:
     resolve:
@@ -1328,7 +1328,6 @@ resolvers:
           inputs:
             command: some-cli create token
             raw: true
-            failOnError: true
         - provider: env
           inputs:
             operation: get

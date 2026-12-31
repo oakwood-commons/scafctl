@@ -48,7 +48,7 @@ func BenchmarkUpdateVendoredDependencies(b *testing.B) {
 		},
 	}
 
-	src := newFakeRemoteSource("myorg", "ghcr.io/myorg", "exec", "1.3.0")
+	src := newFakeRemoteSource("myorg", "ghcr.io/myorg", "github", "1.3.0")
 	pf, err := catalog.NewPluginFetcher(logr.Discard(), nil, src)
 	if err != nil {
 		b.Fatal(err)
@@ -56,14 +56,14 @@ func BenchmarkUpdateVendoredDependencies(b *testing.B) {
 	aliasResolver := newTestAliasResolver("myorg", "oci://ghcr.io/myorg")
 
 	sol := solutionWithSubRefs("deploy-to-k8s@^1.5.0")
-	sol.Bundle.Plugins = []solution.PluginDependency{shortExecDep()}
+	sol.Bundle.Plugins = []solution.PluginDependency{shortGithubDep()}
 	existingLock := &LockFile{
 		Version: LockFileVersion,
 		Dependencies: []LockDependency{
 			{Ref: "deploy-to-k8s@^1.5.0", ResolvedVersion: "1.5.0", Constraint: "^1.5.0", Digest: digest, ResolvedFrom: "official"},
 		},
 		Plugins: []LockPlugin{
-			{Name: "exec", Kind: "provider", Version: "1.2.3", Constraint: "^1.0.0", Digest: "sha256:aaa", ResolvedFrom: "myorg", ResolvedCanonical: "ghcr.io/myorg"},
+			{Name: "github", Kind: "provider", Version: "1.2.3", Constraint: "^1.0.0", Digest: "sha256:aaa", ResolvedFrom: "myorg", ResolvedCanonical: "ghcr.io/myorg"},
 		},
 	}
 	opts := VendorUpdateRunOptions{

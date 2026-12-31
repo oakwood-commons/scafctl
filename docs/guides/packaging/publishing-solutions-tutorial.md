@@ -121,7 +121,7 @@ In the six steps below, you will create `sln-service-scaffold`, verify it locall
 
    - **Bundle root is the directory containing `solution.yaml`**: Every static file reference, `bundle.include` glob, `compose` partial, and symlink target **must** resolve inside this directory. Parent-directory traversals (`../shared/common.yaml`) and symlinks escaping the bundle root are rejected at build and extraction time (`path escapes bundle root`).
    - **Static vs. dynamic paths & test sandboxes**: Literal paths such as `templates/service.yaml.tmpl` are discovered automatically during `package solution`, while dynamic paths computed at runtime (such as `'configs/' + _.environment + '.yaml'`) **must** be covered by `bundle.include`. Because `scafctl test` populates its isolated test sandbox from `bundle.include` (plus any per-test `files:`), listing both `"configs/*.yaml"` and `"templates/**/*.tmpl"` in `bundle.include` ensures `builtin:resolve-defaults` and `spec.testing.cases` stage every template and config file automatically (`package solution` deduplicates overlapping entries).
-   - **External plugins & `solution.lock`**: If your solution uses external or official catalog plugins (such as `exec`, `github`, or `hcl`), declare them in `bundle.plugins`:
+   - **External plugins & `solution.lock`**: If your solution uses external or official catalog plugins (such as `cosign`, `github`, or `hcl`), declare them in `bundle.plugins`:
 
      ~~~yaml
      bundle:
@@ -129,12 +129,12 @@ In the six steps below, you will create `sln-service-scaffold`, verify it locall
          - "configs/*.yaml"
          - "templates/**/*.tmpl"
        plugins:
-         - name: exec
+         - name: hcl
            kind: provider
-           version: "^1.0.0"
+           version: "^0.5.0"
      ~~~
 
-     Running `scafctl package solution` resolves matching plugin versions and multi-platform SHA-256 digests into `solution.lock`. Commit `solution.lock` to Git for reproducible builds, and run `scafctl lock update` whenever you want to upgrade locked dependencies. Never list built-in providers (`cel`, `debug`, `file`, `go-template`, `http`, `message`, `parameter`, `solution`, `state`, `static`, `validation`) in `bundle.plugins` -- `scafctl validate` flags them with `builtin-in-bundle-plugins`.
+     Running `scafctl package solution` resolves matching plugin versions and multi-platform SHA-256 digests into `solution.lock`. Commit `solution.lock` to Git for reproducible builds, and run `scafctl lock update` whenever you want to upgrade locked dependencies. Never list built-in providers (`cel`, `debug`, `directory`, `env`, `exec`, `file`, `go-template`, `http`, `identity`, `message`, `metadata`, `parameter`, `secret`, `sleep`, `solution`, `state`, `static`, `validation`) in `bundle.plugins` -- `scafctl validate` flags them with `builtin-in-bundle-plugins`.
 
 2. **Step 2: Author `solution.yaml` with Default Workflow, Opt-in Actions, Usage, and Tests**
 

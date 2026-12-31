@@ -813,16 +813,16 @@ spec:
 	assert.Equal(t, float64(0), batchOut["errorCount"])
 
 	// 2. plugins install --if-missing --no-cache fails with InvalidInput.
-	_, errOut, badCode := runScafctl(t, "plugins", "install", "--if-missing", "--no-cache", "exec")
+	_, errOut, badCode := runScafctl(t, "plugins", "install", "--if-missing", "--no-cache", "hcl")
 	assert.Equal(t, exitcode.InvalidInput, badCode)
 	assert.Contains(t, errOut, "--if-missing and --no-cache are mutually exclusive")
 
 	// 3. plugins install --if-missing on a warm cache succeeds offline without network calls.
 	cacheHome := t.TempDir()
-	seedIntegrationPlugin(t, cacheHome, "exec", "1.5.0", []byte("warm-exec-bin"))
+	seedIntegrationPlugin(t, cacheHome, "hcl", "1.5.0", []byte("warm-hcl-bin"))
 	warmOut, warmErr, warmCode := runScafctlWithEnv(t, map[string]string{
 		"XDG_CACHE_HOME": cacheHome,
-	}, "plugins", "install", "--if-missing", "exec@^1.0.0")
+	}, "plugins", "install", "--if-missing", "hcl@^1.0.0")
 	require.Equal(t, 0, warmCode, "stderr: %s", warmErr)
 	assert.Contains(t, warmOut+warmErr, "Installed 1 plugin(s).")
 }

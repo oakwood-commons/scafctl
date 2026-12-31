@@ -30,7 +30,6 @@ var knownNonExecOfficialProviders = map[string]bool{
 	"cosign":     true,
 	"github":     true,
 	"hcl":        true,
-	"identity":   true,
 	"kubeconfig": true,
 	"oci":        true,
 }
@@ -108,6 +107,9 @@ func ProviderAcceptsWorkflowEnv(providerName string, lookup any, pluginAliases m
 	}
 
 	artifact := canonicalPluginArtifactName(providerName, pluginAliases)
+	if artifact == "exec" {
+		return true
+	}
 	if provider.IsBuiltinProvider(artifact) || knownNonExecOfficialProviders[artifact] {
 		return false
 	}

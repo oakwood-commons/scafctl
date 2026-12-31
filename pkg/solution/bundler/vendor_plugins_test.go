@@ -35,14 +35,15 @@ type fakeVersionEntry struct {
 // fakeCatalogSource implements catalog.PluginSource for fast in-memory tests of
 // VendorAllPlugins over a real *catalog.PluginFetcher.
 type fakeCatalogSource struct {
-	name         string
-	findInfo     catalog.ArtifactInfo
-	findErr      error
-	platforms    []string
-	platformsErr error
-	digestByPlat map[string]string
-	digestErr    map[string]error
-	byVersion    map[string]fakeVersionEntry
+	name              string
+	findInfo          catalog.ArtifactInfo
+	findErr           error
+	allowNameMismatch bool
+	platforms         []string
+	platformsErr      error
+	digestByPlat      map[string]string
+	digestErr         map[string]error
+	byVersion         map[string]fakeVersionEntry
 
 	findCalls   int
 	findQueries []catalog.ArtifactQuery
@@ -104,6 +105,12 @@ func (f *fakeCatalogSource) Find(_ context.Context, q catalog.ArtifactQuery) (ca
 	if f.findErr != nil {
 		return catalog.ArtifactInfo{}, f.findErr
 	}
+	if !f.allowNameMismatch && f.findInfo.Reference.Name != "" && q.Name != f.findInfo.Reference.Name {
+		return catalog.ArtifactInfo{}, &catalog.ArtifactNotFoundError{
+			Reference: catalog.Reference{Kind: q.Kind, Name: q.Name},
+			Catalog:   f.name,
+		}
+	}
 	if v, ok := f.byVersion[q.Version]; ok {
 		return v.info, nil
 	}
@@ -152,11 +159,11 @@ func newFakeRemoteSource(alias, canonical, name, version string) *fakeCatalogSou
 }
 
 func newFakeRemote() *fakeCatalogSource {
-	return newFakeRemoteSource("myorg", "ghcr.io/myorg", "exec", "1.2.3")
+	return newFakeRemoteSource("myorg", "ghcr.io/myorg", "github", "1.2.3")
 }
 
 func newFakeLocal() *fakeCatalogSource {
-	f := newFakeRemoteSource(catalog.LocalCatalogName, "", "exec", "1.2.3")
+	f := newFakeRemoteSource(catalog.LocalCatalogName, "", "github", "1.2.3")
 	f.findInfo.ManifestDigest = "sha256:local-manifest"
 	f.findInfo.ImageRef = ""
 	return f
@@ -169,35 +176,35 @@ func notFoundInCatalog(alias, name string) *fakeCatalogSource {
 	}
 }
 
-func registryExecDep(version string) solution.PluginDependency {
+func registryGithubDep(version string) solution.PluginDependency {
 	return solution.PluginDependency{
-		Name:    "exec",
+		Name:    "github",
 		Kind:    solution.PluginKindProvider,
 		Version: version,
-		Source:  &solution.PluginSource{Registry: "ghcr.io/myorg", Artifact: "exec"},
+		Source:  &solution.PluginSource{Registry: "ghcr.io/myorg", Artifact: "github"},
 	}
 }
 
-func builtExecDep() solution.PluginDependency {
+func builtGithubDep() solution.PluginDependency {
 	return solution.PluginDependency{
-		Name:    "exec",
+		Name:    "github",
 		Kind:    solution.PluginKindProvider,
 		Version: "^1.0.0",
 		Source:  &solution.PluginSource{Built: true},
 	}
 }
 
-func shortExecDep() solution.PluginDependency {
+func shortGithubDep() solution.PluginDependency {
 	return solution.PluginDependency{
-		Name:    "exec",
+		Name:    "github",
 		Kind:    solution.PluginKindProvider,
 		Version: "^1.0.0",
 	}
 }
 
-func lockedExec(version string, source *LockPluginSource) LockPlugin {
+func lockedGithub(version string, source *LockPluginSource) LockPlugin {
 	return LockPlugin{
-		Name:              "exec",
+		Name:              "github",
 		Kind:              "provider",
 		Version:           version,
 		Constraint:        "^1.0.0",
@@ -213,7 +220,7 @@ func TestResolveContentDigests_MultiPlatform(t *testing.T) {
 	src := newFakeRemote()
 	pf := mustPluginFetcher(t, src)
 
-	digests, primary, err := resolveContentDigests(t.Context(), pf, "exec", catalog.ArtifactKindProvider, "1.2.3", "", "linux/amd64", catalog.MediaTypeProviderBinary, catalog.WithCatalog("myorg"))
+	digests, primary, err := resolveContentDigests(t.Context(), pf, "github", catalog.ArtifactKindProvider, "1.2.3", "", "linux/amd64", catalog.MediaTypeProviderBinary, catalog.WithCatalog("myorg"))
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{
 		"linux/amd64":  "sha256:aaa",
@@ -230,7 +237,7 @@ func TestResolveContentDigests_SinglePlatformNilMap(t *testing.T) {
 	src.digestByPlat = map[string]string{"linux/amd64": "sha256:only"}
 	pf := mustPluginFetcher(t, src)
 
-	digests, primary, err := resolveContentDigests(t.Context(), pf, "exec", catalog.ArtifactKindProvider, "1.2.3", "", "linux/amd64", catalog.MediaTypeProviderBinary, catalog.WithCatalog("myorg"))
+	digests, primary, err := resolveContentDigests(t.Context(), pf, "github", catalog.ArtifactKindProvider, "1.2.3", "", "linux/amd64", catalog.MediaTypeProviderBinary, catalog.WithCatalog("myorg"))
 	require.NoError(t, err)
 	assert.Nil(t, digests, "single-platform must leave Digests nil")
 	assert.Equal(t, "sha256:only", primary)
@@ -245,7 +252,7 @@ func TestResolveContentDigests_Errors(t *testing.T) {
 		src.platformsErr = errors.New("boom")
 		pf := mustPluginFetcher(t, src)
 
-		_, _, err := resolveContentDigests(t.Context(), pf, "exec", catalog.ArtifactKindProvider, "1.2.3", "", "linux/amd64", catalog.MediaTypeProviderBinary, catalog.WithCatalog("myorg"))
+		_, _, err := resolveContentDigests(t.Context(), pf, "github", catalog.ArtifactKindProvider, "1.2.3", "", "linux/amd64", catalog.MediaTypeProviderBinary, catalog.WithCatalog("myorg"))
 		require.ErrorContains(t, err, "listing platforms")
 	})
 
@@ -255,7 +262,7 @@ func TestResolveContentDigests_Errors(t *testing.T) {
 		src.digestErr = map[string]error{"darwin/arm64": errors.New("network")}
 		pf := mustPluginFetcher(t, src)
 
-		_, _, err := resolveContentDigests(t.Context(), pf, "exec", catalog.ArtifactKindProvider, "1.2.3", "", "linux/amd64", catalog.MediaTypeProviderBinary, catalog.WithCatalog("myorg"))
+		_, _, err := resolveContentDigests(t.Context(), pf, "github", catalog.ArtifactKindProvider, "1.2.3", "", "linux/amd64", catalog.MediaTypeProviderBinary, catalog.WithCatalog("myorg"))
 		require.ErrorContains(t, err, "darwin/arm64")
 	})
 
@@ -265,7 +272,7 @@ func TestResolveContentDigests_Errors(t *testing.T) {
 		src.digestByPlat = map[string]string{"linux/amd64": ""}
 		pf := mustPluginFetcher(t, src)
 
-		_, _, err := resolveContentDigests(t.Context(), pf, "exec", catalog.ArtifactKindProvider, "1.2.3", "", "linux/amd64", catalog.MediaTypeProviderBinary, catalog.WithCatalog("myorg"))
+		_, _, err := resolveContentDigests(t.Context(), pf, "github", catalog.ArtifactKindProvider, "1.2.3", "", "linux/amd64", catalog.MediaTypeProviderBinary, catalog.WithCatalog("myorg"))
 		require.ErrorContains(t, err, "empty digest")
 	})
 
@@ -275,7 +282,7 @@ func TestResolveContentDigests_Errors(t *testing.T) {
 		src.findInfo.Digest = "sha256:new-index-digest"
 		pf := mustPluginFetcher(t, src)
 
-		_, _, err := resolveContentDigests(t.Context(), pf, "exec", catalog.ArtifactKindProvider, "1.2.3", "sha256:original-index-digest", "linux/amd64", catalog.MediaTypeProviderBinary, catalog.WithCatalog("myorg"))
+		_, _, err := resolveContentDigests(t.Context(), pf, "github", catalog.ArtifactKindProvider, "1.2.3", "sha256:original-index-digest", "linux/amd64", catalog.MediaTypeProviderBinary, catalog.WithCatalog("myorg"))
 		require.ErrorContains(t, err, "moved from sha256:original-index-digest to sha256:new-index-digest")
 	})
 }
@@ -293,7 +300,7 @@ func TestVendorAllPlugins_InvalidSourceRejectedUpFront(t *testing.T) {
 		},
 		{
 			name:   "empty source struct with neither registry nor built",
-			source: &solution.PluginSource{Artifact: "exec"},
+			source: &solution.PluginSource{Artifact: "github"},
 		},
 	}
 
@@ -302,7 +309,7 @@ func TestVendorAllPlugins_InvalidSourceRejectedUpFront(t *testing.T) {
 			t.Parallel()
 			remote := newFakeRemote()
 			dep := solution.PluginDependency{
-				Name:    "exec",
+				Name:    "github",
 				Kind:    solution.PluginKindProvider,
 				Version: "^1.0.0",
 				Source:  tt.source,
@@ -323,7 +330,7 @@ func TestVendorAllPlugins_RegistryResolves(t *testing.T) {
 	t.Parallel()
 	remote := newFakeRemote()
 
-	result, err := VendorAllPlugins(testContext(), []solution.PluginDependency{registryExecDep("^1.0.0")}, nil, VendorAllPluginsOptions{
+	result, err := VendorAllPlugins(testContext(), []solution.PluginDependency{registryGithubDep("^1.0.0")}, nil, VendorAllPluginsOptions{
 		CatalogResolver: newTestAliasResolver("myorg", "oci://ghcr.io/myorg"),
 		PluginFetcher:   mustPluginFetcher(t, remote),
 		Platform:        "linux/amd64",
@@ -334,13 +341,13 @@ func TestVendorAllPlugins_RegistryResolves(t *testing.T) {
 
 	assert.Equal(t, catalog.ArtifactQuery{
 		Kind:    catalog.ArtifactKindProvider,
-		Name:    "exec",
+		Name:    "github",
 		Version: "^1.0.0",
 		Source:  catalog.SourceSelector{Kind: catalog.SourceRemote, Remote: "ghcr.io/myorg"},
 	}, remote.findQueries[0])
 
 	assert.Equal(t, LockPlugin{
-		Name:       "exec",
+		Name:       "github",
 		Kind:       "provider",
 		Version:    "1.2.3",
 		Constraint: "^1.0.0",
@@ -357,7 +364,7 @@ func TestVendorAllPlugins_RegistryResolves(t *testing.T) {
 
 func TestVendorAllPlugins_VerifySignature(t *testing.T) {
 	t.Parallel()
-	const imageRef = "ghcr.io/myorg/providers/exec@sha256:manifest-myorg"
+	const imageRef = "ghcr.io/myorg/providers/github@sha256:manifest-myorg"
 	sigErr := errors.New("untrusted signer")
 
 	tests := []struct {
@@ -413,12 +420,12 @@ func TestVendorAllPlugins_VerifySignature(t *testing.T) {
 			var gotRefs []string
 			verify := func(ctx context.Context, kind catalog.ArtifactKind, artName, ref string) (*LockPluginSignature, error) {
 				assert.Equal(t, catalog.ArtifactKindProvider, kind)
-				assert.Equal(t, "exec", artName)
+				assert.Equal(t, "github", artName)
 				gotRefs = append(gotRefs, ref)
 				return tt.verify(ctx, kind, artName, ref)
 			}
 
-			result, err := VendorAllPlugins(testContext(), []solution.PluginDependency{registryExecDep("^1.0.0")}, nil, VendorAllPluginsOptions{
+			result, err := VendorAllPlugins(testContext(), []solution.PluginDependency{registryGithubDep("^1.0.0")}, nil, VendorAllPluginsOptions{
 				CatalogResolver: newTestAliasResolver("myorg", "oci://ghcr.io/myorg"),
 				PluginFetcher:   mustPluginFetcher(t, remote),
 				Platform:        "linux/amd64",
@@ -444,9 +451,10 @@ func TestVendorAllPlugins_VerifySignature_UsesDeclaredArtifactNameNotRemote(t *t
 	// verifier callback must still receive the declared artifact name ("entra")
 	// and kind ("auth-handler"), never the local alias or remote-supplied name.
 	remote := &fakeCatalogSource{
-		name:         "myorg",
-		platforms:    nil,
-		digestByPlat: map[string]string{"linux/amd64": "sha256:entra-bin"},
+		name:              "myorg",
+		allowNameMismatch: true,
+		platforms:         nil,
+		digestByPlat:      map[string]string{"linux/amd64": "sha256:entra-bin"},
 		findInfo: catalog.ArtifactInfo{
 			Reference: catalog.Reference{
 				Kind:    catalog.ArtifactKindAuthHandler,
@@ -497,9 +505,9 @@ func TestVendorAllPlugins_VerifySignature_UsesDeclaredArtifactNameNotRemote(t *t
 
 func TestVendorAllPlugins_RegistryMixedCaseAlias(t *testing.T) {
 	t.Parallel()
-	remote := newFakeRemoteSource("MyOrg", "ghcr.io/myorg", "exec", "1.2.3")
+	remote := newFakeRemoteSource("MyOrg", "ghcr.io/myorg", "github", "1.2.3")
 
-	result, err := VendorAllPlugins(testContext(), []solution.PluginDependency{registryExecDep("^1.0.0")}, nil, VendorAllPluginsOptions{
+	result, err := VendorAllPlugins(testContext(), []solution.PluginDependency{registryGithubDep("^1.0.0")}, nil, VendorAllPluginsOptions{
 		CatalogResolver: newTestAliasResolver("MyOrg", "oci://ghcr.io/myorg"),
 		PluginFetcher:   mustPluginFetcher(t, remote),
 		Platform:        "linux/amd64",
@@ -555,7 +563,7 @@ func TestVendorAllPlugins_RegistryErrors(t *testing.T) {
 			name:     "registry not configured even when locked",
 			resolver: newTestAliasResolver("myorg", "oci://ghcr.io/other"),
 			existingLock: &LockFile{Plugins: []LockPlugin{
-				lockedExec("1.1.0", &LockPluginSource{Registry: "ghcr.io/myorg"}),
+				lockedGithub("1.1.0", &LockPluginSource{Registry: "ghcr.io/myorg"}),
 			}},
 			wantErr: "does not match any configured catalog",
 		},
@@ -567,7 +575,7 @@ func TestVendorAllPlugins_RegistryErrors(t *testing.T) {
 			if alias == "" {
 				alias = "myorg"
 			}
-			remote := newFakeRemoteSource(alias, "ghcr.io/myorg", "exec", "1.2.3")
+			remote := newFakeRemoteSource(alias, "ghcr.io/myorg", "github", "1.2.3")
 			remote.findErr = tt.findErr
 
 			opts := VendorAllPluginsOptions{
@@ -578,7 +586,7 @@ func TestVendorAllPlugins_RegistryErrors(t *testing.T) {
 				opts.PluginFetcher = mustPluginFetcher(t, remote)
 			}
 
-			_, err := VendorAllPlugins(testContext(), []solution.PluginDependency{registryExecDep("^1.0.0")}, tt.existingLock, opts)
+			_, err := VendorAllPlugins(testContext(), []solution.PluginDependency{registryGithubDep("^1.0.0")}, tt.existingLock, opts)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.wantErr)
 			assert.Equal(t, tt.wantFind, remote.findCalls)
@@ -588,14 +596,14 @@ func TestVendorAllPlugins_RegistryErrors(t *testing.T) {
 
 func TestVendorAllPlugins_RegistryLockReplay(t *testing.T) {
 	t.Parallel()
-	const lockedImageRef = "ghcr.io/myorg/providers/exec@sha256:manifest-1.1.0"
+	const lockedImageRef = "ghcr.io/myorg/providers/github@sha256:manifest-1.1.0"
 	signerA := &LockPluginSignature{Issuer: "https://issuer.example", Identity: "signer-a"}
 	signerB := &LockPluginSignature{Issuer: "https://issuer.example", Identity: "signer-b"}
 	sigErr := errors.New("signer-a is not trusted by active policy")
 
 	multiLocked := func(version string, source *LockPluginSource, sig *LockPluginSignature) LockPlugin {
 		return LockPlugin{
-			Name:       "exec",
+			Name:       "github",
 			Kind:       "provider",
 			Version:    version,
 			Constraint: "^1.0.0",
@@ -641,7 +649,7 @@ func TestVendorAllPlugins_RegistryLockReplay(t *testing.T) {
 			}},
 			constraint: "^1.0",
 			verifySig: func(_ context.Context, kind catalog.ArtifactKind, name, imageRef string) (*LockPluginSignature, error) {
-				if kind != catalog.ArtifactKindProvider || name != "exec" || imageRef != lockedImageRef {
+				if kind != catalog.ArtifactKindProvider || name != "github" || imageRef != lockedImageRef {
 					return nil, errors.New("unexpected args: " + string(kind) + "/" + name + "/" + imageRef)
 				}
 				return signerB, nil
@@ -659,7 +667,7 @@ func TestVendorAllPlugins_RegistryLockReplay(t *testing.T) {
 			}},
 			constraint: "^1.0",
 			verifySig: func(_ context.Context, kind catalog.ArtifactKind, name, imageRef string) (*LockPluginSignature, error) {
-				if kind != catalog.ArtifactKindProvider || name != "exec" || imageRef != lockedImageRef {
+				if kind != catalog.ArtifactKindProvider || name != "github" || imageRef != lockedImageRef {
 					return nil, errors.New("unexpected args: " + string(kind) + "/" + name + "/" + imageRef)
 				}
 				return signerA, nil
@@ -718,7 +726,7 @@ func TestVendorAllPlugins_RegistryLockReplay(t *testing.T) {
 		{
 			name: "stale pinned version is re-resolved",
 			lock: &LockFile{Plugins: []LockPlugin{
-				lockedExec("0.9.0", &LockPluginSource{Registry: "ghcr.io/myorg"}),
+				lockedGithub("0.9.0", &LockPluginSource{Registry: "ghcr.io/myorg"}),
 			}},
 			constraint:  "^1.0.0",
 			wantVersion: "1.2.3",
@@ -729,7 +737,7 @@ func TestVendorAllPlugins_RegistryLockReplay(t *testing.T) {
 		{
 			name: "short-name entry with same name is not replayed",
 			lock: &LockFile{Plugins: []LockPlugin{
-				lockedExec("1.1.0", nil),
+				lockedGithub("1.1.0", nil),
 			}},
 			constraint:  "^1.0.0",
 			wantVersion: "1.2.3",
@@ -740,7 +748,7 @@ func TestVendorAllPlugins_RegistryLockReplay(t *testing.T) {
 		{
 			name: "entry from a different registry is not replayed",
 			lock: &LockFile{Plugins: []LockPlugin{
-				lockedExec("1.1.0", &LockPluginSource{Registry: "ghcr.io/other"}),
+				lockedGithub("1.1.0", &LockPluginSource{Registry: "ghcr.io/other"}),
 			}},
 			constraint:  "^1.0.0",
 			wantVersion: "1.2.3",
@@ -756,7 +764,7 @@ func TestVendorAllPlugins_RegistryLockReplay(t *testing.T) {
 			remote.byVersion = map[string]fakeVersionEntry{
 				"1.1.0": {
 					info: catalog.ArtifactInfo{
-						Reference:      catalog.Reference{Kind: catalog.ArtifactKindProvider, Name: "exec", Version: semver.MustParse("1.1.0")},
+						Reference:      catalog.Reference{Kind: catalog.ArtifactKindProvider, Name: "github", Version: semver.MustParse("1.1.0")},
 						Catalog:        "myorg",
 						Canonical:      "ghcr.io/myorg",
 						Digest:         "sha256:manifest-1.1.0",
@@ -774,7 +782,7 @@ func TestVendorAllPlugins_RegistryLockReplay(t *testing.T) {
 				tt.mutateRemote(remote)
 			}
 
-			result, err := VendorAllPlugins(testContext(), []solution.PluginDependency{registryExecDep(tt.constraint)}, tt.lock, VendorAllPluginsOptions{
+			result, err := VendorAllPlugins(testContext(), []solution.PluginDependency{registryGithubDep(tt.constraint)}, tt.lock, VendorAllPluginsOptions{
 				CatalogResolver: newTestAliasResolver("myorg", "oci://ghcr.io/myorg"),
 				PluginFetcher:   mustPluginFetcher(t, remote),
 				Platform:        "linux/amd64",
@@ -806,10 +814,10 @@ func TestVendorAllPlugins_BuiltResolvesAndNeverReplays(t *testing.T) {
 	local := newFakeLocal()
 	remote := newFakeRemote()
 	lock := &LockFile{Plugins: []LockPlugin{
-		lockedExec("1.2.3", &LockPluginSource{Built: true}),
+		lockedGithub("1.2.3", &LockPluginSource{Built: true}),
 	}}
 
-	result, err := VendorAllPlugins(testContext(), []solution.PluginDependency{builtExecDep()}, lock, VendorAllPluginsOptions{
+	result, err := VendorAllPlugins(testContext(), []solution.PluginDependency{builtGithubDep()}, lock, VendorAllPluginsOptions{
 		CatalogResolver: newTestAliasResolver("myorg", "oci://ghcr.io/myorg"),
 		PluginFetcher:   mustPluginFetcher(t, local, remote),
 		Platform:        "linux/amd64",
@@ -821,7 +829,7 @@ func TestVendorAllPlugins_BuiltResolvesAndNeverReplays(t *testing.T) {
 	assert.Zero(t, remote.findCalls, "built entry must not query remote catalogs")
 	assert.Equal(t, catalog.ArtifactQuery{
 		Kind:    catalog.ArtifactKindProvider,
-		Name:    "exec",
+		Name:    "github",
 		Version: "^1.0.0",
 		Source:  catalog.SourceSelector{Kind: catalog.SourceBuilt},
 	}, local.findQueries[0])
@@ -836,7 +844,7 @@ func TestVendorAllPlugins_BuiltErrors(t *testing.T) {
 
 	t.Run("nil plugin fetcher", func(t *testing.T) {
 		t.Parallel()
-		_, err := VendorAllPlugins(testContext(), []solution.PluginDependency{builtExecDep()}, nil, VendorAllPluginsOptions{
+		_, err := VendorAllPlugins(testContext(), []solution.PluginDependency{builtGithubDep()}, nil, VendorAllPluginsOptions{
 			Platform: "linux/amd64",
 		})
 		require.ErrorContains(t, err, "no plugin fetcher configured")
@@ -845,7 +853,7 @@ func TestVendorAllPlugins_BuiltErrors(t *testing.T) {
 	t.Run("local catalog not configured", func(t *testing.T) {
 		t.Parallel()
 		remote := newFakeRemote()
-		_, err := VendorAllPlugins(testContext(), []solution.PluginDependency{builtExecDep()}, nil, VendorAllPluginsOptions{
+		_, err := VendorAllPlugins(testContext(), []solution.PluginDependency{builtGithubDep()}, nil, VendorAllPluginsOptions{
 			PluginFetcher: mustPluginFetcher(t, remote),
 			Platform:      "linux/amd64",
 		})
@@ -926,13 +934,13 @@ func TestVendorAllPlugins_ShortNameLocalBuildShadowsLockAndRemotes(t *testing.T)
 
 	local := newFakeLocal()
 	local.digestByPlat["linux/amd64"] = "sha256:local-built-digest"
-	remote := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "exec", "1.9.0")
+	remote := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "github", "1.9.0")
 
 	// Even with a remote lock entry that satisfies ^1.0.0, a local build in
 	// "local" shadows both the lock and remote catalogs.
 	existingLock := &LockFile{Plugins: []LockPlugin{
 		{
-			Name:              "exec",
+			Name:              "github",
 			Kind:              "provider",
 			Version:           "1.5.0",
 			Constraint:        "^1.0.0",
@@ -942,7 +950,7 @@ func TestVendorAllPlugins_ShortNameLocalBuildShadowsLockAndRemotes(t *testing.T)
 		},
 	}}
 
-	result, err := VendorAllPlugins(testContext(), []solution.PluginDependency{shortExecDep()}, existingLock, VendorAllPluginsOptions{
+	result, err := VendorAllPlugins(testContext(), []solution.PluginDependency{shortGithubDep()}, existingLock, VendorAllPluginsOptions{
 		CatalogResolver: newTestAliasResolver("official", "oci://ghcr.io/oakwood-commons"),
 		PluginFetcher:   mustPluginFetcher(t, local, remote),
 		Platform:        "linux/amd64",
@@ -965,10 +973,10 @@ func TestVendorAllPlugins_ShortNameLocalCorruptFailsClosed(t *testing.T) {
 		name:    catalog.LocalCatalogName,
 		findErr: errors.New("corrupt local OCI index"),
 	}
-	remote := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "exec", "1.2.3")
+	remote := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "github", "1.2.3")
 	existingLock := &LockFile{Plugins: []LockPlugin{
 		{
-			Name:              "exec",
+			Name:              "github",
 			Kind:              "provider",
 			Version:           "1.2.3",
 			Constraint:        "^1.0.0",
@@ -978,7 +986,7 @@ func TestVendorAllPlugins_ShortNameLocalCorruptFailsClosed(t *testing.T) {
 		},
 	}}
 
-	_, err := VendorAllPlugins(testContext(), []solution.PluginDependency{shortExecDep()}, existingLock, VendorAllPluginsOptions{
+	_, err := VendorAllPlugins(testContext(), []solution.PluginDependency{shortGithubDep()}, existingLock, VendorAllPluginsOptions{
 		CatalogResolver: newTestAliasResolver("official", "oci://ghcr.io/oakwood-commons"),
 		PluginFetcher:   mustPluginFetcher(t, local, remote),
 		Platform:        "linux/amd64",
@@ -991,9 +999,9 @@ func TestVendorAllPlugins_ShortNameWithoutLocalConfigured(t *testing.T) {
 	t.Parallel()
 
 	// PluginFetcher configured with remotes only (no "local" source, e.g. WithoutLocalBuilds).
-	official := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "exec", "1.2.3")
+	official := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "github", "1.2.3")
 
-	result, err := VendorAllPlugins(testContext(), []solution.PluginDependency{shortExecDep()}, nil, VendorAllPluginsOptions{
+	result, err := VendorAllPlugins(testContext(), []solution.PluginDependency{shortGithubDep()}, nil, VendorAllPluginsOptions{
 		CatalogResolver: newTestAliasResolver("official", "oci://ghcr.io/oakwood-commons"),
 		PluginFetcher:   mustPluginFetcher(t, official),
 		Platform:        "linux/amd64",
@@ -1008,7 +1016,7 @@ func TestVendorAllPlugins_ShortNameErrorsAndEdgeCases(t *testing.T) {
 
 	t.Run("nil plugin fetcher", func(t *testing.T) {
 		t.Parallel()
-		_, err := VendorAllPlugins(testContext(), []solution.PluginDependency{shortExecDep()}, nil, VendorAllPluginsOptions{
+		_, err := VendorAllPlugins(testContext(), []solution.PluginDependency{shortGithubDep()}, nil, VendorAllPluginsOptions{
 			Platform: "linux/amd64",
 		})
 		require.ErrorContains(t, err, "no plugin fetcher configured")
@@ -1016,9 +1024,9 @@ func TestVendorAllPlugins_ShortNameErrorsAndEdgeCases(t *testing.T) {
 
 	t.Run("not found in any catalog", func(t *testing.T) {
 		t.Parallel()
-		local := notFoundInCatalog(catalog.LocalCatalogName, "exec")
-		official := notFoundInCatalog("official", "exec")
-		_, err := VendorAllPlugins(testContext(), []solution.PluginDependency{shortExecDep()}, nil, VendorAllPluginsOptions{
+		local := notFoundInCatalog(catalog.LocalCatalogName, "github")
+		official := notFoundInCatalog("official", "github")
+		_, err := VendorAllPlugins(testContext(), []solution.PluginDependency{shortGithubDep()}, nil, VendorAllPluginsOptions{
 			CatalogResolver: newTestAliasResolver("official", "oci://ghcr.io/oakwood-commons"),
 			PluginFetcher:   mustPluginFetcher(t, local, official),
 			Platform:        "linux/amd64",
@@ -1029,11 +1037,11 @@ func TestVendorAllPlugins_ShortNameErrorsAndEdgeCases(t *testing.T) {
 	t.Run("ambiguous artifact error surfaces", func(t *testing.T) {
 		t.Parallel()
 		ambiguous := &catalog.AmbiguousArtifactError{
-			Query: catalog.ArtifactQuery{Kind: catalog.ArtifactKindProvider, Name: "exec"},
+			Query: catalog.ArtifactQuery{Kind: catalog.ArtifactKindProvider, Name: "github"},
 		}
-		local := notFoundInCatalog(catalog.LocalCatalogName, "exec")
+		local := notFoundInCatalog(catalog.LocalCatalogName, "github")
 		official := &fakeCatalogSource{name: "official", findErr: ambiguous}
-		_, err := VendorAllPlugins(testContext(), []solution.PluginDependency{shortExecDep()}, nil, VendorAllPluginsOptions{
+		_, err := VendorAllPlugins(testContext(), []solution.PluginDependency{shortGithubDep()}, nil, VendorAllPluginsOptions{
 			CatalogResolver: newTestAliasResolver("official", "oci://ghcr.io/oakwood-commons"),
 			PluginFetcher:   mustPluginFetcher(t, local, official),
 			Platform:        "linux/amd64",
@@ -1043,10 +1051,10 @@ func TestVendorAllPlugins_ShortNameErrorsAndEdgeCases(t *testing.T) {
 
 	t.Run("nil catalog resolver skips short-name lock replay and re-resolves", func(t *testing.T) {
 		t.Parallel()
-		local := notFoundInCatalog(catalog.LocalCatalogName, "exec")
-		official := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "exec", "1.2.3")
+		local := notFoundInCatalog(catalog.LocalCatalogName, "github")
+		official := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "github", "1.2.3")
 		lock := &LockFile{Plugins: []LockPlugin{{
-			Name:              "exec",
+			Name:              "github",
 			Kind:              "provider",
 			Version:           "1.1.0",
 			Constraint:        "^1.0.0",
@@ -1054,7 +1062,7 @@ func TestVendorAllPlugins_ShortNameErrorsAndEdgeCases(t *testing.T) {
 			ResolvedFrom:      "official",
 			ResolvedCanonical: "ghcr.io/oakwood-commons",
 		}}}
-		res, err := VendorAllPlugins(testContext(), []solution.PluginDependency{shortExecDep()}, lock, VendorAllPluginsOptions{
+		res, err := VendorAllPlugins(testContext(), []solution.PluginDependency{shortGithubDep()}, lock, VendorAllPluginsOptions{
 			CatalogResolver: nil,
 			PluginFetcher:   mustPluginFetcher(t, local, official),
 			Platform:        "linux/amd64",
@@ -1066,17 +1074,17 @@ func TestVendorAllPlugins_ShortNameErrorsAndEdgeCases(t *testing.T) {
 
 	t.Run("missing resolved version or catalog name in finishResolveDependency", func(t *testing.T) {
 		t.Parallel()
-		noVer := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "exec", "1.2.3")
+		noVer := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "github", "1.2.3")
 		noVer.findInfo.Reference.Version = nil
-		_, err := VendorAllPlugins(testContext(), []solution.PluginDependency{shortExecDep()}, nil, VendorAllPluginsOptions{
+		_, err := VendorAllPlugins(testContext(), []solution.PluginDependency{shortGithubDep()}, nil, VendorAllPluginsOptions{
 			PluginFetcher: mustPluginFetcher(t, noVer),
 			Platform:      "linux/amd64",
 		})
 		require.ErrorContains(t, err, "catalog returned no resolved version")
 
-		noCat := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "exec", "1.2.3")
+		noCat := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "github", "1.2.3")
 		noCat.findInfo.Catalog = ""
-		_, err = VendorAllPlugins(testContext(), []solution.PluginDependency{shortExecDep()}, nil, VendorAllPluginsOptions{
+		_, err = VendorAllPlugins(testContext(), []solution.PluginDependency{shortGithubDep()}, nil, VendorAllPluginsOptions{
 			PluginFetcher: mustPluginFetcher(t, noCat),
 			Platform:      "linux/amd64",
 		})
@@ -1087,14 +1095,14 @@ func TestVendorAllPlugins_ShortNameErrorsAndEdgeCases(t *testing.T) {
 func TestVendorAllPlugins_ShortNameLockReplay(t *testing.T) {
 	t.Parallel()
 
-	const lockedImageRef = "ghcr.io/oakwood-commons/providers/exec@sha256:manifest-official-1.1.0"
+	const lockedImageRef = "ghcr.io/oakwood-commons/providers/github@sha256:manifest-official-1.1.0"
 	signerA := &LockPluginSignature{Issuer: "https://token.actions.githubusercontent.com", Identity: "signer-a"}
 	signerB := &LockPluginSignature{Issuer: "https://token.actions.githubusercontent.com", Identity: "signer-b"}
 	sigErr := errors.New("signer-a is not trusted by active policy")
 
 	remoteLockEntry := func(version, canonical string, s *LockPluginSignature) LockPlugin {
 		return LockPlugin{
-			Name:       "exec",
+			Name:       "github",
 			Kind:       "provider",
 			Version:    version,
 			Constraint: "^1.0.0",
@@ -1149,7 +1157,7 @@ func TestVendorAllPlugins_ShortNameLockReplay(t *testing.T) {
 			name: "never replays local built lock entry",
 			existingLock: &LockFile{Plugins: []LockPlugin{
 				{
-					Name:         "exec",
+					Name:         "github",
 					Kind:         "provider",
 					Version:      "1.1.0",
 					Constraint:   "^1.0.0",
@@ -1171,7 +1179,7 @@ func TestVendorAllPlugins_ShortNameLockReplay(t *testing.T) {
 			}},
 			resolver: newTestAliasResolver("official", "oci://ghcr.io/oakwood-commons"),
 			verifySig: func(_ context.Context, kind catalog.ArtifactKind, name, imageRef string) (*LockPluginSignature, error) {
-				if kind != catalog.ArtifactKindProvider || name != "exec" || imageRef != lockedImageRef {
+				if kind != catalog.ArtifactKindProvider || name != "github" || imageRef != lockedImageRef {
 					return nil, errors.New("unexpected args: " + string(kind) + "/" + name + "/" + imageRef)
 				}
 				return signerB, nil
@@ -1190,7 +1198,7 @@ func TestVendorAllPlugins_ShortNameLockReplay(t *testing.T) {
 			}},
 			resolver: newTestAliasResolver("official", "oci://ghcr.io/oakwood-commons"),
 			verifySig: func(_ context.Context, kind catalog.ArtifactKind, name, imageRef string) (*LockPluginSignature, error) {
-				if kind != catalog.ArtifactKindProvider || name != "exec" || imageRef != lockedImageRef {
+				if kind != catalog.ArtifactKindProvider || name != "github" || imageRef != lockedImageRef {
 					return nil, errors.New("unexpected args: " + string(kind) + "/" + name + "/" + imageRef)
 				}
 				return signerA, nil
@@ -1234,12 +1242,12 @@ func TestVendorAllPlugins_ShortNameLockReplay(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			local := notFoundInCatalog(catalog.LocalCatalogName, "exec")
-			official := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "exec", "1.2.3")
+			local := notFoundInCatalog(catalog.LocalCatalogName, "github")
+			official := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "github", "1.2.3")
 			official.byVersion = map[string]fakeVersionEntry{
 				"1.1.0": {
 					info: catalog.ArtifactInfo{
-						Reference:      catalog.Reference{Kind: catalog.ArtifactKindProvider, Name: "exec", Version: semver.MustParse("1.1.0")},
+						Reference:      catalog.Reference{Kind: catalog.ArtifactKindProvider, Name: "github", Version: semver.MustParse("1.1.0")},
 						Catalog:        "official",
 						Canonical:      "ghcr.io/oakwood-commons",
 						Digest:         "sha256:manifest-official-1.1.0",
@@ -1254,7 +1262,7 @@ func TestVendorAllPlugins_ShortNameLockReplay(t *testing.T) {
 				},
 			}
 
-			result, err := VendorAllPlugins(testContext(), []solution.PluginDependency{shortExecDep()}, tt.existingLock, VendorAllPluginsOptions{
+			result, err := VendorAllPlugins(testContext(), []solution.PluginDependency{shortGithubDep()}, tt.existingLock, VendorAllPluginsOptions{
 				CatalogResolver: tt.resolver,
 				PluginFetcher:   mustPluginFetcher(t, local, official),
 				Platform:        "linux/amd64",
@@ -1285,13 +1293,13 @@ func TestVendorAllPlugins_ShortNameBoundCatalog(t *testing.T) {
 	t.Parallel()
 
 	boundDep := func() solution.PluginDependency {
-		dep := shortExecDep()
+		dep := shortGithubDep()
 		dep.Catalog = "official"
 		return dep
 	}
 	lockFrom := func(alias, canonical string) *LockFile {
 		return &LockFile{Plugins: []LockPlugin{{
-			Name:              "exec",
+			Name:              "github",
 			Kind:              "provider",
 			Version:           "1.1.0",
 			Constraint:        "^1.0.0",
@@ -1341,10 +1349,10 @@ func TestVendorAllPlugins_ShortNameBoundCatalog(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			local := newFakeLocal()
-			corp := newFakeRemoteSource("corp", "ghcr.io/corp", "exec", "1.9.0")
-			official := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "exec", "1.2.3")
+			corp := newFakeRemoteSource("corp", "ghcr.io/corp", "github", "1.9.0")
+			official := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "github", "1.2.3")
 			if tt.officialMiss {
-				official = notFoundInCatalog("official", "exec")
+				official = notFoundInCatalog("official", "github")
 			}
 
 			result, err := VendorAllPlugins(testContext(), []solution.PluginDependency{boundDep()}, tt.lock, VendorAllPluginsOptions{
@@ -1632,7 +1640,7 @@ func TestVendorAllPlugins_LockReplayReverifyEdgeCases(t *testing.T) {
 		remote.digestByPlat = map[string]string{"linux/amd64": "sha256:single"}
 		remote.findInfo.Reference.Version = semver.MustParse("1.1.0")
 		lock := &LockFile{Plugins: []LockPlugin{{
-			Name:              "exec",
+			Name:              "github",
 			Kind:              "provider",
 			Version:           "1.1.0",
 			Constraint:        "^1.0.0",
@@ -1643,7 +1651,7 @@ func TestVendorAllPlugins_LockReplayReverifyEdgeCases(t *testing.T) {
 			Signature:         &LockPluginSignature{Issuer: "https://issuer.example", Identity: "old"},
 		}}}
 		wantSig := &LockPluginSignature{Issuer: "https://issuer.example", Identity: "verified"}
-		res, err := VendorAllPlugins(testContext(), []solution.PluginDependency{registryExecDep("^1.0.0")}, lock, VendorAllPluginsOptions{
+		res, err := VendorAllPlugins(testContext(), []solution.PluginDependency{registryGithubDep("^1.0.0")}, lock, VendorAllPluginsOptions{
 			CatalogResolver: newTestAliasResolver("myorg", "oci://ghcr.io/myorg"),
 			PluginFetcher:   mustPluginFetcher(t, remote),
 			Platform:        "linux/amd64",
@@ -1661,9 +1669,9 @@ func TestVendorAllPlugins_LockReplayReverifyEdgeCases(t *testing.T) {
 	t.Run("nil plugin fetcher fails closed when reverifying registry lock entry", func(t *testing.T) {
 		t.Parallel()
 		lock := &LockFile{Plugins: []LockPlugin{
-			lockedExec("1.1.0", &LockPluginSource{Registry: "ghcr.io/myorg"}),
+			lockedGithub("1.1.0", &LockPluginSource{Registry: "ghcr.io/myorg"}),
 		}}
-		_, err := VendorAllPlugins(testContext(), []solution.PluginDependency{registryExecDep("^1.0.0")}, lock, VendorAllPluginsOptions{
+		_, err := VendorAllPlugins(testContext(), []solution.PluginDependency{registryGithubDep("^1.0.0")}, lock, VendorAllPluginsOptions{
 			CatalogResolver: newTestAliasResolver("myorg", "oci://ghcr.io/myorg"),
 			Platform:        "linux/amd64",
 			VerifySignature: func(context.Context, catalog.ArtifactKind, string, string) (*LockPluginSignature, error) {
@@ -1675,11 +1683,11 @@ func TestVendorAllPlugins_LockReplayReverifyEdgeCases(t *testing.T) {
 
 	t.Run("missing locked version in catalog fails closed during reverification", func(t *testing.T) {
 		t.Parallel()
-		remote := notFoundInCatalog("myorg", "exec")
+		remote := notFoundInCatalog("myorg", "github")
 		lock := &LockFile{Plugins: []LockPlugin{
-			lockedExec("1.1.0", &LockPluginSource{Registry: "ghcr.io/myorg"}),
+			lockedGithub("1.1.0", &LockPluginSource{Registry: "ghcr.io/myorg"}),
 		}}
-		_, err := VendorAllPlugins(testContext(), []solution.PluginDependency{registryExecDep("^1.0.0")}, lock, VendorAllPluginsOptions{
+		_, err := VendorAllPlugins(testContext(), []solution.PluginDependency{registryGithubDep("^1.0.0")}, lock, VendorAllPluginsOptions{
 			CatalogResolver: newTestAliasResolver("myorg", "oci://ghcr.io/myorg"),
 			PluginFetcher:   mustPluginFetcher(t, remote),
 			Platform:        "linux/amd64",
@@ -1694,9 +1702,9 @@ func TestVendorAllPlugins_LockReplayReverifyEdgeCases(t *testing.T) {
 		t.Parallel()
 		remote := newFakeRemote() // returns 1.2.3 even when 1.1.0 is queried
 		lock := &LockFile{Plugins: []LockPlugin{
-			lockedExec("1.1.0", &LockPluginSource{Registry: "ghcr.io/myorg"}),
+			lockedGithub("1.1.0", &LockPluginSource{Registry: "ghcr.io/myorg"}),
 		}}
-		_, err := VendorAllPlugins(testContext(), []solution.PluginDependency{registryExecDep("^1.0.0")}, lock, VendorAllPluginsOptions{
+		_, err := VendorAllPlugins(testContext(), []solution.PluginDependency{registryGithubDep("^1.0.0")}, lock, VendorAllPluginsOptions{
 			CatalogResolver: newTestAliasResolver("myorg", "oci://ghcr.io/myorg"),
 			PluginFetcher:   mustPluginFetcher(t, remote),
 			Platform:        "linux/amd64",
@@ -1710,7 +1718,7 @@ func TestVendorAllPlugins_LockReplayReverifyEdgeCases(t *testing.T) {
 
 func TestVendorAllPlugins_AllFormsSameNameRoundTrip(t *testing.T) {
 	t.Parallel()
-	deps := []solution.PluginDependency{registryExecDep("^1.0.0"), builtExecDep(), shortExecDep()}
+	deps := []solution.PluginDependency{registryGithubDep("^1.0.0"), builtGithubDep(), shortGithubDep()}
 	local := newFakeLocal()
 	remote := newFakeRemote()
 
@@ -1735,7 +1743,7 @@ func TestVendorAllPlugins_AllFormsSameNameRoundTrip(t *testing.T) {
 func TestVendorAllPlugins_EmptyPlatform(t *testing.T) {
 	t.Parallel()
 	remote, local := newFakeRemote(), newFakeLocal()
-	deps := []solution.PluginDependency{registryExecDep("^1.0.0"), builtExecDep(), shortExecDep()}
+	deps := []solution.PluginDependency{registryGithubDep("^1.0.0"), builtGithubDep(), shortGithubDep()}
 
 	_, err := VendorAllPlugins(testContext(), deps, nil, VendorAllPluginsOptions{
 		CatalogResolver: newTestAliasResolver("myorg", "oci://ghcr.io/myorg"),
@@ -1752,9 +1760,9 @@ func TestVendorAllPlugins_BuildPlatformNotPublished(t *testing.T) {
 		name string
 		dep  solution.PluginDependency
 	}{
-		{name: "registry", dep: registryExecDep("^1.0.0")},
-		{name: "built", dep: builtExecDep()},
-		{name: "short name", dep: shortExecDep()},
+		{name: "registry", dep: registryGithubDep("^1.0.0")},
+		{name: "built", dep: builtGithubDep()},
+		{name: "short name", dep: shortGithubDep()},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1775,12 +1783,12 @@ func TestVendorAllPlugins_SkipsBuiltinAndRespectsExplicitSource(t *testing.T) {
 	t.Parallel()
 
 	local := newFakeLocal()
-	remote := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "exec", "1.2.3")
+	remote := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "github", "1.2.3")
 
 	res, err := VendorAllPlugins(testContext(), []solution.PluginDependency{
 		{Name: "env", Kind: solution.PluginKindProvider, Version: "latest"},
 		{Name: "my-env", Kind: solution.PluginKindProvider, Source: &solution.PluginSource{Artifact: "env"}},
-		{Name: "exec", Kind: solution.PluginKindProvider, Version: "^1.0.0"},
+		{Name: "github", Kind: solution.PluginKindProvider, Version: "^1.0.0"},
 	}, nil, VendorAllPluginsOptions{
 		CatalogResolver: newTestAliasResolver("official", "oci://ghcr.io/oakwood-commons"),
 		PluginFetcher:   mustPluginFetcher(t, local, remote),
@@ -1788,14 +1796,17 @@ func TestVendorAllPlugins_SkipsBuiltinAndRespectsExplicitSource(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Len(t, res.ResolvedPlugins, 1)
-	assert.Equal(t, "exec", res.ResolvedPlugins[0].Name)
+	assert.Equal(t, "github", res.ResolvedPlugins[0].Name)
 	assert.Equal(t, "1.2.3", res.ResolvedPlugins[0].Version)
 
 	// Explicitly sourced built-in (Built: true) is NOT skipped as an unsourced built-in.
+	builtLocal := newFakeRemoteSource(catalog.LocalCatalogName, "", "env", "1.2.3")
+	builtLocal.findInfo.ManifestDigest = "sha256:local-manifest"
+	builtLocal.findInfo.ImageRef = ""
 	builtRes, err := VendorAllPlugins(testContext(), []solution.PluginDependency{
 		{Name: "env", Kind: solution.PluginKindProvider, Version: "^1.0.0", Source: &solution.PluginSource{Built: true}},
 	}, nil, VendorAllPluginsOptions{
-		PluginFetcher: mustPluginFetcher(t, local, remote),
+		PluginFetcher: mustPluginFetcher(t, builtLocal, remote),
 		Platform:      "linux/amd64",
 	})
 	require.NoError(t, err)
@@ -1811,9 +1822,9 @@ func TestLockSourceFor(t *testing.T) {
 		dep  solution.PluginDependency
 		want *LockPluginSource
 	}{
-		{name: "registry", dep: registryExecDep("^1.0.0"), want: &LockPluginSource{Registry: "ghcr.io/myorg"}},
-		{name: "built", dep: builtExecDep(), want: &LockPluginSource{Built: true}},
-		{name: "short name", dep: shortExecDep(), want: nil},
+		{name: "registry", dep: registryGithubDep("^1.0.0"), want: &LockPluginSource{Registry: "ghcr.io/myorg"}},
+		{name: "built", dep: builtGithubDep(), want: &LockPluginSource{Built: true}},
+		{name: "short name", dep: shortGithubDep(), want: nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1830,9 +1841,9 @@ func TestSelectorFor(t *testing.T) {
 		dep  solution.PluginDependency
 		want catalog.SourceSelector
 	}{
-		{name: "registry", dep: registryExecDep("^1.0.0"), want: catalog.SourceSelector{Kind: catalog.SourceRemote, Remote: "ghcr.io/myorg"}},
-		{name: "built", dep: builtExecDep(), want: catalog.SourceSelector{Kind: catalog.SourceBuilt}},
-		{name: "short name", dep: shortExecDep(), want: catalog.SourceSelector{Kind: catalog.SourceAny}},
+		{name: "registry", dep: registryGithubDep("^1.0.0"), want: catalog.SourceSelector{Kind: catalog.SourceRemote, Remote: "ghcr.io/myorg"}},
+		{name: "built", dep: builtGithubDep(), want: catalog.SourceSelector{Kind: catalog.SourceBuilt}},
+		{name: "short name", dep: shortGithubDep(), want: catalog.SourceSelector{Kind: catalog.SourceAny}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1843,15 +1854,15 @@ func TestSelectorFor(t *testing.T) {
 }
 
 func BenchmarkVendorAllPlugins_ShortNameRemote(b *testing.B) {
-	local := notFoundInCatalog(catalog.LocalCatalogName, "exec")
-	official := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "exec", "1.2.3")
+	local := notFoundInCatalog(catalog.LocalCatalogName, "github")
+	official := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "github", "1.2.3")
 	pf := mustPluginFetcher(b, local, official)
 	opts := VendorAllPluginsOptions{
 		CatalogResolver: newTestAliasResolver("official", "oci://ghcr.io/oakwood-commons"),
 		PluginFetcher:   pf,
 		Platform:        "linux/amd64",
 	}
-	deps := []solution.PluginDependency{shortExecDep()}
+	deps := []solution.PluginDependency{shortGithubDep()}
 	ctx := b.Context()
 
 	b.ReportAllocs()
@@ -1864,17 +1875,17 @@ func BenchmarkVendorAllPlugins_ShortNameRemote(b *testing.B) {
 }
 
 func BenchmarkVendorAllPlugins_ShortNameLockReplay(b *testing.B) {
-	local := notFoundInCatalog(catalog.LocalCatalogName, "exec")
-	official := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "exec", "1.2.3")
+	local := notFoundInCatalog(catalog.LocalCatalogName, "github")
+	official := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "github", "1.2.3")
 	pf := mustPluginFetcher(b, local, official)
 	opts := VendorAllPluginsOptions{
 		CatalogResolver: newTestAliasResolver("official", "oci://ghcr.io/oakwood-commons"),
 		PluginFetcher:   pf,
 		Platform:        "linux/amd64",
 	}
-	deps := []solution.PluginDependency{shortExecDep()}
+	deps := []solution.PluginDependency{shortGithubDep()}
 	lock := &LockFile{Plugins: []LockPlugin{{
-		Name:              "exec",
+		Name:              "github",
 		Kind:              "provider",
 		Version:           "1.2.3",
 		Constraint:        "^1.0.0",

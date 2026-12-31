@@ -14,10 +14,12 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/debugprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/directoryprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/envprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/execprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/fileprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/gitprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/gotmplprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/httpprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/identityprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/messageprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/metadataprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/parameterprovider"
@@ -67,6 +69,8 @@ func registerAllToRegistry(ctx context.Context, reg *provider.Registry) error {
 		directoryprovider.New(),
 		gitprovider.New(),
 		secretprovider.New(),
+		identityprovider.New(),
+		execprovider.New(),
 		// solution provider is registered bare (no runtime deps). At execution
 		// time, callers inject a loader and registry via context (preferred) or
 		// via Configure() (legacy fallback). See prepare.SolutionFromLoader() which
@@ -114,6 +118,8 @@ func ProviderNames() []string {
 		"directory",
 		"git",
 		"secret",
+		"identity",
+		"exec",
 		"solution",
 	}
 }

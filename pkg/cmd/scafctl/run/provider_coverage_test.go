@@ -121,7 +121,7 @@ func TestProviderOptions_Run_ExitCodes(t *testing.T) {
 			BinaryName:   "mycli",
 			IOStreams:    ioStreams,
 			CliParams:    cliParams,
-			ProviderName: "exec",
+			ProviderName: "hcl",
 		}
 		opts.Output = "json"
 
@@ -130,7 +130,7 @@ func TestProviderOptions_Run_ExitCodes(t *testing.T) {
 		assert.Equal(t, exitcode.CatalogError, exitcode.GetCode(err))
 		assert.Contains(t, err.Error(), "unreachable")
 		assert.Contains(t, err.Error(), "mycli plugins install")
-		assert.NotContains(t, err.Error(), `provider "exec" not found`)
+		assert.NotContains(t, err.Error(), `provider "hcl" not found`)
 	})
 
 	t.Run("invalid signature policy during official provider fetch exits ConfigError", func(t *testing.T) {
@@ -147,7 +147,7 @@ func TestProviderOptions_Run_ExitCodes(t *testing.T) {
 		opts := &ProviderOptions{
 			IOStreams:    terminal.NewIOStreams(nil, nil, nil, false),
 			CliParams:    settings.NewCliParams(),
-			ProviderName: "exec",
+			ProviderName: "hcl",
 		}
 		opts.Output = "json"
 
@@ -160,9 +160,9 @@ func TestProviderOptions_Run_ExitCodes(t *testing.T) {
 		cacheRoot := t.TempDir()
 		t.Setenv("XDG_CACHE_HOME", cacheRoot)
 
-		// Pre-populate warm plugin cache for "exec" under mycli's cache directory.
+		// Pre-populate warm plugin cache for "hcl" under mycli's cache directory.
 		c := plugin.NewCache(filepath.Join(cacheRoot, "mycli", "plugins"))
-		_, err := c.Put("exec", "1.0.0", plugin.CurrentPlatform(), []byte("not-a-valid-plugin-binary"))
+		_, err := c.Put("hcl", "1.0.0", plugin.CurrentPlatform(), []byte("not-a-valid-plugin-binary"))
 		require.NoError(t, err)
 
 		unreachSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -198,7 +198,7 @@ func TestProviderOptions_Run_ExitCodes(t *testing.T) {
 			BinaryName:   "mycli",
 			IOStreams:    ioStreams,
 			CliParams:    cliParams,
-			ProviderName: "exec",
+			ProviderName: "hcl",
 		}
 		opts.Output = "json"
 
@@ -856,10 +856,10 @@ func TestProviderOptions_Run_VersionPinnedAndThirdPartyFetcherConvergence(t *tes
 	t.Cleanup(srv.Close)
 	host := strings.TrimPrefix(srv.URL, "https://")
 
-	// Publish two versions of an official provider ("exec") and a third-party
+	// Publish two versions of an official provider ("hcl") and a third-party
 	// provider ("acme-echo") to the OCI registry.
-	publishTestPluginToRegistry(t, host, "official-cat", "exec", "0.4.0", binBytes)
-	publishTestPluginToRegistry(t, host, "official-cat", "exec", "0.5.0", binBytes)
+	publishTestPluginToRegistry(t, host, "official-cat", "hcl", "0.4.0", binBytes)
+	publishTestPluginToRegistry(t, host, "official-cat", "hcl", "0.5.0", binBytes)
 	publishTestPluginToRegistry(t, host, "third-party-cat", "acme-echo", "1.2.0", binBytes)
 
 	t.Run("version-pinned official provider auto-fetches missing version and isolates mycli cache", func(t *testing.T) {
@@ -889,11 +889,11 @@ func TestProviderOptions_Run_VersionPinnedAndThirdPartyFetcherConvergence(t *tes
 		// Pre-populate 0.4.0 in mycli's cache, then request 0.5.0 via --plugin-version:
 		// must skip 0.4.0 and auto-fetch 0.5.0 from the catalog.
 		mycliCache := plugin.NewCache(filepath.Join(cacheHome, "mycli", "plugins"))
-		_, err := mycliCache.Put("exec", "0.4.0", plugin.CurrentPlatform(), binBytes)
+		_, err := mycliCache.Put("hcl", "0.4.0", plugin.CurrentPlatform(), binBytes)
 		require.NoError(t, err)
 
 		cmd := CommandProvider(cliParams, ioStreams, "mycli/run")
-		cmd.SetArgs([]string{"exec", "--plugin-version", "0.5.0", "message=pinned"})
+		cmd.SetArgs([]string{"hcl", "--plugin-version", "0.5.0", "message=pinned"})
 		require.NoError(t, cmd.ExecuteContext(ctx))
 
 		var parsed map[string]any
@@ -903,7 +903,7 @@ func TestProviderOptions_Run_VersionPinnedAndThirdPartyFetcherConvergence(t *tes
 		assert.Equal(t, "0.5.0", data["version"])
 
 		// Verify 0.5.0 was cached under mycli/plugins and warm-cache run works.
-		_, has050 := mycliCache.Get("exec", "0.5.0", plugin.CurrentPlatform(), "")
+		_, has050 := mycliCache.Get("hcl", "0.5.0", plugin.CurrentPlatform(), "")
 		assert.False(t, has050, "catalog-fetched binary should be stored under registry-hash subdir, not flat")
 		cachedList, err := mycliCache.List()
 		require.NoError(t, err)
@@ -915,7 +915,7 @@ func TestProviderOptions_Run_VersionPinnedAndThirdPartyFetcherConvergence(t *tes
 			BinaryName:    "mycli",
 			IOStreams:     ioStreams,
 			CliParams:     cliParams,
-			ProviderName:  "exec",
+			ProviderName:  "hcl",
 			PluginVersion: "0.5.0",
 			InputParams:   []string{"message=pinned"},
 		}

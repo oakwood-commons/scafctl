@@ -76,8 +76,8 @@ place: the `official` catalog. Other short names are looked up in the
 
 | Provider | `bundle.plugins` entry | Resolves from |
 | --- | --- | --- |
-| Built-in (`cel`, `static`, `http`, ...) | Not needed | The scafctl binary |
-| Official (`cosign`, `exec`, `github`, `hcl`, ...) | Optional; add one to set a version constraint or defaults | The `official` catalog |
+| Built-in (`cel`, `exec`, `git`, `http`, `identity`, `static`, ...) | Not needed | The scafctl binary |
+| Official (`cosign`, `github`, `hcl`, `kubeconfig`, `oci`) | Optional; add one to set a version constraint or defaults | The `official` catalog |
 | Any other provider | Required; `source` is optional | `source.registry`, `source.built: true`, or -- with no `source` -- the catalog chain (first match) |
 
 So a solution that only uses built-in and official providers needs no
@@ -86,12 +86,12 @@ So a solution that only uses built-in and official providers needs no
 ```yaml
 spec:
   resolvers:
-    host:
+    parsed:
       resolve:
         with:
-          - provider: exec        # official: fetched from the official catalog
+          - provider: hcl         # official: fetched from the official catalog
             inputs:
-              command: hostname
+              content: 'variable "host" { default = "localhost" }'
 ```
 
 To pin an official provider to a version range, declare it without a `source`:
@@ -99,9 +99,9 @@ To pin an official provider to a version range, declare it without a `source`:
 ```yaml
 bundle:
   plugins:
-    - name: exec
+    - name: hcl
       kind: provider
-      version: "^1.2.0"
+      version: "^0.5.0"
 ```
 
 Official short names never walk the catalog chain, so a locally built or
@@ -159,7 +159,7 @@ scafctl plugins install -f pinned-official.yaml --platform linux/amd64
 scafctl plugins install -f pinned-official.yaml --cache-dir ./plugin-cache
 
 # Skip catalog resolution and subprocess probing when plugins are already cached
-scafctl plugins install --if-missing exec directory env entra github
+scafctl plugins install --if-missing hcl git github entra
 ```
 
 This is useful for:
@@ -174,15 +174,15 @@ By default, unpinned references prefer stable releases when any stable version e
 
 ```shell
 # Opt into pre-release versions for unpinned or range installs
-scafctl plugins install exec --pre-release
-scafctl plugins install exec --version ">=0.4.0" --pre-release
+scafctl plugins install hcl --pre-release
+scafctl plugins install hcl --version ">=0.4.0" --pre-release
 
 # Install an exact pre-release version directly (no --pre-release flag needed)
-scafctl plugins install exec@0.5.0-dev
+scafctl plugins install hcl@0.5.0-dev
 
 # Inspect a provider or auth-handler artifact, including pre-releases
-scafctl catalog inspect exec --kind provider --pre-release
-scafctl catalog inspect exec@0.5.0-dev --kind provider
+scafctl catalog inspect hcl --kind provider --pre-release
+scafctl catalog inspect hcl@0.5.0-dev --kind provider
 ```
 
 When installing from a solution that has an adjacent `solution.lock`, locked entries remain pinned to their exact locked version and digest even when `--pre-release` is passed.
@@ -666,13 +666,13 @@ metadata:
 
 spec:
   resolvers:
-    greeting:
+    parsed:
       type: any
       resolve:
         with:
-          - provider: exec
+          - provider: hcl
             inputs:
-              command: "echo 'Hello from auto-fetched official exec plugin'"
+              content: 'variable "greeting" { default = "Hello from auto-fetched official hcl plugin" }'
 ```
 <!-- /tutorial-file -->
 
@@ -695,7 +695,7 @@ The flag is available on the execution and gate commands:
 For example, running `scafctl validate --strict -f implicit-official.yaml` fails with:
 
 ~~~text
-strict mode: official provider 'exec' must be declared in bundle.plugins
+strict mode: official provider 'hcl' must be declared in bundle.plugins
 ~~~
 
 Declaring the provider fixes it (`pinned-official.yaml` in the lab folder):
@@ -710,19 +710,19 @@ metadata:
 
 bundle:
   plugins:
-    - name: exec
+    - name: hcl
       kind: provider
-      version: ">=0.7.0"
+      version: ">=0.5.0"
 
 spec:
   resolvers:
-    greeting:
+    parsed:
       type: any
       resolve:
         with:
-          - provider: exec
+          - provider: hcl
             inputs:
-              command: "echo 'Hello from pinned official exec plugin'"
+              content: 'variable "greeting" { default = "Hello from pinned official hcl plugin" }'
 ```
 <!-- /tutorial-file -->
 
@@ -738,11 +738,11 @@ place that still fetches an official provider on demand. It is a convenience for
 ad-hoc use and is **not** part of solution execution:
 
 ~~~shell
-# Fetches the exec provider plugin on first use, then runs it
-scafctl run provider exec command='echo hello' -o json
+# Fetches the hcl provider plugin on first use, then runs it
+scafctl run provider hcl content='variable "x" {}' -o json
 
-# Fetches the env provider plugin
-scafctl run provider env operation=get name=HOME -o json
+# Fetches the github provider plugin
+scafctl run provider github operation=rate-limit -o json
 ~~~
 
 The binary is fetched on first use and cached for subsequent calls. Dynamic help
@@ -808,7 +808,7 @@ scafctl plugins list
 ### Catalog unreachable or offline environment
 
 ~~~text
-[error] plugin exec (provider): resolving version: ... catalog "official" unreachable: ...
+[error] plugin hcl (provider): resolving version: ... catalog "official" unreachable: ...
     Hint: run 'scafctl plugins install' while online or pre-populate the plugin cache for offline environments
 ~~~
 

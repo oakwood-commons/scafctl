@@ -168,9 +168,10 @@ func RegisterProviderEndpoints(humaAPI huma.API, hctx *api.HandlerContext, prefi
 		p, ok := hctx.ProviderRegistry.Get(input.Name)
 		if ok {
 			_, src := provider.InfoFromInstance(input.Name, p)
-			if api.IsProviderDenied(denyPolicy, input.Name, src) {
+			art := provider.ArtifactName(p, input.Name)
+			if api.IsProviderDenied(denyPolicy, input.Name, src) || (art != input.Name && api.IsProviderDenied(denyPolicy, art, src)) {
 				return nil, huma.NewError(http.StatusForbidden,
-					fmt.Sprintf("failed to load plugin for provider %q: plugin %q: %v", input.Name, input.Name, plugin.ErrPluginDenied))
+					fmt.Sprintf("failed to load plugin for provider %q: plugin %q: %v", input.Name, art, plugin.ErrPluginDenied))
 			}
 		} else {
 			// Try auto-resolving via the plugin pool
@@ -219,9 +220,10 @@ func RegisterProviderEndpoints(humaAPI huma.API, hctx *api.HandlerContext, prefi
 		p, ok := hctx.ProviderRegistry.Get(input.Name)
 		if ok {
 			_, src := provider.InfoFromInstance(input.Name, p)
-			if api.IsProviderDenied(denyPolicy, input.Name, src) {
+			art := provider.ArtifactName(p, input.Name)
+			if api.IsProviderDenied(denyPolicy, input.Name, src) || (art != input.Name && api.IsProviderDenied(denyPolicy, art, src)) {
 				return nil, huma.NewError(http.StatusForbidden,
-					fmt.Sprintf("failed to load plugin for provider %q: plugin %q: %v", input.Name, input.Name, plugin.ErrPluginDenied))
+					fmt.Sprintf("failed to load plugin for provider %q: plugin %q: %v", input.Name, art, plugin.ErrPluginDenied))
 			}
 		} else {
 			// Try auto-resolving via the plugin pool
@@ -251,7 +253,8 @@ func buildFilteredProviderList(reg *provider.Registry, denyPolicy *plugin.DenyPo
 	for _, p := range providers {
 		desc := p.Descriptor()
 		_, src := provider.InfoFromInstance(desc.Name, p)
-		if api.IsProviderDenied(denyPolicy, desc.Name, src) {
+		art := provider.ArtifactName(p, desc.Name)
+		if api.IsProviderDenied(denyPolicy, desc.Name, src) || (art != desc.Name && api.IsProviderDenied(denyPolicy, art, src)) {
 			continue
 		}
 		items = append(items, ProviderListItem{

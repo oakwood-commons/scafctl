@@ -138,9 +138,9 @@ bundle:
         registry: registry.example.com/scafctl
       defaults:
         region: us-east-1
-    - name: exec          # official provider: pins a constraint, no source needed
+    - name: hcl           # official provider: pins a constraint, no source needed
       kind: provider
-      version: ">=1.2.0"
+      version: ">=0.5.0"
     - name: team-provider # non-official, no source: resolved through the catalog chain
       kind: provider
       version: "^2.0.0"
@@ -159,7 +159,7 @@ provider registry:
 | Provider referenced by short name | Needs a `bundle.plugins` entry? | Resolves from |
 | --- | --- | --- |
 | Built-in (`cel`, `static`, `http`, ...) | No (declaring one is a lint warning) | Compiled into the binary |
-| Official (`exec`, `git`, `env`, ...) | No; declare it only to set a version constraint or defaults | The `official` catalog |
+| Official (`cosign`, `git`, `github`, `hcl`, ...) | No; declare it only to set a version constraint or defaults | The `official` catalog |
 | Any other provider | Yes; `source` is optional | `source.registry`, the local build (`source.built`), or -- with no `source` -- the catalog chain (first match) |
 
 Behavior:

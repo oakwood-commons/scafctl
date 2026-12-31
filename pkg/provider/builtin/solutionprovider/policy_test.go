@@ -52,3 +52,31 @@ func TestAttachAPIChildRuntimePolicy_DeniesAndEnforcesAllowlist(t *testing.T) {
 	err = pol.CheckDependency(solution.PluginDependency{Name: "other/git", Kind: solution.PluginKindProvider}, false)
 	require.ErrorIs(t, err, plugin.ErrPluginNotAllowed)
 }
+
+func TestIsProviderDenied_RepatriatedBuiltinCompat(t *testing.T) {
+	t.Parallel()
+
+	defDeny, err := plugin.BuildDenyPolicy(nil, nil)
+	require.NoError(t, err)
+	assert.True(t, IsProviderDenied(defDeny, "exec", "builtin"))
+	assert.True(t, IsProviderDenied(defDeny, "exec", ""))
+	assert.False(t, IsProviderDenied(defDeny, "identity", "builtin"))
+
+	allowOfficial, err := plugin.BuildDenyPolicy(nil, []string{"official/exec"})
+	require.NoError(t, err)
+	assert.False(t, IsProviderDenied(allowOfficial, "exec", "builtin"))
+
+	allowBuiltin, err := plugin.BuildDenyPolicy(nil, []string{"builtin/exec"})
+	require.NoError(t, err)
+	assert.False(t, IsProviderDenied(allowBuiltin, "exec", "builtin"))
+
+	allowBare, err := plugin.BuildDenyPolicy(nil, []string{"exec"})
+	require.NoError(t, err)
+	assert.False(t, IsProviderDenied(allowBare, "exec", "builtin"))
+
+	denyOfficial, err := plugin.BuildDenyPolicy([]string{"official/exec", "official/git", "official/identity"}, nil)
+	require.NoError(t, err)
+	assert.True(t, IsProviderDenied(denyOfficial, "exec", "builtin"))
+	assert.True(t, IsProviderDenied(denyOfficial, "identity", "builtin"))
+	assert.True(t, IsProviderDenied(denyOfficial, "git", official.CatalogName))
+}

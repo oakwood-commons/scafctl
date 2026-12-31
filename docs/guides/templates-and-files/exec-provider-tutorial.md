@@ -587,7 +587,7 @@ scafctl run solution -f error-handling.yaml
 
 ### Resolver Fallback Chains
 
-Because `failOnError` defaults to `false` in `from` mode, a failing `exec` source in a multi-step `resolve.with` chain "succeeds" with empty output and prevents subsequent fallback sources from running. Always set `failOnError: true` on non-final `exec` sources in a fallback chain (`scafctl validate` warns with `exec-source-without-fail-on-error` if omitted):
+While built-in `exec` v3.0.0 defaults `failOnError` to `true`, older plugins or explicit `failOnError: false` settings allow a failing `exec` source in a multi-step `resolve.with` chain to succeed with empty output and prevent subsequent fallback sources from running. Always set `failOnError: true` explicitly on non-final `exec` sources in a fallback chain (`scafctl validate` warns with `exec-source-without-fail-on-error` if omitted):
 
 ```yaml
 spec:

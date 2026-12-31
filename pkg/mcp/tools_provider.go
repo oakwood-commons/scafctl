@@ -266,7 +266,7 @@ func (s *Server) registerProviderTools() {
 
 	// get_provider_schema
 	getProviderSchemaTool := mcp.NewTool("get_provider_schema",
-		mcp.WithDescription("Get comprehensive information about a provider: input schema (properties with types, required/optional, defaults, validation), output schemas per capability, per-operation metadata and write classification, YAML usage examples, CLI usage examples, capabilities, and version info. Pass the optional 'operation' parameter to inspect a single operation's description, capabilities, write classification, input/output schemas, and examples. Works for builtin providers, official plugin providers (cosign, exec, github, hcl, identity, kubeconfig, oci), and locally cached or configured-catalog third-party plugin providers -- plugin providers are resolved on demand and their schemas are cached locally for offline access. ALWAYS call this before writing action or resolver YAML to verify exact field names, types, and which fields are required."),
+		mcp.WithDescription("Get comprehensive information about a provider: input schema (properties with types, required/optional, defaults, validation), output schemas per capability, per-operation metadata and write classification, YAML usage examples, CLI usage examples, capabilities, and version info. Pass the optional 'operation' parameter to inspect a single operation's description, capabilities, write classification, input/output schemas, and examples. Works for builtin providers, official plugin providers (cosign, github, hcl, kubeconfig, oci), and locally cached or configured-catalog third-party plugin providers -- plugin providers are resolved on demand and their schemas are cached locally for offline access. ALWAYS call this before writing action or resolver YAML to verify exact field names, types, and which fields are required."),
 		mcp.WithTitleAnnotation("Get Provider Schema"),
 		mcp.WithToolIcons(toolIcons["provider"]),
 		mcp.WithReadOnlyHintAnnotation(true),
@@ -425,7 +425,6 @@ func (s *Server) handleListProviders(ctx context.Context, request mcp.CallToolRe
 			continue
 		}
 		item := descriptorToProviderItem(d, s.providerSource(d.Name, reqCtx), s.providerAuthHandler(d.Name, reqCtx), "")
-		s.applyOfficialFallbackGuidance(reqCtx, &item)
 		items = append(items, item)
 	}
 
@@ -458,7 +457,6 @@ func (s *Server) handleListProviders(ctx context.Context, request mcp.CallToolRe
 					enrichProviderItemFromDescriptor(&item, cached)
 				}
 			}
-			s.applyOfficialFallbackGuidance(reqCtx, &item)
 			if capability != "" && !slices.Contains(item.Capabilities, capability) {
 				continue
 			}
@@ -563,23 +561,6 @@ func enrichProviderItemFromDescriptor(item *providerItem, cached *provider.Descr
 	}
 	item.Deprecated = cached.IsDeprecated
 	item.Beta = cached.Beta
-}
-
-// applyOfficialFallbackGuidance preserves the official catalog's fallback and
-// API-server guidance on the "exec" provider entry even when a loaded plugin
-// binary or cached descriptor supplies a generic runtime description.
-func (s *Server) applyOfficialFallbackGuidance(ctx context.Context, item *providerItem) {
-	if item == nil || item.Name != "exec" || item.Source != "official" {
-		return
-	}
-	if strings.Contains(strings.ToLower(item.Description), "fallback") {
-		return
-	}
-	if officialReg := s.officialProviderRegistry(ctx); officialReg != nil {
-		if op, found := officialReg.Get("exec"); found && op.Description != "" {
-			item.Description = op.Description
-		}
-	}
 }
 
 // resolveProviderDescriptor resolves a provider's Descriptor across the live

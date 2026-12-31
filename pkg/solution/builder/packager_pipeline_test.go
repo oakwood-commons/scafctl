@@ -743,14 +743,14 @@ func TestPackager_ResolvePlugins_FallbackWarningAndStrictMode(t *testing.T) {
 		},
 	}
 
-	solWithPlugin := sourceDoc + "bundle:\n  plugins:\n    - name: exec\n      kind: provider\n      version: ^1.0.0\n"
+	solWithPlugin := sourceDoc + "bundle:\n  plugins:\n    - name: hcl\n      kind: provider\n      version: ^1.0.0\n"
 	f := newPipelineFixture(t, map[string]string{"solution.yaml": solWithPlugin})
 
 	var stdout, stderr bytes.Buffer
 	ios := terminal.NewIOStreams(nil, &stdout, &stderr, false)
 	w := writer.New(ios, settings.NewCliParams())
 	ctx := config.WithConfig(writer.WithWriter(t.Context(), w), appCfg)
-	deps := []solution.PluginDependency{{Name: "exec", Kind: solution.PluginKindProvider, Version: "^1.0.0"}}
+	deps := []solution.PluginDependency{{Name: "hcl", Kind: solution.PluginKindProvider, Version: "^1.0.0"}}
 
 	// Default (best-effort) emits fallback warning to stderr.
 	p := f.packager(t)
@@ -770,10 +770,10 @@ func TestPackager_ResolvePlugins_FallbackWarningAndStrictMode(t *testing.T) {
 func TestPackager_Do_StrictRequiresDeclaredOfficialProviders(t *testing.T) {
 	t.Parallel()
 
-	const resolvers = "spec:\n  resolvers:\n    out:\n      resolve:\n        with:\n          - provider: exec\n            inputs:\n              command: echo hi\n"
+	const resolvers = "spec:\n  resolvers:\n    out:\n      resolve:\n        with:\n          - provider: hcl\n            inputs:\n              content: \"a = 1\"\n"
 	const header = "apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: demo\n  version: 1.0.0\n"
 	undeclared := header + resolvers
-	declared := header + "bundle:\n  plugins:\n    - name: exec\n      kind: provider\n      version: ^1.0.0\n" + resolvers
+	declared := header + "bundle:\n  plugins:\n    - name: hcl\n      kind: provider\n      version: ^1.0.0\n" + resolvers
 
 	tests := []struct {
 		name    string
@@ -801,7 +801,7 @@ func TestPackager_Do_StrictRequiresDeclaredOfficialProviders(t *testing.T) {
 				return
 			}
 			require.ErrorIs(t, err, providerdeps.ErrUndeclaredProvider)
-			assert.Contains(t, err.Error(), "strict mode: official providers [exec] must be declared in bundle.plugins")
+			assert.Contains(t, err.Error(), "strict mode: official providers [hcl] must be declared in bundle.plugins")
 			assert.Contains(t, err.Error(), "bundle:\n  plugins:")
 			assert.False(t, res.DryRun, "the build stops before the dry-run stage")
 		})

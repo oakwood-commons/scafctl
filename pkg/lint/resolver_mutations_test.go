@@ -1190,16 +1190,16 @@ spec:
 	assert.False(t, rules["missing-provider"], "declared plugin must not be flagged as missing-provider")
 
 	// Strict mode still catches undeclared official providers even if cached.
-	execBin, err := cache.Put("exec", "1.0.0", plugin.CurrentPlatform(), []byte("non-executable-exec-stub"))
+	hclBin, err := cache.Put("hcl", "1.0.0", plugin.CurrentPlatform(), []byte("non-executable-hcl-stub"))
 	require.NoError(t, err)
-	require.NoError(t, descCache.PutForBinary("exec", execBin, provider.Descriptor{
-		Name:         "exec",
+	require.NoError(t, descCache.PutForBinary("hcl", hclBin, provider.Descriptor{
+		Name:         "hcl",
 		APIVersion:   "v1",
 		Version:      semver.MustParse("1.0.0"),
-		Description:  "Exec",
+		Description:  "HCL",
 		Capabilities: []provider.Capability{provider.CapabilityFrom, provider.CapabilityAction},
-		Schema: schemahelper.ObjectSchema([]string{"command"}, map[string]*jsonschema.Schema{
-			"command": schemahelper.StringProp("Command"),
+		Schema: schemahelper.ObjectSchema([]string{"path"}, map[string]*jsonschema.Schema{
+			"path": schemahelper.StringProp("Path"),
 		}),
 	}))
 
@@ -1210,12 +1210,12 @@ metadata:
 spec:
   resolvers:
     out:
-      description: run cmd
+      description: parse hcl
       resolve:
         with:
-          - provider: exec
+          - provider: hcl
             inputs:
-              command: echo hi
+              path: main.tf
               unknownArg: 1
 `
 	strictSol, err := LoadComposedFromBytes([]byte(strictYAML), "solution.yaml")

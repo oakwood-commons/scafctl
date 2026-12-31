@@ -18,6 +18,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/plugin"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
@@ -79,6 +80,9 @@ func offlineCookbookTestEnv(t *testing.T, root, solName string) map[string]strin
 	cache := plugin.NewReadOnlyCache(cacheDir)
 	platform := runtime.GOOS + "/" + runtime.GOARCH
 	for _, p := range lock.Plugins {
+		if provider.IsBuiltinProvider(p.Name) {
+			continue
+		}
 		if _, ok := cache.Get(p.Name, p.Version, platform, ""); !ok {
 			t.Skipf("skipping %s offline test: locked plugin %s@%s is not pre-cached in %s", solName, p.Name, p.Version, cacheDir)
 		}

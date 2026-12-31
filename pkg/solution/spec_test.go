@@ -1052,6 +1052,27 @@ func TestSpec_ReferencedAuthHandlerNames(t *testing.T) {
 			want: []string{"azure-devops"},
 		},
 		{
+			name: "identity provider with profile-qualified literal handler strips profile",
+			spec: &Spec{
+				Resolvers: map[string]*resolver.Resolver{
+					"claims": {
+						Resolve: &resolver.ResolvePhase{
+							With: []resolver.ProviderSource{
+								{
+									Provider: "identity",
+									Inputs: map[string]*resolver.ValueRef{
+										"operation": {Literal: "claims"},
+										"handler":   {Literal: "gcp@prod"},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			want: []string{"gcp"},
+		},
+		{
 			name: "token ref inside workflow.outputs",
 			spec: &Spec{
 				Workflow: &action.Workflow{

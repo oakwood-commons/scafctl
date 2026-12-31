@@ -422,10 +422,10 @@ specific version using `name@version` syntax or the `--plugin-version` flag:
 
 ```shell
 # Pin via @version syntax (recommended)
-scafctl run provider exec@0.5.0 command="echo hello"
+scafctl run provider hcl@0.5.0 content='variable "x" {}'
 
 # Pin via --plugin-version flag
-scafctl run provider exec --plugin-version 0.5.0 command="echo hello"
+scafctl run provider hcl --plugin-version 0.5.0 content='variable "x" {}'
 ```
 
 Without version pinning, the latest cached version is used automatically.

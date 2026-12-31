@@ -6,13 +6,16 @@
 package shellexec
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/oakwood-commons/scafctl/pkg/paths"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -134,5 +137,120 @@ func TestCmdScafctl_Dependencies_CoreutilsGatedToWindows(t *testing.T) {
 
 		out, runErr := cmd.CombinedOutput()
 		require.NoError(t, runErr, "GOOS=windows go test -c ./pkg/shellexec failed: %s", string(out))
+	})
+}
+
+func TestRun_EmbeddedShell_FIFOOpenCancellation(t *testing.T) {
+	t.Run("background_fifo_read_drains_on_completion", func(t *testing.T) {
+		fifo := filepath.Join(t.TempDir(), "fifo")
+		require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+
+		var stdout, stderr bytes.Buffer
+		done := make(chan struct{})
+		var result *RunResult
+		var err error
+
+		go func() {
+			defer close(done)
+			result, err = Run(context.Background(), &RunOptions{
+				Command: "cat < " + ShellQuote(fifo) + " & echo ready",
+				Shell:   ShellAuto,
+				Stdout:  &stdout,
+				Stderr:  &stderr,
+			})
+		}()
+
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Run hung waiting for background FIFO reader")
+		}
+
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		assert.Equal(t, 0, result.ExitCode)
+		assert.Equal(t, "ready\n", stdout.String())
+		assert.Empty(t, stderr.String())
+	})
+
+	t.Run("background_fifo_write_drains_on_completion", func(t *testing.T) {
+		fifo := filepath.Join(t.TempDir(), "fifo")
+		require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+
+		var stdout, stderr bytes.Buffer
+		done := make(chan struct{})
+		var result *RunResult
+		var err error
+
+		go func() {
+			defer close(done)
+			result, err = Run(context.Background(), &RunOptions{
+				Command: "echo blocked > " + ShellQuote(fifo) + " & echo ready",
+				Shell:   ShellAuto,
+				Stdout:  &stdout,
+				Stderr:  &stderr,
+			})
+		}()
+
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Run hung waiting for background FIFO writer")
+		}
+
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		assert.Equal(t, 0, result.ExitCode)
+		assert.Equal(t, "ready\n", stdout.String())
+		assert.Empty(t, stderr.String())
+	})
+
+	t.Run("foreground_fifo_read_honors_context_timeout", func(t *testing.T) {
+		fifo := filepath.Join(t.TempDir(), "fifo")
+		require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+
+		ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+		defer cancel()
+
+		done := make(chan struct{})
+		var result *RunResult
+		var err error
+
+		go func() {
+			defer close(done)
+			result, err = Run(ctx, &RunOptions{
+				Command: "cat < " + ShellQuote(fifo),
+				Shell:   ShellAuto,
+			})
+		}()
+
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Run hung after context timeout on unopened FIFO")
+		}
+
+		require.Error(t, err)
+		assert.Nil(t, result)
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Contains(t, err.Error(), "command interrupted")
+	})
+
+	t.Run("fifo_reader_writer_rendezvous_succeeds", func(t *testing.T) {
+		fifo := filepath.Join(t.TempDir(), "fifo")
+		require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+
+		var stdout, stderr bytes.Buffer
+		result, err := Run(context.Background(), &RunOptions{
+			Command: "echo piped > " + ShellQuote(fifo) + " & cat < " + ShellQuote(fifo),
+			Shell:   ShellAuto,
+			Stdout:  &stdout,
+			Stderr:  &stderr,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		assert.Equal(t, 0, result.ExitCode)
+		assert.Equal(t, "piped\n", stdout.String())
+		assert.Empty(t, stderr.String())
 	})
 }

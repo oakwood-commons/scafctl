@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"github.com/oakwood-commons/scafctl/pkg/action"
+	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/solution/soltesting"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
@@ -218,9 +219,12 @@ func (s *Spec) ReferencedAuthHandlerNames() []string {
 		if !ok || handlerRef == nil {
 			return
 		}
-		// Only extract statically-known literal string values.
+		// Only extract statically-known literal string values, stripping any
+		// @profile selector so auto-resolution fetches the base auth handler.
 		if str, ok := handlerRef.Literal.(string); ok && str != "" {
-			seen[str] = struct{}{}
+			if base, _ := auth.ParseProfileKey(str); base != "" {
+				seen[base] = struct{}{}
+			}
 		}
 	}
 

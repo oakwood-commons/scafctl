@@ -333,7 +333,7 @@ func TestResolveLockMode_OfficialCatalogDisabled(t *testing.T) {
 	require.False(t, ok, "a disabled official catalog must not be in the fetcher's catalog index")
 
 	lock := &bundler.LockFile{Version: bundler.LockFileVersion, Plugins: []bundler.LockPlugin{{
-		Name:              "exec",
+		Name:              "hcl",
 		Kind:              string(solution.PluginKindProvider),
 		Version:           "1.4.2",
 		Constraint:        "^1.0.0",
@@ -344,8 +344,8 @@ func TestResolveLockMode_OfficialCatalogDisabled(t *testing.T) {
 	// official short name unbound, so it resolves through the catalog chain.
 	dep := func() []providerDependency {
 		return []providerDependency{{
-			reference:        "exec",
-			PluginDependency: solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider, Version: "^1.0.0"},
+			reference:        "hcl",
+			PluginDependency: solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider, Version: "^1.0.0"},
 		}}
 	}
 
@@ -365,7 +365,7 @@ func TestResolveLockMode_OfficialCatalogDisabled(t *testing.T) {
 		assert.Empty(t, got[0].Catalog, "the dep must resolve through the chain, not the official catalog")
 		assert.Equal(t, "^1.0.0", got[0].Version)
 		assert.Empty(t, lockPlugins, "the fetcher must not see the official entry")
-		assert.Contains(t, stderr.String(), `ignoring out-of-date lock entry for provider "exec"`)
+		assert.Contains(t, stderr.String(), `ignoring out-of-date lock entry for provider "hcl"`)
 	})
 }
 

@@ -494,21 +494,21 @@ func TestProviderPoolDeps(t *testing.T) {
 		// Simulate the flat pool having loaded an official plugin for an
 		// earlier solution: it is now present in the pool registry.
 		reg := provider.NewRegistry()
-		require.NoError(t, reg.Register(&mockProvider{name: "exec"}))
+		require.NoError(t, reg.Register(&mockProvider{name: "hcl"}))
 		// No explicit official set: classification uses the default set, which
 		// must also drive the host predicate.
-		deps, err := providerPoolDeps(t.Context(), referencing("exec"), reg, &prepareConfig{})
+		deps, err := providerPoolDeps(t.Context(), referencing("hcl"), reg, &prepareConfig{})
 		require.NoError(t, err)
 		require.Len(t, deps, 1)
-		assert.Equal(t, "exec", deps[0].Name)
+		assert.Equal(t, "hcl", deps[0].Name)
 		assert.Equal(t, official.CatalogName, deps[0].Catalog)
 	})
 
 	t.Run("strict rejects an undeclared official provider already loaded by the pool", func(t *testing.T) {
 		t.Parallel()
 		reg := provider.NewRegistry()
-		require.NoError(t, reg.Register(&mockProvider{name: "exec"}))
-		_, err := providerPoolDeps(t.Context(), referencing("exec"), reg, &prepareConfig{strict: true})
+		require.NoError(t, reg.Register(&mockProvider{name: "hcl"}))
+		_, err := providerPoolDeps(t.Context(), referencing("hcl"), reg, &prepareConfig{strict: true})
 		require.ErrorIs(t, err, ErrUndeclaredProvider)
 	})
 }

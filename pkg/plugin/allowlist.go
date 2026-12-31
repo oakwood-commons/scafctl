@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 )
 
 // allowedPluginPattern validates the "catalog/plugin" format.
@@ -182,13 +183,29 @@ func BuildDenyPolicy(rawDenied, rawAllowed []string) (*DenyPolicy, error) {
 // IsDenied reports whether pluginName from catalogName is blocked by p.
 // Safe to call on a nil receiver (returns false).
 func (p *DenyPolicy) IsDenied(catalogName, pluginName string) bool {
+	return p.IsDeniedForCatalogs(pluginName, catalogName)
+}
+
+// IsDeniedForCatalogs reports whether pluginName is blocked by p when
+// evaluated across catalogNames, checking whether any rule matches any of the
+// supplied catalogs and whether an allowlist override permits any of them.
+// Safe to call on a nil receiver (returns false).
+func (p *DenyPolicy) IsDeniedForCatalogs(pluginName string, catalogNames ...string) bool {
 	if p == nil || len(p.rules) == 0 || pluginName == "" {
 		return false
 	}
+	if len(catalogNames) == 0 {
+		catalogNames = []string{""}
+	}
 	matched := false
 	for _, rule := range p.rules {
-		if rule.Matches(catalogName, pluginName) {
-			matched = true
+		for _, catalogName := range catalogNames {
+			if rule.Matches(catalogName, pluginName) {
+				matched = true
+				break
+			}
+		}
+		if matched {
 			break
 		}
 	}
@@ -199,8 +216,10 @@ func (p *DenyPolicy) IsDenied(catalogName, pluginName string) bool {
 		if p.allowedOverrides["*/"+pluginName] {
 			return false
 		}
-		if catalogName != "" && p.allowedOverrides[strings.ToLower(catalogName)+"/"+pluginName] {
-			return false
+		for _, catalogName := range catalogNames {
+			if catalogName != "" && p.allowedOverrides[strings.ToLower(catalogName)+"/"+pluginName] {
+				return false
+			}
 		}
 	}
 	return true
@@ -408,4 +427,36 @@ func CatalogNames(plugins []AllowedPlugin) []string {
 		}
 	}
 	return names
+}
+
+// IsProviderDenied reports whether provName from source is blocked by policy.
+// Built-in provenance (source == "builtin" or IsBuiltinProvider(provName)) is
+// evaluated under the builtin catalog, with repatriated built-ins also honoring
+// legacy "official/<name>" rules. Concrete external catalog sources evaluate
+// directly against that catalog, and unattributed providers default to
+// "official".
+func IsProviderDenied(policy *DenyPolicy, provName, source string) bool {
+	if policy == nil || provName == "" {
+		return false
+	}
+	const officialCatalog = "official"
+	if source == provider.SourceBuiltin {
+		if provider.IsRepatriatedBuiltinProvider(provName) {
+			return policy.IsDeniedForCatalogs(provName, provider.SourceBuiltin, officialCatalog)
+		}
+		return policy.IsDenied(provider.SourceBuiltin, provName)
+	}
+	if source != "" && source != provider.SourcePlugin && source != "local" {
+		if provider.IsRepatriatedBuiltinProvider(provName) && strings.EqualFold(source, officialCatalog) {
+			return policy.IsDeniedForCatalogs(provName, provider.SourceBuiltin, officialCatalog)
+		}
+		return policy.IsDenied(source, provName)
+	}
+	if provider.IsBuiltinProvider(provName) {
+		if provider.IsRepatriatedBuiltinProvider(provName) {
+			return policy.IsDeniedForCatalogs(provName, provider.SourceBuiltin, officialCatalog)
+		}
+		return policy.IsDenied(provider.SourceBuiltin, provName)
+	}
+	return policy.IsDenied(officialCatalog, provName)
 }

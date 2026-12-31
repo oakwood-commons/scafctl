@@ -857,6 +857,9 @@ func (vp *VersionPool) ensureOne(ctx context.Context, dep solution.PluginDepende
 		return nil, false, ErrPoolClosed
 	}
 	if isBuiltinProviderDep(dep) {
+		if err := checkBuiltinDepDenied(vp.opts.deniedPlugins, dep); err != nil {
+			return nil, false, err
+		}
 		return nil, false, nil
 	}
 	if dep.CatalogName() == "" {

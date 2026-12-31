@@ -73,11 +73,18 @@ func NewErrorContext(err error, attempt, maxAttempts int) *ErrorContext {
 		return ctx
 	}
 
-	// Detect native exec errors
+	// Detect native or built-in exec exit errors before timeout/validation heuristics
+	// so stderr containing "invalid" or "timeout" stays ErrorTypeExec.
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		ctx.Type = ErrorTypeExec
 		ctx.ExitCode = exitErr.ExitCode()
+		return ctx
+	}
+	var cmdExitErr interface{ CommandExitCode() int }
+	if errors.As(err, &cmdExitErr) && cmdExitErr.CommandExitCode() != 0 {
+		ctx.Type = ErrorTypeExec
+		ctx.ExitCode = cmdExitErr.CommandExitCode()
 		return ctx
 	}
 

@@ -7,10 +7,10 @@ metadata:
 bundle:
   plugins:
     # Official: optional normally, required under --strict to pin constraints
-    - name: exec
+    - name: hcl
       kind: provider
-      version: ">=0.7.0"
-    # Do NOT add built-in providers such as cel, static, file, or http.
+      version: ">=0.5.0"
+    # Do NOT add built-in providers such as cel, static, exec, file, or http.
 
 spec:
   resolvers:
@@ -21,10 +21,9 @@ spec:
             inputs:
               expression: "'hello from builtin cel'.upperAscii()"
 
-    scriptOutput:
+    parsedHcl:
       resolve:
         with:
-          - provider: exec
+          - provider: hcl
             inputs:
-              command: echo
-              args: ["hello"]
+              content: 'variable "hello" { default = "world" }'

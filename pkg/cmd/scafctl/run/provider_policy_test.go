@@ -157,7 +157,7 @@ func TestProviderOptions_Run_EnforcesRuntimeProviderPolicy(t *testing.T) {
 		t.Parallel()
 		tmpDir := t.TempDir()
 		childPath := filepath.Join(tmpDir, "child-official.yaml")
-		childYAML := "apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: child-official\n  version: 1.0.0\nspec:\n  workflow:\n    actions:\n      cmd:\n        provider: exec\n        inputs:\n          command: echo disabled\n"
+		childYAML := "apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: child-official\n  version: 1.0.0\nspec:\n  resolvers:\n    cfg:\n      resolve:\n        with:\n          - provider: hcl\n            inputs:\n              content: \"a = 1\"\n"
 		require.NoError(t, os.WriteFile(childPath, []byte(childYAML), 0o600))
 
 		var stdout, stderr bytes.Buffer
@@ -179,14 +179,14 @@ func TestProviderOptions_Run_EnforcesRuntimeProviderPolicy(t *testing.T) {
 			IOStreams:    ioStreams,
 			CliParams:    cliParams,
 			ProviderName: "solution",
-			Capability:   "action",
+			Capability:   "from",
 			DynamicArgs:  []string{"source=" + childPath},
 		}
 		solOpts.Output = "json"
 
 		err := solOpts.Run(ctx)
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "exec")
+		assert.Contains(t, err.Error(), "hcl")
 	})
 }
 

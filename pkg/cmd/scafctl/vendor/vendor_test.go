@@ -696,7 +696,7 @@ spec: {}
 			provider string
 			wantRun  bool
 		}{
-			{name: "referenced official provider", provider: "exec", wantRun: true},
+			{name: "referenced official provider", provider: "hcl", wantRun: true},
 			{name: "builtin provider only", provider: "static", wantRun: false},
 		}
 		for _, tt := range tests {

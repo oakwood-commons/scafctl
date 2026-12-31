@@ -7,6 +7,7 @@ package shellexec
 
 import (
 	"context"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -52,4 +53,11 @@ func coreUtilsEnabled(ctx context.Context, environ []string) bool {
 		return v
 	}
 	return true
+}
+
+func openPlatformFile(ctx context.Context, path string, flag int, perm os.FileMode) (io.ReadWriteCloser, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return interp.DefaultOpenHandler()(ctx, path, flag, perm)
 }

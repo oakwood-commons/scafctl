@@ -42,6 +42,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/plugin/identity"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/celprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/execprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/fileprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/gotmplprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/httpprovider"
@@ -3583,6 +3584,7 @@ bundle:
 		}
 		reg := provider.NewRegistry()
 		require.NoError(t, reg.Register(staticprovider.New()))
+		require.NoError(t, reg.Register(execprovider.New()))
 		compositeReg := provider.NewCompositeRegistryFromBase(reg)
 
 		poolOpts := []plugin.Option{
@@ -3644,11 +3646,10 @@ bundle:
 			AllowExternal: true,
 			DeniedPlugins: []string{},
 		})
-		// Passes policy gate and reaches binary fetch (502 from mock source with no binary).
 		httpexpect.Default(t, ts.URL).POST("/v1/solutions/run").
 			WithJSON(map[string]any{"path": solURL, "lockMode": "bestEffort"}).
 			Expect().
-			Status(http.StatusBadGateway)
+			Status(http.StatusOK)
 	})
 
 	t.Run("explicit allowedPlugins official/exec overrides implicit default deny", func(t *testing.T) {
@@ -3659,7 +3660,58 @@ bundle:
 		httpexpect.Default(t, ts.URL).POST("/v1/solutions/run").
 			WithJSON(map[string]any{"path": solURL, "lockMode": "bestEffort"}).
 			Expect().
+			Status(http.StatusOK)
+	})
+
+	t.Run("explicit allowedPlugins builtin/exec overrides implicit default deny", func(t *testing.T) {
+		ts := newServerWithPluginPolicy(t, config.APIPluginConfig{
+			AllowExternal:  true,
+			AllowedPlugins: []string{"builtin/exec"},
+		})
+		httpexpect.Default(t, ts.URL).POST("/v1/solutions/run").
+			WithJSON(map[string]any{"path": solURL, "lockMode": "bestEffort"}).
+			Expect().
+			Status(http.StatusOK)
+	})
+
+	t.Run("external official plugin hcl returns 502 when allowed and 403 when denied", func(t *testing.T) {
+		hclSolURL := serveBuiltinSolutionYAML(t, `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: hcl-policy-test
+  version: 1.0.0
+spec:
+  resolvers:
+    out:
+      resolve:
+        with:
+          - provider: hcl
+            inputs:
+              content: 'variable "x" {}'
+bundle:
+  plugins:
+    - name: hcl
+      kind: provider
+`)
+		tsAllowed := newServerWithPluginPolicy(t, config.APIPluginConfig{
+			AllowExternal:  true,
+			AllowedPlugins: []string{"official/hcl"},
+		})
+		httpexpect.Default(t, tsAllowed.URL).POST("/v1/solutions/run").
+			WithJSON(map[string]any{"path": hclSolURL, "lockMode": "bestEffort"}).
+			Expect().
 			Status(http.StatusBadGateway)
+
+		tsDenied := newServerWithPluginPolicy(t, config.APIPluginConfig{
+			AllowExternal:  true,
+			AllowedPlugins: []string{"official/hcl"},
+			DeniedPlugins:  []string{"official/hcl"},
+		})
+		httpexpect.Default(t, tsDenied.URL).POST("/v1/solutions/run").
+			WithJSON(map[string]any{"path": hclSolURL, "lockMode": "bestEffort"}).
+			Expect().
+			Status(http.StatusForbidden).
+			Body().Contains("denied by policy")
 	})
 
 	t.Run("explicit deniedPlugins wins over allowedPlugins", func(t *testing.T) {

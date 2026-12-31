@@ -489,6 +489,13 @@ func TestRegistry_ProviderInfo_And_ResolveProviderInfo(t *testing.T) {
 		_, _, _, ok = ResolveProvider(reg, "")
 		assert.False(t, ok)
 	})
+	assert.True(t, IsBuiltinProvider("exec"))
+	assert.True(t, IsBuiltinProvider("identity"))
+	assert.True(t, IsRepatriatedBuiltinProvider("exec"))
+	assert.True(t, IsRepatriatedBuiltinProvider("identity"))
+	assert.True(t, IsRepatriatedBuiltinProvider("git"))
+	assert.False(t, IsRepatriatedBuiltinProvider("oci"))
+	assert.False(t, IsRepatriatedBuiltinProvider("cel"))
 }
 
 func BenchmarkResolveProviderInfo(b *testing.B) {

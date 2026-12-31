@@ -289,13 +289,13 @@ func TestRunInstall_DryRun(t *testing.T) {
 		DryRun:    true, Kind: "provider",
 	}
 
-	err := runInstall(ctx, opts, []string{"github", "exec"})
+	err := runInstall(ctx, opts, []string{"github", "hcl"})
 	require.NoError(t, err)
 
 	output := buf.String()
 	assert.Contains(t, output, "Dry run")
 	assert.Contains(t, output, "github")
-	assert.Contains(t, output, "exec")
+	assert.Contains(t, output, "hcl")
 }
 
 func TestRunInstall_FallbackWarningAndLockedSolutionFailsClosed(t *testing.T) {
@@ -329,7 +329,7 @@ func TestRunInstall_FallbackWarningAndLockedSolutionFailsClosed(t *testing.T) {
 		CacheDir:  t.TempDir(),
 		NoCache:   true,
 		Kind:      "provider",
-	}, []string{"exec"})
+	}, []string{"hcl"})
 	require.Error(t, err)
 	assert.Contains(t, stderr.String(), `catalog "broken-corp" unavailable, trying next catalog...`)
 
@@ -344,7 +344,7 @@ metadata:
   version: 1.0.0
 bundle:
   plugins:
-    - name: exec
+    - name: hcl
       kind: provider
       version: ^1.0.0
 spec: {}
@@ -354,7 +354,7 @@ spec: {}
 		Version: bundler.LockFileVersion,
 		Plugins: []bundler.LockPlugin{
 			{
-				Name:              "exec",
+				Name:              "hcl",
 				Kind:              "provider",
 				Version:           "1.2.3",
 				Constraint:        "^1.0.0",
@@ -566,7 +566,7 @@ spec: {}
 			IOStreams: &terminal.IOStreams{Out: &bytes.Buffer{}, ErrOut: &bytes.Buffer{}},
 			CacheDir:  t.TempDir(),
 			Kind:      "provider",
-		}, []string{"exec"})
+		}, []string{"hcl"})
 		require.Error(t, err)
 		assert.Equal(t, exitcode.ConfigError, exitcode.GetCode(err))
 	})
@@ -591,7 +591,7 @@ spec: {}
 			CacheDir:  t.TempDir(),
 			NoCache:   true,
 			Kind:      "provider",
-		}, []string{"exec"})
+		}, []string{"hcl"})
 		require.Error(t, err)
 		assert.Equal(t, exitcode.CatalogError, exitcode.GetCode(err))
 		assert.Contains(t, err.Error(), "plugins install")
@@ -609,7 +609,7 @@ spec: {}
 			Settings: config.Settings{DisableOfficialCatalog: true},
 		}
 		ctx := config.WithConfig(newInstallTestCtx(t), appCfg)
-		for _, badArg := range []string{"exec@not-a-version", "exec@", "@1.0.0"} {
+		for _, badArg := range []string{"hcl@not-a-version", "hcl@", "@1.0.0"} {
 			err := runInstall(ctx, &InstallOptions{
 				CliParams: settings.NewCliParams(),
 				IOStreams: &terminal.IOStreams{Out: &bytes.Buffer{}, ErrOut: &bytes.Buffer{}},
@@ -633,7 +633,7 @@ metadata:
   version: 1.0.0
 bundle:
   plugins:
-    - name: exec
+    - name: hcl
       kind: provider
       version: "^1.0.0"
 spec: {}
@@ -1033,13 +1033,13 @@ func TestCommandInstall_ValidArgsFunction(t *testing.T) {
 	completions, directive := cmd.ValidArgsFunction(cmd, nil, "")
 	assert.Equal(t, cobra.ShellCompDirectiveNoFileComp, directive)
 	assert.Contains(t, completions, "entra")
-	assert.Contains(t, completions, "exec")
+	assert.Contains(t, completions, "hcl")
 	assert.Contains(t, completions, "github")
 
 	require.NoError(t, cmd.Flags().Set("kind", "auth-handler"))
 	authOnly, _ := cmd.ValidArgsFunction(cmd, nil, "")
 	assert.Contains(t, authOnly, "entra")
-	assert.NotContains(t, authOnly, "exec")
+	assert.NotContains(t, authOnly, "hcl")
 }
 
 func TestRunInstall_MultiHandlerSharedArtifact_DoesNotCopySiblingMetadata(t *testing.T) {
@@ -1126,7 +1126,7 @@ func TestRunInstall_MultiHandlerSharedArtifact_DoesNotCopySiblingMetadata(t *tes
 }
 
 func TestRunInstall_OfficialFlagAndBuiltinSkipping(t *testing.T) {
-	t.Run("official dry-run JSON includes 7 providers and 4 auth handlers", func(t *testing.T) {
+	t.Run("official dry-run JSON includes 5 providers and 4 auth handlers", func(t *testing.T) {
 		var outBuf, errBuf bytes.Buffer
 		ioStreams := terminal.NewIOStreams(nil, &outBuf, &errBuf, false)
 		cliParams := settings.NewCliParams()
@@ -1147,8 +1147,8 @@ func TestRunInstall_OfficialFlagAndBuiltinSkipping(t *testing.T) {
 		var env InstallResult
 		require.NoError(t, json.Unmarshal(outBuf.Bytes(), &env))
 		assert.True(t, env.DryRun)
-		assert.Equal(t, 11, env.Count)
-		assert.Len(t, env.Plugins, 11)
+		assert.Equal(t, 9, env.Count)
+		assert.Len(t, env.Plugins, 9)
 	})
 
 	t.Run("official kind filter and mutual exclusivity", func(t *testing.T) {
@@ -1171,10 +1171,10 @@ func TestRunInstall_OfficialFlagAndBuiltinSkipping(t *testing.T) {
 		require.NoError(t, runInstall(ctx, opts, nil))
 		var env InstallResult
 		require.NoError(t, json.Unmarshal(outBuf.Bytes(), &env))
-		assert.Equal(t, 7, env.Count)
+		assert.Equal(t, 5, env.Count)
 
 		// Positional args + --official fails with InvalidInput.
-		err := runInstall(ctx, &InstallOptions{CliParams: cliParams, IOStreams: ioStreams, Official: true}, []string{"exec"})
+		err := runInstall(ctx, &InstallOptions{CliParams: cliParams, IOStreams: ioStreams, Official: true}, []string{"hcl"})
 		require.Error(t, err)
 		assert.Equal(t, exitcode.InvalidInput, exitcode.GetCode(err))
 

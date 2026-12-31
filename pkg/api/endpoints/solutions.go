@@ -581,6 +581,21 @@ func loadAndPrepareSolution(
 			if dep.Kind != solution.PluginKindProvider {
 				continue
 			}
+			if provider.IsBuiltinProviderDependency(string(dep.PluginKind()), dep.ArtifactName(), dep.CatalogName(), dep.HasBuilt(), dep.HasRegistry()) {
+				denied := api.IsProviderDenied(denyPolicy, dep.ArtifactName(), provider.SourceBuiltin)
+				if !denied && dep.LocalName() != "" && dep.LocalName() != dep.ArtifactName() {
+					denied = api.IsProviderDenied(denyPolicy, dep.LocalName(), provider.SourceBuiltin)
+				}
+				if denied {
+					staged.Cleanup()
+					return ctx, nil, nil, nil, handleEnsureError(
+						ctx,
+						fmt.Errorf("plugin %q: %w", dep.ArtifactName(), plugin.ErrPluginDenied),
+						operation,
+					)
+				}
+				continue
+			}
 			if cat := dep.CatalogName(); cat != "" && denyPolicy.IsDenied(cat, dep.ArtifactName()) {
 				staged.Cleanup()
 				return ctx, nil, nil, nil, handleEnsureError(
@@ -627,11 +642,12 @@ func loadAndPrepareSolution(
 					provName = desc.Name
 				}
 			}
-			if api.IsProviderDenied(denyPolicy, provName, src) {
+			artName := provider.ArtifactName(p, provName)
+			if api.IsProviderDenied(denyPolicy, provName, src) || (artName != provName && api.IsProviderDenied(denyPolicy, artName, src)) {
 				pooled.Release()
 				return ctx, nil, nil, nil, handleEnsureError(
 					ctx,
-					fmt.Errorf("plugin %q: %w", provName, plugin.ErrPluginDenied),
+					fmt.Errorf("plugin %q: %w", artName, plugin.ErrPluginDenied),
 					operation,
 				)
 			}
@@ -670,6 +686,13 @@ type denyPolicyAcquire struct {
 func (d *denyPolicyAcquire) EnsureAndAcquire(ctx context.Context, deps []solution.PluginDependency) (*plugin.Acquisition, error) {
 	for _, dep := range deps {
 		if dep.Kind != solution.PluginKindProvider {
+			continue
+		}
+		if provider.IsBuiltinProviderDependency(string(dep.PluginKind()), dep.ArtifactName(), dep.CatalogName(), dep.HasBuilt(), dep.HasRegistry()) {
+			if api.IsProviderDenied(d.policy, dep.ArtifactName(), provider.SourceBuiltin) ||
+				(dep.LocalName() != "" && dep.LocalName() != dep.ArtifactName() && api.IsProviderDenied(d.policy, dep.LocalName(), provider.SourceBuiltin)) {
+				return nil, fmt.Errorf("plugin %q: %w", dep.ArtifactName(), plugin.ErrPluginDenied)
+			}
 			continue
 		}
 		cat := dep.CatalogName()
@@ -730,7 +753,8 @@ func (r *apiExecutionRegistry) GetWithInfo(name string) (provider.Provider, stri
 	if desc := p.Descriptor(); desc != nil && desc.Name != "" {
 		provName = desc.Name
 	}
-	if api.IsProviderDenied(r.denyPolicy, provName, src) {
+	artName := provider.ArtifactName(p, provName)
+	if api.IsProviderDenied(r.denyPolicy, provName, src) || (artName != provName && api.IsProviderDenied(r.denyPolicy, artName, src)) {
 		return nil, "", "", false
 	}
 	return plugin.WrapAPISandboxedProvider(p), ver, src, true
@@ -762,11 +786,12 @@ func (r *apiExecutionRegistry) List() []provider.Provider {
 			continue
 		}
 		name := p.Descriptor().Name
+		artName := provider.ArtifactName(p, name)
 		_, src := provider.InfoFromInstance(name, p)
 		if _, infoSrc, ok := r.inner.ProviderInfo(name); ok && infoSrc != "" {
 			src = infoSrc
 		}
-		if api.IsProviderDenied(r.denyPolicy, name, src) {
+		if api.IsProviderDenied(r.denyPolicy, name, src) || (artName != name && api.IsProviderDenied(r.denyPolicy, artName, src)) {
 			continue
 		}
 		out = append(out, plugin.WrapAPISandboxedProvider(p))

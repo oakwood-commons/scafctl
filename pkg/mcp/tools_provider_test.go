@@ -1139,7 +1139,7 @@ func TestHandleGetProviderSchema_AutoResolve_RegistryMiss(t *testing.T) {
 	request := mcp.CallToolRequest{}
 	request.Params.Name = "get_provider_schema"
 	request.Params.Arguments = map[string]any{
-		"name": "exec",
+		"name": "hcl",
 	}
 
 	result, err := srv.handleGetProviderSchema(context.Background(), request)
@@ -1147,7 +1147,7 @@ func TestHandleGetProviderSchema_AutoResolve_RegistryMiss(t *testing.T) {
 	// Falls through to official registry fallback
 	assert.False(t, result.IsError)
 	text := result.Content[0].(mcp.TextContent).Text
-	assert.Contains(t, text, "exec")
+	assert.Contains(t, text, "hcl")
 }
 
 func TestHandleGetProviderOutputShape_AutoResolve_RegistryMiss(t *testing.T) {
@@ -1176,7 +1176,7 @@ func TestHandleGetProviderOutputShape_AutoResolve_RegistryMiss(t *testing.T) {
 	request := mcp.CallToolRequest{}
 	request.Params.Name = "get_provider_output_shape"
 	request.Params.Arguments = map[string]any{
-		"name": "exec",
+		"name": "hcl",
 	}
 
 	result, err := srv.handleGetProviderOutputShape(context.Background(), request)
@@ -1194,7 +1194,7 @@ func TestProviderSource(t *testing.T) {
 		// are recognized even without an explicit WithServerContext.
 		srv, err := NewServer(WithServerVersion("test"))
 		require.NoError(t, err)
-		assert.Equal(t, "official", srv.providerSource("exec"))
+		assert.Equal(t, "official", srv.providerSource("hcl"))
 	})
 
 	t.Run("returns official for known official provider", func(t *testing.T) {
@@ -1206,8 +1206,8 @@ func TestProviderSource(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		// "exec" is a known official provider
-		assert.Equal(t, "official", srv.providerSource("exec"))
+		// "hcl" is a known official provider
+		assert.Equal(t, "official", srv.providerSource("hcl"))
 	})
 
 	t.Run("returns builtin for unknown provider", func(t *testing.T) {
@@ -2130,12 +2130,12 @@ func TestHandleListProviders_DedupSourceAndCapabilityFilter(t *testing.T) {
 
 		assert.Equal(t, 1, counts["github"])
 		assert.Equal(t, "official", sources["github"])
-		assert.Equal(t, 1, counts["exec"], "unloaded official provider exec should match action capability")
-		assert.Equal(t, "official", sources["exec"])
+		assert.Equal(t, 1, counts["exec"], "built-in provider exec should match action capability")
+		assert.Equal(t, "builtin", sources["exec"])
 		assert.Equal(t, 1, counts["git"], "built-in provider git should match action capability")
 		assert.Equal(t, "builtin", sources["git"])
 		assert.Zero(t, counts["env"], "built-in provider env does not support action")
-		assert.Zero(t, counts["identity"], "official provider identity does not support action")
+		assert.Zero(t, counts["identity"], "builtin provider identity does not support action")
 		assert.Zero(t, counts["hcl"], "official provider hcl does not support action")
 	})
 

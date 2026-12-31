@@ -43,30 +43,33 @@ func TestExecFailOnErrorSatisfied(t *testing.T) {
 	}
 
 	tests := []struct {
-		name string
-		vr   *spec.ValueRef
-		want bool
+		name        string
+		vr          *spec.ValueRef
+		defaultTrue bool
+		want        bool
 	}{
-		{name: "nil ValueRef", vr: nil, want: false},
-		{name: "empty ValueRef", vr: &spec.ValueRef{}, want: false},
-		{name: "literal true", vr: &spec.ValueRef{Literal: true}, want: true},
-		{name: "literal false", vr: &spec.ValueRef{Literal: false}, want: false},
-		{name: "literal string true", vr: &spec.ValueRef{Literal: "true"}, want: false},
-		{name: "literal int 1", vr: &spec.ValueRef{Literal: 1}, want: false},
-		{name: "expr true", vr: &spec.ValueRef{Expr: exprPtr("true")}, want: true},
-		{name: "expr dynamic", vr: &spec.ValueRef{Expr: exprPtr("_.strict")}, want: true},
-		{name: "expr false", vr: &spec.ValueRef{Expr: exprPtr("false")}, want: false},
-		{name: "expr false with whitespace", vr: &spec.ValueRef{Expr: exprPtr("  false \n")}, want: false},
-		{name: "resolver ref", vr: &spec.ValueRef{Resolver: strPtr("strictFlag")}, want: true},
-		{name: "template ref", vr: &spec.ValueRef{Tmpl: tmplPtr("{{ .strict }}")}, want: true},
-		{name: "secret ref", vr: &spec.ValueRef{Secret: strPtr("flag-secret")}, want: true},
-		{name: "token ref", vr: &spec.ValueRef{Token: &spec.TokenRef{Handler: "github"}}, want: true},
+		{name: "nil ValueRef with defaultTrue false", vr: nil, defaultTrue: false, want: false},
+		{name: "nil ValueRef with defaultTrue true", vr: nil, defaultTrue: true, want: true},
+		{name: "empty ValueRef with defaultTrue false", vr: &spec.ValueRef{}, defaultTrue: false, want: false},
+		{name: "empty ValueRef with defaultTrue true", vr: &spec.ValueRef{}, defaultTrue: true, want: true},
+		{name: "literal true", vr: &spec.ValueRef{Literal: true}, defaultTrue: false, want: true},
+		{name: "literal false overrides defaultTrue true", vr: &spec.ValueRef{Literal: false}, defaultTrue: true, want: false},
+		{name: "literal string true", vr: &spec.ValueRef{Literal: "true"}, defaultTrue: true, want: false},
+		{name: "literal int 1", vr: &spec.ValueRef{Literal: 1}, defaultTrue: true, want: false},
+		{name: "expr true", vr: &spec.ValueRef{Expr: exprPtr("true")}, defaultTrue: false, want: true},
+		{name: "expr dynamic", vr: &spec.ValueRef{Expr: exprPtr("_.strict")}, defaultTrue: false, want: true},
+		{name: "expr false", vr: &spec.ValueRef{Expr: exprPtr("false")}, defaultTrue: true, want: false},
+		{name: "expr false with whitespace", vr: &spec.ValueRef{Expr: exprPtr("  false \n")}, defaultTrue: true, want: false},
+		{name: "resolver ref", vr: &spec.ValueRef{Resolver: strPtr("strictFlag")}, defaultTrue: false, want: true},
+		{name: "template ref", vr: &spec.ValueRef{Tmpl: tmplPtr("{{ .strict }}")}, defaultTrue: false, want: true},
+		{name: "secret ref", vr: &spec.ValueRef{Secret: strPtr("flag-secret")}, defaultTrue: false, want: true},
+		{name: "token ref", vr: &spec.ValueRef{Token: &spec.TokenRef{Handler: "github"}}, defaultTrue: false, want: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tt.want, execFailOnErrorSatisfied(tt.vr))
+			assert.Equal(t, tt.want, execFailOnErrorSatisfied(tt.vr, tt.defaultTrue))
 		})
 	}
 }
@@ -80,11 +83,11 @@ func TestLintExecFallbackSources(t *testing.T) {
 		wantLocations []string
 	}{
 		{
-			name: "non-final exec source without failOnError is flagged",
+			name: "non-final built-in exec source without failOnError is clean",
 			yaml: `apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
-  name: exec-fallback
+  name: exec-fallback-builtin-default
 spec:
   resolvers:
     token:
@@ -100,7 +103,35 @@ spec:
               operation: get
               name: FEDERATED_TOKEN
 `,
-			wantLocations: []string{"resolvers.token.resolve.with[0]"},
+			wantLocations: nil,
+		},
+		{
+			name: "non-final built-in exec source with legacy bundle.plugins entry without explicit source is clean",
+			yaml: `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: exec-fallback-legacy-plugin-decl
+bundle:
+  plugins:
+    - name: exec
+      kind: provider
+      version: latest
+spec:
+  resolvers:
+    token:
+      description: Fetch token from CLI with env fallback
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: some-cli create token
+              raw: true
+          - provider: env
+            inputs:
+              operation: get
+              name: FEDERATED_TOKEN
+`,
+			wantLocations: nil,
 		},
 		{
 			name: "non-final exec source with failOnError true is clean",
@@ -189,7 +220,7 @@ spec:
 			wantLocations: nil,
 		},
 		{
-			name: "multi-step chain flags only non-final exec steps missing failOnError",
+			name: "multi-step chain flags only non-final exec steps with failOnError disabled",
 			yaml: `apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -203,6 +234,7 @@ spec:
           - provider: exec
             inputs:
               command: cli-one token
+              failOnError: false
           - provider: exec
             inputs:
               command: cli-two token
@@ -210,9 +242,11 @@ spec:
           - provider: exec
             inputs:
               command: cli-three token
+              failOnError: false
           - provider: exec
             inputs:
               command: cli-final token
+              failOnError: false
 `,
 			wantLocations: []string{
 				"resolvers.token.resolve.with[0]",
@@ -265,7 +299,7 @@ spec:
 			wantLocations: nil,
 		},
 		{
-			name: "forEach on non-final resolve.with exec step is flagged",
+			name: "forEach on non-final resolve.with exec step with failOnError false is flagged",
 			yaml: `apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -290,11 +324,40 @@ spec:
                 rslvr: hosts
             inputs:
               command: ping -c 1
+              failOnError: false
           - provider: static
             inputs:
               value: []
 `,
 			wantLocations: []string{"resolvers.probed.resolve.with[0]"},
+		},
+		{
+			name: "bundle.plugins defaults failOnError false flags built-in omission",
+			yaml: `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: exec-plugin-defaults-false
+bundle:
+  plugins:
+    - name: exec
+      kind: provider
+      version: latest
+      defaults:
+        failOnError: false
+spec:
+  resolvers:
+    token:
+      description: Inherits plugin default failOnError false
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: some-cli token
+          - provider: static
+            inputs:
+              value: fallback
+`,
+			wantLocations: []string{"resolvers.token.resolve.with[0]"},
 		},
 		{
 			name: "bundle.plugins defaults failOnError true satisfies inline omission",
@@ -457,7 +520,7 @@ bundle:
         registry: ghcr.io/example/auth
         artifact: custom-auth
       defaults:
-        failOnError: true
+        failOnError: false
 spec:
   resolvers:
     token:
@@ -471,10 +534,66 @@ spec:
             inputs:
               value: fallback
 `,
+			wantLocations: nil,
+		},
+		{
+			name: "spec.calls invoking built-in exec without failOnError is clean",
+			yaml: `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: exec-call-fallback-builtin
+bundle:
+  plugins:
+    - name: exec
+      kind: provider
+      version: latest
+      defaults:
+        failOnError: false
+spec:
+  calls:
+    mintToken:
+      provider: exec
+      inputs:
+        command: some-cli token
+  resolvers:
+    token:
+      description: Uses call in fallback chain without inheriting bundle.plugins defaults
+      resolve:
+        with:
+          - call: mintToken
+          - provider: static
+            inputs:
+              value: fallback
+`,
+			wantLocations: nil,
+		},
+		{
+			name: "spec.calls invoking built-in exec with failOnError false is flagged",
+			yaml: `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: exec-call-fallback-disabled
+spec:
+  calls:
+    mintToken:
+      provider: exec
+      inputs:
+        command: some-cli token
+        failOnError: false
+  resolvers:
+    token:
+      description: Uses call with failOnError false
+      resolve:
+        with:
+          - call: mintToken
+          - provider: static
+            inputs:
+              value: fallback
+`,
 			wantLocations: []string{"resolvers.token.resolve.with[0]"},
 		},
 		{
-			name: "spec.calls invoking exec without failOnError is flagged even when bundle.plugins sets default",
+			name: "spec.calls invoking explicitly sourced external exec without failOnError is flagged even when bundle.plugins sets default",
 			yaml: `apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -483,7 +602,10 @@ bundle:
   plugins:
     - name: exec
       kind: provider
-      version: latest
+      version: ^2.0.0
+      source:
+        registry: ghcr.io/example/providers
+        artifact: custom-exec-provider
       defaults:
         failOnError: true
 spec:
@@ -544,6 +666,7 @@ spec:
           - provider: exec
             inputs:
               command: cmd-z
+              failOnError: false
           - provider: static
             inputs:
               value: z
@@ -554,6 +677,7 @@ spec:
           - provider: exec
             inputs:
               command: cmd-a
+              failOnError: false
           - provider: static
             inputs:
               value: a
@@ -610,6 +734,7 @@ spec:
           - provider: exec
             inputs:
               command: some-cli token
+              failOnError: false
           - provider: static
             inputs:
               value: fallback
@@ -645,6 +770,7 @@ spec: {}
           - provider: exec
             inputs:
               command: some-cli token
+              failOnError: false
           - provider: static
             inputs:
               value: fallback
@@ -656,6 +782,7 @@ spec: {}
           - provider: exec
             inputs:
               command: some-cli other
+              failOnError: false
           - provider: static
             inputs:
               value: fallback

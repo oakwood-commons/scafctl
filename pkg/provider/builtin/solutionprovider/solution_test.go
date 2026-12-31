@@ -6055,7 +6055,7 @@ func (p *pinningChildPool) EnsureAndAcquire(_ context.Context, deps []solution.P
 // executes v1 even though a newer v2 is also registered, and the acquisition is
 // held during execution and released afterward.
 func TestExecute_ChildRuntimePolicy_UsesAcquiredVersion(t *testing.T) {
-	const provName = "exec"
+	const provName = "hcl"
 	pool := &pinningChildPool{pinVersion: "1.0.0"}
 
 	comp := provider.NewCompositeRegistry()
@@ -6133,7 +6133,7 @@ func TestExecute_ChildRuntimePolicy_InvalidAcquisition(t *testing.T) {
 	child := newTestSolution(map[string]*resolver.Resolver{
 		"version": {
 			Resolve: &resolver.ResolvePhase{
-				With: []resolver.ProviderSource{{Provider: "exec"}},
+				With: []resolver.ProviderSource{{Provider: "hcl"}},
 			},
 		},
 	}, nil)
