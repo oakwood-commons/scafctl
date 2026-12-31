@@ -2114,10 +2114,12 @@ func TestDiataxisDocsStructureAndAliases(t *testing.T) {
 	root := findProjectRoot()
 	docsDir := filepath.Join(root, "docs")
 
-	for _, section := range []string{"getting-started", "concepts", "guides", "cookbooks", "reference", "contributing"} {
+	for _, section := range []string{"getting-started", "concepts", "guides", "examples", "reference", "contributing"} {
 		require.DirExists(t, filepath.Join(docsDir, section))
 		require.FileExists(t, filepath.Join(docsDir, section, "_index.md"))
 	}
+	assert.NoDirExists(t, filepath.Join(docsDir, "cookbooks"))
+	assert.NoDirExists(t, filepath.Join(root, "examples", "solutions", "cookbooks"))
 	assert.NoDirExists(t, filepath.Join(docsDir, "tutorials"))
 	assert.NoDirExists(t, filepath.Join(docsDir, "design"))
 	assert.NoFileExists(t, filepath.Join(docsDir, "stability.md"))
@@ -2205,6 +2207,9 @@ func TestDiataxisDocsStructureAndAliases(t *testing.T) {
 		"/docs/hugo-guide/",
 		"/docs/design/",
 		"/docs/design/plugin-protocol-contract/",
+		"/docs/cookbooks/",
+		"/docs/cookbooks/starter-recipes/",
+		"/docs/cookbooks/catalog-solutions/",
 	}
 	for _, alias := range requiredAliases {
 		assert.Contains(t, aliasSet, alias, "missing legacy redirect alias %s", alias)
@@ -2226,6 +2231,119 @@ func TestDiataxisDocsStructureAndAliases(t *testing.T) {
 		"catalog-tutorial.md",
 		"connect-ai-agent.md",
 	}, gettingStartedPages, "docs/getting-started must contain only the 6 core onboarding lessons")
+}
+
+func TestNoChefCookbookOrRecipeTerminology(t *testing.T) {
+	t.Parallel()
+
+	root := findProjectRoot()
+	containsWord := func(text string, targets ...string) bool {
+		for _, tok := range strings.FieldsFunc(text, func(r rune) bool {
+			return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_'
+		}) {
+			for _, target := range targets {
+				if strings.EqualFold(tok, target) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	stripFrontmatter := func(raw []byte) string {
+		text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		if strings.HasPrefix(text, "---\n") {
+			if endIdx := strings.Index(text[4:], "\n---\n"); endIdx >= 0 {
+				return text[4+endIdx+5:]
+			}
+		}
+		return text
+	}
+
+	var cookbookHits []string
+	checkCookbookFile := func(relPath string) {
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relPath)))
+		require.NoError(t, err)
+		body := stripFrontmatter(raw)
+		if containsWord(body, "cookbook", "cookbooks") {
+			cookbookHits = append(cookbookHits, relPath)
+		}
+	}
+
+	checkCookbookFile("home/_index.md")
+	err := filepath.WalkDir(filepath.Join(root, "docs"), func(p string, d iofs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || !strings.EqualFold(filepath.Ext(d.Name()), ".md") {
+			return nil
+		}
+		rel, relErr := filepath.Rel(root, p)
+		require.NoError(t, relErr)
+		checkCookbookFile(filepath.ToSlash(rel))
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Empty(t, cookbookHits, "docs and homepage bodies must not contain Chef 'cookbook' terminology: %v", cookbookHits)
+
+	recipePaths := []string{
+		"home/_index.md",
+		"docs/_index.md",
+		"docs/contributing/hugo-guide.md",
+	}
+	for _, dir := range []string{"docs/getting-started", "docs/examples"} {
+		walkErr := filepath.WalkDir(filepath.Join(root, filepath.FromSlash(dir)), func(p string, d iofs.DirEntry, wErr error) error {
+			if wErr != nil {
+				return wErr
+			}
+			if !d.IsDir() && strings.EqualFold(filepath.Ext(d.Name()), ".md") {
+				rel, rErr := filepath.Rel(root, p)
+				require.NoError(t, rErr)
+				recipePaths = append(recipePaths, filepath.ToSlash(rel))
+			}
+			return nil
+		})
+		require.NoError(t, walkErr)
+	}
+	var recipeHits []string
+	for _, relPath := range recipePaths {
+		raw, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(relPath)))
+		require.NoError(t, readErr)
+		if containsWord(stripFrontmatter(raw), "recipe", "recipes") {
+			recipeHits = append(recipeHits, relPath)
+		}
+	}
+	assert.Empty(t, recipeHits, "homepage, getting-started, examples, and hugo-guide must not contain Chef 'recipe' terminology: %v", recipeHits)
+
+	var metadataHits []string
+	solWalkErr := filepath.WalkDir(filepath.Join(root, "examples", "solutions"), func(p string, d iofs.DirEntry, wErr error) error {
+		if wErr != nil {
+			return wErr
+		}
+		if d.IsDir() || (!strings.HasSuffix(d.Name(), ".yaml") && !strings.HasSuffix(d.Name(), ".yml")) {
+			return nil
+		}
+		raw, readErr := os.ReadFile(p)
+		if readErr != nil {
+			return readErr
+		}
+		var sol solution.Solution
+		if yamlErr := sol.UnmarshalFromBytes(raw); yamlErr != nil {
+			return nil //nolint:nilerr // non-solution YAML partials are ignored
+		}
+		rel, _ := filepath.Rel(root, p)
+		if strings.EqualFold(sol.Metadata.Category, "cookbooks") || strings.EqualFold(sol.Metadata.Category, "cookbook") {
+			metadataHits = append(metadataHits, filepath.ToSlash(rel)+":category="+sol.Metadata.Category)
+		}
+		for _, tag := range sol.Metadata.Tags {
+			if strings.EqualFold(tag, "cookbook") || strings.EqualFold(tag, "cookbooks") {
+				metadataHits = append(metadataHits, filepath.ToSlash(rel)+":tag="+tag)
+			}
+		}
+		return nil
+	})
+	require.NoError(t, solWalkErr)
+	assert.Empty(t, metadataHits, "solution metadata must not use cookbook category or tags: %v", metadataHits)
 }
 
 func TestTutorialsDrift(t *testing.T) {

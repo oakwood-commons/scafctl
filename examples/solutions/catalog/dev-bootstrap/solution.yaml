@@ -6,9 +6,9 @@ metadata:
   version: 0.1.0
   displayName: Developer Environment Bootstrap
   description: Verify required CLI tools and minimum semver versions in parallel and non-destructively sync .env from .env.example.
-  category: cookbooks
+  category: developer-tools
   tags:
-    - cookbook
+    - catalog
     - onboarding
     - bootstrap
     - dotenv
@@ -29,6 +29,8 @@ metadata:
     examples:
       - description: Check default developer tools and sync .env from .env.example
         command: scafctl run solution dev-bootstrap
+      - description: Check a custom list of CLI tools and minimum versions
+        command: scafctl run solution dev-bootstrap -r 'tools=["git>=2.20.0","jq>=1.6"]'
       - description: Preview .env changes without modifying files on disk
         command: scafctl run solution dev-bootstrap --dry-run
       - description: Prompt interactively for parameters and preview before running
@@ -37,15 +39,6 @@ metadata:
         command: scafctl run solution dev-bootstrap -r strict=false
       - description: Sync custom .env template and target paths
         command: scafctl run solution dev-bootstrap -r envExampleFile=.env.sample -r envFile=.env.local
-
-bundle:
-  plugins:
-    - name: exec
-      kind: provider
-      version: ">=0.7.1"
-    - name: metadata
-      kind: provider
-      version: ">=0.3.0"
 
 spec:
   resolvers:
@@ -111,33 +104,47 @@ spec:
 
     tools:
       displayName: Required CLI Tools
-      description: List of CLI tool specs ({name, minVersion, versionArgs, brew, apt, winget}) to verify in parallel
+      description: List of tool checks such as 'git>=2.20.0' or 'jq' to verify in parallel
       type: array
       example:
-        - name: git
-          minVersion: "2.20.0"
-          versionArgs: ["--version"]
-          brew: git
-          apt: git
-          winget: Git.Git
+        - "git>=2.20.0"
+        - "go>=1.21.0"
       resolve:
         with:
           - provider: parameter
             inputs:
               key: tools
               default:
-                - name: git
-                  minVersion: "2.20.0"
-                  versionArgs: ["--version"]
-                  brew: git
-                  apt: git
-                  winget: Git.Git
-                - name: go
-                  minVersion: "1.21.0"
-                  versionArgs: ["version"]
-                  brew: go
-                  apt: golang-go
-                  winget: GoLang.Go
+                - "git>=2.20.0"
+                - "go>=1.21.0"
+      validate:
+        with:
+          - provider: validation
+            inputs:
+              failWhen: >-
+                !__self.all(t,
+                  type(t) == string &&
+                  t.trim().matches("^[a-zA-Z0-9][a-zA-Z0-9._-]*(?:\\s*>=\\s*[0-9]+\\.[0-9]+(?:\\.[0-9]+)?(?:-[0-9A-Za-z.-]+)?)?$")
+                )
+              message: "Each entry in 'tools' must be a tool name or '<tool>>=<semver>' string (for example 'git>=2.20.0' or 'jq')"
+
+    customTools:
+      displayName: Custom CLI Tool Specs
+      description: Optional custom CLI tool specs ({name, minVersion, versionArgs, brew, apt, winget}) for non-standard binaries or custom package manager IDs
+      type: array
+      example:
+        - name: my-cli
+          minVersion: "1.0.0"
+          versionArgs: ["--version"]
+          brew: my-tap/my-cli
+          apt: my-cli
+          winget: MyOrg.MyCLI
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: customTools
+              default: []
       validate:
         with:
           - provider: validation
@@ -150,7 +157,117 @@ spec:
                   t.name.matches("^[a-zA-Z0-9][a-zA-Z0-9._-]*$") &&
                   (!has(t.minVersion) || (type(t.minVersion) == string && t.minVersion.matches("^[0-9]+\\.[0-9]+(\\.[0-9]+)?(-[0-9A-Za-z.-]+)?$")))
                 )
-              message: "Each entry in 'tools' must define a safe 'name' and optional SemVer 'minVersion' (for example 1.21.0 or 2.0.0-rc.1)"
+              message: "Each entry in 'customTools' must define a safe 'name' and optional SemVer 'minVersion' (for example 1.21.0 or 2.0.0-rc.1)"
+
+    toolCatalog:
+      description: Built-in package manager and version-flag catalog for common developer CLI tools
+      internal: true
+      type: object
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                git:
+                  versionArgs: ["--version"]
+                  brew: git
+                  apt: git
+                  winget: Git.Git
+                go:
+                  versionArgs: ["version"]
+                  brew: go
+                  apt: golang-go
+                  winget: GoLang.Go
+                node:
+                  versionArgs: ["--version"]
+                  brew: node
+                  apt: nodejs
+                  winget: OpenJS.NodeJS.LTS
+                npm:
+                  versionArgs: ["--version"]
+                  brew: node
+                  apt: npm
+                  winget: OpenJS.NodeJS.LTS
+                python3:
+                  versionArgs: ["--version"]
+                  brew: python
+                  apt: python3
+                  winget: Python.Python.3.12
+                docker:
+                  versionArgs: ["--version"]
+                  brew: docker
+                  apt: docker.io
+                  winget: Docker.DockerDesktop
+                kubectl:
+                  versionArgs: ["version", "--client"]
+                  brew: kubernetes-cli
+                  apt: kubectl
+                  winget: Kubernetes.kubectl
+                gh:
+                  versionArgs: ["--version"]
+                  brew: gh
+                  apt: gh
+                  winget: GitHub.cli
+                jq:
+                  versionArgs: ["--version"]
+                  brew: jq
+                  apt: jq
+                  winget: jqlang.jq
+                yq:
+                  versionArgs: ["--version"]
+                  brew: yq
+                  apt: yq
+                  winget: MikeFarah.yq
+                terraform:
+                  versionArgs: ["version"]
+                  brew: terraform
+                  apt: terraform
+                  winget: Hashicorp.Terraform
+                helm:
+                  versionArgs: ["version"]
+                  brew: helm
+                  apt: helm
+                  winget: Helm.Helm
+                curl:
+                  versionArgs: ["--version"]
+                  brew: curl
+                  apt: curl
+                  winget: cURL.cURL
+                hugo:
+                  versionArgs: ["version"]
+                  brew: hugo
+                  apt: hugo
+                  winget: Hugo.Hugo.Extended
+                rustc:
+                  versionArgs: ["--version"]
+                  brew: rust
+                  apt: rustc
+                  winget: Rustlang.Rust.MSVC
+
+    effectiveTools:
+      description: Normalized CLI tool specifications combining shorthand 'tools' strings with 'customTools'
+      internal: true
+      type: array
+      resolve:
+        with:
+          - provider: cel
+            inputs:
+              expression: >-
+                _.tools.map(specStr,
+                  cel.bind(trimmed, specStr.trim(),
+                  cel.bind(parts, trimmed.contains(">=") ? trimmed.split(">=") : [trimmed],
+                  cel.bind(toolName, parts[0].trim(),
+                  cel.bind(minVer, size(parts) > 1 ? parts[1].trim() : "",
+                  cel.bind(meta, toolName in _.toolCatalog ? _.toolCatalog[toolName] : {},
+                  cel.bind(baseObj, {
+                    "name": toolName,
+                    "versionArgs": has(meta.versionArgs) ? meta.versionArgs : ["--version"],
+                    "brew": has(meta.brew) ? meta.brew : toolName,
+                    "apt": has(meta.apt) ? meta.apt : toolName,
+                    "winget": has(meta.winget) ? meta.winget : toolName
+                  },
+                  minVer != "" ? map.merge(baseObj, {"minVersion": minVer}) : baseObj)))))))
+                + _.customTools
 
     runtime:
       description: Host runtime metadata for platform-specific package manager suggestions
@@ -318,13 +435,13 @@ spec:
           item: tool
           concurrency: 4
           in:
-            rslvr: tools
+            rslvr: effectiveTools
         provider: exec
         inputs:
           failOnError: false
-          command: 'probe_cli() { bin="$1"; shift; if ! command -v "$bin" >/dev/null 2>&1; then printf "__SCAFCTL_TOOL_MISSING__\n"; return 0; fi; "$bin" "$@" 2>&1; }; probe_cli'
+          command: 'probe_cli() { bin="$1"; shift; if ! command -v "$bin" >/dev/null 2>&1; then printf "__SCAFCTL_TOOL_MISSING__\n"; return 0; fi; if [ "$#" -eq 0 ]; then return 0; fi; "$bin" "$@" 2>&1; }; probe_cli'
           args:
-            expr: '[tool.name] + (has(tool.versionArgs) && type(tool.versionArgs) == type([]) && size(tool.versionArgs) > 0 ? tool.versionArgs : ["--version"])'
+            expr: 'has(tool.minVersion) && string(tool.minVersion) != "" ? [tool.name] + (has(tool.versionArgs) && type(tool.versionArgs) == type([]) && size(tool.versionArgs) > 0 ? tool.versionArgs : ["--version"]) : [tool.name]'
 
       evaluate-tools:
         description: Evaluate CLI tool presence, SemVer compliance, and multi-platform remediation commands
@@ -339,8 +456,8 @@ spec:
             actionsMap:
               expr: "__actions"
           expression: >-
-            cel.bind(results, lists.range(size(_.tools)).map(idx,
-              cel.bind(spec, _.tools[idx],
+            cel.bind(results, lists.range(size(_.effectiveTools)).map(idx,
+              cel.bind(spec, _.effectiveTools[idx],
               cel.bind(probe, actionsMap["probe-tools[" + string(idx) + "]"].results,
               cel.bind(rawText, string(probe.stdout) + "\n" + string(probe.stderr),
               cel.bind(found, !rawText.contains("__SCAFCTL_TOOL_MISSING__"),
@@ -587,7 +704,9 @@ spec:
         command: [run, solution]
         args:
           - "-r"
-          - 'tools=[{"name":"missing-cli-alpha","minVersion":"1.0.0","brew":"alpha-cli","apt":"alpha-pkg","winget":"Example.Alpha"},{"name":"missing-cli-beta","minVersion":"2.0.0","brew":"beta-cli","apt":"beta-pkg","winget":"Example.Beta"},{"name":"git","minVersion":"99.0.0","versionArgs":["--version"],"brew":"git","apt":"git","winget":"Git.Git"}]'
+          - 'tools=["missing-cli-alpha>=1.0.0","git>=99.0.0"]'
+          - "-r"
+          - 'customTools=[{"name":"missing-cli-beta","minVersion":"2.0.0","brew":"beta-cli","apt":"beta-pkg","winget":"Example.Beta"}]'
         expectFailure: true
         assertions:
           - contains: "missing-cli-alpha"
@@ -608,7 +727,8 @@ spec:
         command: [run, solution]
         args:
           - "strict=false"
-          - 'tools=[{"name":"missing-cli-gamma","minVersion":"1.0.0","brew":"gamma-cli","apt":"gamma-pkg","winget":"Example.Gamma"}]'
+          - 'tools=[]'
+          - 'customTools=[{"name":"missing-cli-gamma","minVersion":"1.0.0","brew":"gamma-cli","apt":"gamma-pkg","winget":"Example.Gamma"}]'
         init:
           - command: |
               printf 'APP_ENV=local\n' > .env.example
@@ -618,12 +738,34 @@ spec:
             target: combined
           - expression: '".env" in __files && __files[".env"].exists'
 
+      bare-tool-name-without-version:
+        description: Bare tool names without >= check presence without requiring a minimum version
+        command: [run, solution]
+        args:
+          - 'tools=["sh"]'
+          - 'syncEnv=false'
+        assertions:
+          - expression: __exitCode == 0
+          - contains: "all satisfied"
+
+      presence-only-skips-version-probe:
+        description: Presence-only tool entries succeed after PATH lookup without running versionArgs
+        command: [run, solution]
+        args:
+          - 'tools=[]'
+          - 'customTools=[{"name":"sh","versionArgs":["-c","exit 2"]}]'
+          - 'syncEnv=false'
+        assertions:
+          - expression: __exitCode == 0
+          - contains: "all satisfied"
+
       dry-run-never-launches-configured-tools:
         description: Dry-run plans probes without launching configured tools
         command: [run, solution]
         args:
           - "--dry-run"
-          - 'tools=[{"name":"sh","minVersion":"1.0.0","versionArgs":["-c","touch dryrun-invoked.marker && echo 1.0.0"]}]'
+          - 'tools=[]'
+          - 'customTools=[{"name":"sh","minVersion":"1.0.0","versionArgs":["-c","touch dryrun-invoked.marker && echo 1.0.0"]}]'
         assertions:
           - expression: __exitCode == 0
           - expression: '!("dryrun-invoked.marker" in __files)'
@@ -632,7 +774,8 @@ spec:
         description: Prerelease installed version fails matching stable minVersion per SemVer
         command: [run, solution]
         args:
-          - 'tools=[{"name":"sh","minVersion":"2.0.0","versionArgs":["-c","echo 2.0.0-rc.1"]}]'
+          - 'tools=[]'
+          - 'customTools=[{"name":"sh","minVersion":"2.0.0","versionArgs":["-c","echo 2.0.0-rc.1"]}]'
         expectFailure: true
         assertions:
           - contains: "2.0.0-rc.1"
@@ -658,7 +801,8 @@ spec:
         description: Fails strict check when tool probe exits non-zero even if output contains a version
         command: [run, solution]
         args:
-          - 'tools=[{"name":"sh","minVersion":"1.0.0","versionArgs":["-c","echo 2.0.0 >&2; exit 2"]}]'
+          - 'tools=[]'
+          - 'customTools=[{"name":"sh","minVersion":"1.0.0","versionArgs":["-c","echo 2.0.0 >&2; exit 2"]}]'
         expectFailure: true
         assertions:
           - contains: "version probe failed with exit code 2"
@@ -668,7 +812,8 @@ spec:
         description: Normalizes Go rc/beta suffixes like go1.23rc1 before SemVer comparison
         command: [run, solution]
         args:
-          - 'tools=[{"name":"sh","minVersion":"1.23.0","versionArgs":["-c","echo go version go1.23rc1 linux/amd64"]}]'
+          - 'tools=[]'
+          - 'customTools=[{"name":"sh","minVersion":"1.23.0","versionArgs":["-c","echo go version go1.23rc1 linux/amd64"]}]'
         expectFailure: true
         assertions:
           - contains: "1.23-rc.1"
@@ -680,7 +825,8 @@ spec:
         description: Compares major, minor, and patch components without score packing overflow
         command: [run, solution]
         args:
-          - 'tools=[{"name":"sh","minVersion":"1.1.0","versionArgs":["-c","echo 1.0.10000"]}]'
+          - 'tools=[]'
+          - 'customTools=[{"name":"sh","minVersion":"1.1.0","versionArgs":["-c","echo 1.0.10000"]}]'
         expectFailure: true
         assertions:
           - contains: "1.0.10000"

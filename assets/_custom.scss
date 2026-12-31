@@ -673,10 +673,53 @@ body {
 
 .bp-hero-body {
   display: grid;
-  grid-template-columns: 1.25fr 1fr;
+  grid-template-columns: 1fr;
   align-items: center;
-  gap: 1.75rem;
+  gap: 1.5rem;
   padding: 1.8rem 0 1.6rem;
+}
+
+.bp-pipeline-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: -0.75rem 0 2rem;
+  padding: 0.9rem 1.25rem;
+  background: rgba(4, 16, 32, 0.72);
+  border: 1px solid $bp-border;
+  border-radius: 7px;
+}
+
+.bp-pipeline-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.78rem;
+  color: #ffffff;
+
+  svg {
+    width: 22px;
+    height: 22px;
+    flex-shrink: 0;
+  }
+
+  span {
+    color: $bp-text-secondary;
+  }
+
+  strong {
+    color: $bp-cyan;
+    font-weight: 600;
+  }
+}
+
+.bp-pipeline-arrow {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.85rem;
+  color: $bp-mint;
 }
 
 .bp-eyebrow {

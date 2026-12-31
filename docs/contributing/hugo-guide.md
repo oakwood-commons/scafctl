@@ -70,7 +70,7 @@ scafctl/
 |   +-- getting-started/   # 6-lesson Core Onboarding Track (STEP 01 OF 06 .. STEP 06 OF 06)
 |   +-- concepts/          # Mental model, execution lifecycle, glossary, security, stability
 |   +-- guides/            # Task-oriented How-To guides grouped by job
-|   +-- cookbooks/         # Embedded starter recipes and catalog solutions
+|   +-- examples/          # Embedded starter examples and catalog solutions
 |   +-- reference/         # CLI grammar, providers, output shapes, and REST API reference
 |   +-- contributing/      # Hugo guide and architecture/design docs (excluded from search)
 +-- static/
@@ -101,7 +101,7 @@ The `weight` parameter controls navigation and walkthrough order (lower numbers 
 
 ### Guided Walkthrough Stepper (`docs/getting-started/`)
 
-Regular pages under `docs/getting-started/` automatically display the Blueprint walkthrough progress bar (`STEP 01 OF 06` through `STEP 06 OF 06`) at the top of the page and `PREVIOUS` / `NEXT` transition cards at the bottom. Pages in `docs/concepts/`, `docs/guides/`, `docs/cookbooks/`, `docs/reference/`, and `docs/contributing/` omit the stepper. Individual pages in `docs/getting-started/` can opt out via front matter:
+Regular pages under `docs/getting-started/` automatically display the Blueprint walkthrough progress bar (`STEP 01 OF 06` through `STEP 06 OF 06`) at the top of the page and `PREVIOUS` / `NEXT` transition cards at the bottom. Pages in `docs/concepts/`, `docs/guides/`, `docs/examples/`, `docs/reference/`, and `docs/contributing/` omit the stepper. Individual pages in `docs/getting-started/` can opt out via front matter:
 
 ```yaml
 ---

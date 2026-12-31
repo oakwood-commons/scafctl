@@ -300,16 +300,16 @@ spec:
 	require.NoError(t, json.Unmarshal([]byte(out), &data))
 	assert.Equal(t, "legacy-ok", data["ok"])
 
-	// Existing cookbooks declaring local providers in bundle.plugins validate cleanly with --strict.
-	for _, cookbook := range []string{
-		filepath.Join("examples", "solutions", "cookbooks", "ai-harness-sync", "solution.yaml"),
-		filepath.Join("examples", "solutions", "cookbooks", "repo-drift-audit", "solution.yaml"),
+	// Existing solutions declaring built-in providers in bundle.plugins validate cleanly with --strict.
+	for _, examplePath := range []string{
+		filepath.Join("examples", "solutions", "tutorials", "solution.yaml"),
+		filepath.Join("examples", "solutions", "render-config", "solution.yaml"),
 	} {
-		t.Run(cookbook, func(t *testing.T) {
+		t.Run(examplePath, func(t *testing.T) {
 			t.Parallel()
-			absCookbook := filepath.Join(findProjectRoot(), cookbook)
-			_, errOut, exitCode := runScafctlWithEnv(t, env, "validate", "--strict", "-f", absCookbook)
-			require.Equal(t, 0, exitCode, "cookbook validate --strict failed: %s", errOut)
+			absExample := filepath.Join(findProjectRoot(), examplePath)
+			_, errOut, exitCode := runScafctlWithEnv(t, env, "validate", "--strict", "-f", absExample)
+			require.Equal(t, 0, exitCode, "example validate --strict failed: %s", errOut)
 		})
 	}
 }

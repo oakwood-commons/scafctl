@@ -6,9 +6,9 @@ metadata:
   version: 0.1.0
   displayName: Repository Version Drift Audit
   description: Detect and remediate cross-file Go toolchain version drift across go.mod, Dockerfile, .devcontainer, and GitHub Actions workflows.
-  category: cookbooks
+  category: developer-tools
   tags:
-    - cookbook
+    - catalog
     - drift
     - audit
     - golang
@@ -36,12 +36,6 @@ metadata:
         command: scafctl run solution repo-drift-audit -a fix -r backup=true
       - description: Prompt interactively for audit or fix parameters
         command: scafctl run solution repo-drift-audit --interactive-params
-
-bundle:
-  plugins:
-    - name: directory
-      kind: provider
-      version: ">=0.2.1"
 
 spec:
   resolvers:

@@ -151,8 +151,8 @@ func TestFromExample_Errors(t *testing.T) {
 		wantContain string
 	}{
 		{name: "empty query", example: "   ", wantErr: examples.ErrExampleNotFound},
-		{name: "not found", example: "nonexistent-recipe-xyz", wantErr: examples.ErrExampleNotFound},
-		{name: "ambiguous", example: "hello-world", wantErr: examples.ErrAmbiguousExample},
+		{name: "not found", example: "nonexistent-example-xyz", wantErr: examples.ErrExampleNotFound},
+		{name: "ambiguous", example: "child", wantErr: examples.ErrAmbiguousExample},
 		{name: "path traversal", example: "../../etc/passwd", wantErr: examples.ErrPathTraversal},
 		{name: "non-solution config", example: "catalog/native-auth.yaml", wantErr: ErrNotSolutionExample},
 		{name: "multi-file compose example", example: "compose-demo", wantErr: ErrMultiFileExample},

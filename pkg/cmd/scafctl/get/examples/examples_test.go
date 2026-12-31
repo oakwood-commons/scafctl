@@ -137,26 +137,22 @@ func TestCommandExamples_Get_MultipleMatchesShowsNameCategoryPath(t *testing.T) 
 	cliParams := settings.NewCliParams()
 	ioStreams, out, errOut := terminal.NewTestIOStreams()
 	cmd := CommandExamples(cliParams, ioStreams, "scafctl/get")
-	cmd.SetArgs([]string{"hello-world"})
+	cmd.SetArgs([]string{"child"})
 
 	err := cmd.Execute()
 	require.NoError(t, err)
-	assert.Contains(t, errOut.String(), `4 examples match "hello-world"`)
+	assert.Contains(t, errOut.String(), `2 examples match "child"`)
 
 	stdout := out.String()
 	for _, want := range []string{
-		"hello-world-action",
-		"hello-world-catalog",
-		"hello-world-resolver",
-		"hello-world-solution",
-		"actions/hello-world.yaml",
-		"catalog/hello-world/solution.yaml",
-		"resolvers/hello-world.yaml",
-		"solutions/hello-world/solution.yaml",
+		"child-solution",
+		"nested-bundle-child",
+		"solutions/composition/child.yaml",
+		"solutions/nested-bundle/sub/child.yaml",
 	} {
 		assert.Contains(t, stdout, want)
 	}
-	assert.NotContains(t, stdout, "Hello World Action", "displayName must remain hidden in multi-match table output")
+	assert.NotContains(t, stdout, "Nested Bundle Child", "displayName must remain hidden in multi-match table output")
 }
 
 func TestCommandExamples_Get_CategoryFlagRejected(t *testing.T) {

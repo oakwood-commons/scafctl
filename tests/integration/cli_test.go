@@ -13604,7 +13604,7 @@ func TestIntegration_GetExamples_List_OnlySolutions(t *testing.T) {
 		assert.NotContains(t, p, "compose-fidelity")
 		assert.NotContains(t, p, "load-tolerant-compose")
 		assert.False(t, strings.HasPrefix(p, "solutions/tutorials"), "tutorials subtree must be excluded: %s", p)
-		assert.False(t, strings.HasPrefix(p, "solutions/cookbooks"), "cookbooks subtree must be excluded: %s", p)
+		assert.False(t, strings.HasPrefix(p, "solutions/catalog"), "catalog subtree must be excluded: %s", p)
 		n, _ := it["name"].(string)
 		assert.NotContains(t, n, ".yaml", "name must come from metadata, not filename")
 	}
@@ -13682,22 +13682,23 @@ func TestIntegration_GetExamples_Get_NonSolutionByPath(t *testing.T) {
 
 func TestIntegration_GetExamples_Get_MultipleMatchesListed(t *testing.T) {
 	t.Parallel()
-	// "hello-world" matches four examples across basenames and directory slugs.
+	// Exact metadata.name "hello-world" resolves directly to solutions/hello-world/solution.yaml.
+	hwOut, _, hwCode := runScafctl(t, "get", "examples", "hello-world")
+	assert.Equal(t, 0, hwCode)
+	assert.Contains(t, hwOut, "name: hello-world")
+
+	// "child" matches two examples across nested directories.
 	// Rather than error, the command lists all candidates with both name and
 	// path handles so the user can pick one, and exits 0.
-	stdout, stderr, exitCode := runScafctl(t, "get", "examples", "hello-world")
+	stdout, stderr, exitCode := runScafctl(t, "get", "examples", "child")
 	assert.Equal(t, 0, exitCode)
-	assert.Contains(t, stderr, "4 examples match")
+	assert.Contains(t, stderr, "2 examples match")
 	combined := stdout + stderr
 	for _, want := range []string{
-		"hello-world-action",
-		"hello-world-catalog",
-		"hello-world-resolver",
-		"hello-world-solution",
-		"actions/hello-world.yaml",
-		"catalog/hello-world/solution.yaml",
-		"resolvers/hello-world.yaml",
-		"solutions/hello-world/solution.yaml",
+		"child-solution",
+		"nested-bundle-child",
+		"solutions/composition/child.yaml",
+		"solutions/nested-bundle/sub/child.yaml",
 	} {
 		assert.Contains(t, combined, want)
 	}

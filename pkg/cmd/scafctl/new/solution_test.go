@@ -423,7 +423,7 @@ func TestCommandSolution_FromExample(t *testing.T) {
 			},
 			{
 				name:     "ambiguous example query",
-				args:     []string{"--from-example", "hello-world"},
+				args:     []string{"--from-example", "child"},
 				wantCode: exitcode.InvalidInput,
 				wantErr:  "ambiguous example query",
 			},

@@ -8,11 +8,11 @@ aliases:
 # Run Your First Solution
 
 - **Estimated time:** 10 minutes
-- **What you will build / learn:** Inspect and dry-run a premade catalog solution (`dev-bootstrap`), explore its parameters and live execution DAG, then author and run your first `hello.yaml` and parallel `action-deps.yaml` solutions.
+- **What you will build / learn:** Inspect and run the zero-prerequisite official catalog solution (`hello-world`), preview actions with `--dry-run`, explore parameters interactively, and author your first `hello.yaml` and parallel `action-deps.yaml` solutions.
 
 ## What is `scafctl`?
 
-`scafctl` is a declarative CLI and workflow engine for configuration discovery, template rendering, and portable automation:
+`scafctl` is a declarative CLI and workflow engine for Day-0 project scaffolding and Day-2 operational automation:
 
 - **Resolvers** gather, transform, and validate data before any side effect runs.
 - **Actions** execute side effects in dependency order after resolvers finish.
@@ -33,44 +33,80 @@ You should see the semantic version, commit, and Go runtime details for your bin
 
 ## Part 1: Run a Premade Catalog Solution First
 
-Before writing YAML from scratch, inspect and preview a published catalog solution safely.
+Before writing YAML from scratch, inspect and run `hello-world` from the official catalog. It uses only built-in providers (`parameter` and `message`) and works from any directory with zero external prerequisites.
 
-### 1. Browse and Inspect Usage
+### 1. Browse Solutions and Inspect Usage
 
 ~~~shell
-# Goal: list solutions available across local and configured OCI catalogs
-scafctl catalog list
+# Goal: list solutions available across local, default, and official catalogs
+scafctl get solutions
+~~~
 
-# Goal: read the consumer usage card, parameters, and examples for dev-bootstrap
-scafctl get solution dev-bootstrap --usage
+~~~shell
+# Goal: read the consumer usage card, parameters, and examples for hello-world
+scafctl get solution hello-world --usage
 ~~~
 
 `--usage` prints the solution's synopsis, declared parameters (with types and defaults), and exact runnable commands so you know what it needs before running anything.
 
-### 2. Preview Safely with `--dry-run`
+### 2. Run and Preview Safely with `--dry-run`
+
+~~~shell
+# Goal: run hello-world from the catalog with its default greeting
+scafctl run solution hello-world
+~~~
+
+```output
+[ok] displayGreeting (0ms)
+Hello, World!
+```
+
+~~~shell
+# Goal: override the greeting parameter inline
+scafctl run solution hello-world -r greeting="Hello, team!"
+~~~
+
+```output
+[ok] displayGreeting (0ms)
+Hello, team!
+```
 
 ~~~shell
 # Goal: run resolvers and preview what actions would execute without making changes
-scafctl run solution dev-bootstrap --dry-run
+scafctl run solution hello-world --dry-run
 ~~~
+
+```output
+Phase 1
+-------
+  [run] displayGreeting: Would output success message: "Hello, World!" to stdout
+
+Dry run: hello-world (v0.1.0) -- 1 action(s) across 1 phase(s)
+```
 
 Resolvers evaluate real read-only state while workflow actions print their planned `WhatIf` descriptions without modifying files or external systems.
 
-### 3. Fill Parameters Interactively and Watch the Live DAG
+### 3. Fill Parameters Interactively (`--interactive-params`)
 
 ~~~shell
 # Goal: open the schema-driven parameter form before execution (requires a terminal)
-scafctl run solution dev-bootstrap --interactive-params
+scafctl run solution hello-world --interactive-params
 ~~~
 
-![Interactive parameter form driven by solution schema](/images/tutorials/interactive-params-form.svg)
+```output
+╭──────────────────────────────── Hello World Parameters ────────────────────────────────╮
+│  Provide parameter values and press Ctrl+S to run (y to copy command).                 │
+│                                                                                        │
+│  ▸ Greeting Message  — Greeting message printed by the workflow                        │
+│    > Hello, World!                                                                     │
+│                                                                                        │
+│  Command: scafctl run solution hello-world                                             │
+│    [ Submit ]    [ Copy Command ]    [ Shell: Bash ]                                   │
+╰───────────────────────────────────────────────────────────────────────────── form: 1/1 ╯
+F1 help Tab/↑↓ field Ctrl+s submit Alt+t shell Esc cancel
+```
 
-Use `[ Copy Command ]` (`y`) to copy the exact CLI invocation or `Ctrl+S` to execute immediately. When running any multi-step workflow in a terminal, add `-o graph -i` to watch phases execute live:
-
-~~~shell
-# Goal: watch live phased DAG execution in the interactive terminal viewer
-scafctl run solution dev-bootstrap -o graph -i
-~~~
+Use `[ Copy Command ]` (`y`) to copy the exact CLI invocation (toggle Bash/PowerShell quoting with `Alt+t`) or `Ctrl+S` to execute immediately. When you are ready for multi-tool operational catalog solutions such as `dev-bootstrap`, `repo-drift-audit`, and `ai-harness-sync`, see [Catalog Solutions](../examples/catalog-solutions.md).
 
 ## Part 2: Author Your First Solution
 
@@ -146,8 +182,8 @@ Hello, World!
 
 Actions automatically infer dependencies from `__actions.<name>` references and run independent steps concurrently. Look at lines 28-49 of `action-deps.yaml`:
 
-<!-- tutorial-file: getting-started/01-getting-started/action-deps.yaml -->
-```yaml {hl_lines=[31,38,44,45,46,48]}
+<!-- tutorial-file: getting-started/01-getting-started/action-deps.yaml hl="__actions.prepare" hl="block:dependsOn:" -->
+```yaml {hl_lines=[32,39,44,45,46,49]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -200,14 +236,11 @@ spec:
 ```
 <!-- /tutorial-file -->
 
-Run `action-deps.yaml` and inspect its execution graph:
+Run `action-deps.yaml`:
 
 ~~~shell
 # Goal: run the parallel fan-out/fan-in workflow
 scafctl run solution -f action-deps.yaml
-
-# Goal: stream the live phased DAG in an interactive terminal (or omit -i for static output)
-scafctl run solution -f action-deps.yaml -o graph -i
 ~~~
 
 ```output
@@ -216,7 +249,31 @@ Testing billing-api@1.2.0
 Packaged billing-api:1.2.0
 ```
 
-![Interactive phased DAG execution](/images/tutorials/getting-started-dag.svg)
+Render the completed phased execution graph statically for CI logs and terminal output (`-o graph`), or append `-i` in an interactive terminal to explore phases and node details live:
+
+~~~shell
+# Goal: render the completed phased DAG statically
+scafctl run solution -f action-deps.yaml -o graph
+~~~
+
+```output
+   Action Phase 1     ->     Action Phase 2     ->         Action Phase 3
+╭───────────────────╮     ╭───────────────────╮     ╭──────────────────────────╮
+│ ✓ prepare         │ ──▶ │ ✓ lint            │ ──▶ │ ✓ package                │
+│ succeeded · 733µs │     │ succeeded · 875µs │     │ succeeded · 121µs        │
+╰───────────────────╯     │ [<- prepare]      │     │ [<- lint, prepare, test] │
+                          ╰───────────────────╯     ╰──────────────────────────╯
+                          ╭───────────────────╮
+                          │ ✓ test            │
+                          │ succeeded · 762µs │
+                          │ [<- prepare]      │
+                          ╰───────────────────╯
+```
+
+~~~shell
+# Goal: stream the live phased DAG in an interactive terminal
+scafctl run solution -f action-deps.yaml -o graph -i
+~~~
 
 `lint` and `test` executed in parallel once `prepare` finished, and `package` waited on both via `dependsOn: [lint, test]`.
 

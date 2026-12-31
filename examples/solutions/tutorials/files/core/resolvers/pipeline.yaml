@@ -27,12 +27,11 @@ spec:
               operation: get
               name: DATABASE_URL
               raw: true
-          - provider: cel
-            inputs:
-              expression: |
-                _.environment == 'production'
-                  ? 'postgres://prod-db.internal:5432/app'
-                  : 'postgres://localhost:5432/app_dev'
+              default:
+                expr: >-
+                  _.environment == 'production'
+                    ? 'postgres://prod-db.internal:5432/app'
+                    : 'postgres://localhost:5432/app_dev'
 
     raw_users:
       description: Source user inventory

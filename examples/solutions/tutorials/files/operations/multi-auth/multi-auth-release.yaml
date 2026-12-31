@@ -1,0 +1,106 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: multi-auth-release
+  version: 1.0.0
+  displayName: Multi-Auth Release Pipeline
+  description: Combine GitHub, GCP Workload Identity, Microsoft Entra ID, and scrt keyring secrets in one verifiable workflow.
+
+spec:
+  resolvers:
+    artifact_ref:
+      description: Release artifact reference to verify and announce
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: artifact
+              default: ghcr.io/my-org/app:v1.4.0
+
+    entra_auth_header:
+      description: Bearer authorization header shaped from an Entra ID token
+      type: string
+      sensitive: true
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                tkn:
+                  handler: entra
+                  scope: https://graph.microsoft.com/.default
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: '"Bearer " + __self'
+
+  workflow:
+    actions:
+      verify-cloud-release:
+        description: Run release verification with scoped GitHub and GCP tokens
+        provider: exec
+        inputs:
+          command: echo
+          args:
+            - expr: "'Verifying release artifact ' + _.artifact_ref"
+          env:
+            GH_TOKEN:
+              tkn: github
+            GCP_ACCESS_TOKEN:
+              tkn:
+                handler: gcp
+                profile: prod
+                scope: https://www.googleapis.com/auth/cloud-platform
+                minValidFor: 5m
+
+      notify-webhook:
+        description: Post release status using an Entra token and keyring HMAC secret
+        dependsOn:
+          - verify-cloud-release
+        provider: http
+        inputs:
+          url: https://api.example.com/v1/releases
+          method: POST
+          acceptableStatusCodes: ["2xx"]
+          headers:
+            Authorization:
+              rslvr: entra_auth_header
+            X-Webhook-Secret:
+              scrt: webhook-hmac-secret
+          body:
+            expr: '{"artifact": _.artifact_ref, "status": "verified"}'
+
+  testing:
+    config:
+      skipBuiltins:
+        - resolve-defaults
+    cases:
+      validate-strict:
+        description: Multi-auth solution passes strict static validation offline
+        command: [validate]
+        args: ["--strict"]
+        assertions:
+          - expression: "__exitCode == 0"
+
+      offline-dryrun-json:
+        description: Dry-run emits symbolic tkn and scrt placeholders without live credentials
+        command: [run, solution]
+        args: ["--dry-run", "-o", "json"]
+        assertions:
+          - expression: "__exitCode == 0"
+          - contains: "tkn:github"
+          - contains: "tkn:gcp"
+          - contains: "scrt:webhook-hmac-secret"
+          - notContains: "Bearer"
+
+      offline-dryrun-verbose:
+        description: Verbose dry-run emits deferred credential placeholders and keeps sensitive resolver inputs redacted
+        command: [run, solution]
+        args: ["--dry-run", "--verbose"]
+        assertions:
+          - expression: "__exitCode == 0"
+          - contains: "tkn:gcp, tkn:github"
+          - contains: "scrt:webhook-hmac-secret"
+          - notContains: "Bearer"

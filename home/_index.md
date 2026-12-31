@@ -12,45 +12,64 @@ type: docs
   <div class="bp-hero-body">
     <div>
       <div class="bp-eyebrow"><span class="bp-dot" aria-hidden="true"></span><span>CONFIGURATION FLOW // DECLARATIVE BY DESIGN</span></div>
-      <h1 class="bp-hero-title" id="bp-hero-heading">Discover data, shape config,<br>and run portable workflows.</h1>
-      <p class="bp-hero-desc"><code>scafctl</code> is a cross-platform CLI and workflow engine for humans and AI agents that turns project setup, configuration, and automation into testable, reusable <strong>Solutions</strong>. Gather live data from APIs, files, Git, and environments, transform and merge configuration safely with <a href="https://cel.dev/">CEL</a>, execute parallel action graphs across Linux, macOS, Windows, and CI, share versioned bundles via OCI registries, and let AI coding assistants inspect schemas and preview changes deterministically over MCP.</p>
+      <h1 class="bp-hero-title" id="bp-hero-heading">Replace brittle setup and ops scripts<br>with testable, portable Solutions.</h1>
+      <p class="bp-hero-desc"><code>scafctl</code> turns both Day-0 project scaffolding and Day-2 operational automation into deterministic, human-reviewable YAML <strong>Solutions</strong> for humans and AI agents. Gather live data from APIs, files, Git, and environments, shape and validate configuration with <a href="https://cel.dev/">CEL</a>, execute parallel workflows on Linux, macOS, and Windows with built-in POSIX shell and multi-cloud auth, and share versioned bundles via OCI catalogs.</p>
       <div class="bp-cta-row">
         <a class="bp-btn-primary" href="docs/getting-started/getting-started/">Get Started -&gt;</a>
-        <a class="bp-btn-secondary" href="docs/guides/">Explore Guides</a>
+        <a class="bp-btn-secondary" href="docs/getting-started/connect-ai-agent/">Connect Your AI Agent</a>
+        <a class="bp-btn-secondary" href="docs/examples/">Explore Examples</a>
       </div>
       <div class="bp-hero-badges">
         <a href="docs/concepts/stability/"><img src="https://img.shields.io/badge/Status-Beta-00b4d8" alt="Status: Beta"></a>
-        <a href="https://goreportcard.com/report/github.com/oakwood-commons/scafctl"><img src="https://goreportcard.com/badge/github.com/oakwood-commons/scafctl" alt="Go Report Card"></a>
         <a href="https://github.com/oakwood-commons/scafctl/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License"></a>
         <a href="https://github.com/oakwood-commons/scafctl/releases"><img src="https://img.shields.io/github/v/release/oakwood-commons/scafctl" alt="Release"></a>
       </div>
     </div>
-    <svg class="bp-diagram" viewBox="0 0 360 300" aria-hidden="true">
-      <g class="construction">
-        <path d="M42 25V272M318 25V272M24 50H336M24 239H336M180 12V282" stroke-dasharray="3 5"/>
-        <path d="M85 17H275M85 12V22M275 12V22M336 65V221M331 65H341M331 221H341M30 38H54M42 26V50M306 251H330M318 239V263"/>
-        <circle cx="180" cy="142" r="112" stroke-dasharray="2 6"/>
-      </g>
-      <g class="flow">
-        <path d="M160 48H190L204 62V100H156V52Q156 48 160 48ZM190 48V62H204M180 101V159M90 178V164Q90 159 96 159H264Q270 159 270 165V178M180 159V178"/>
-        <rect x="66" y="178" width="48" height="48" rx="7"/>
-        <rect x="156" y="178" width="48" height="48" rx="7"/>
-        <rect x="246" y="178" width="48" height="48" rx="7"/>
-        <ellipse cx="90" cy="195" rx="10" ry="4"/>
-        <path d="M80 195V209C80 215 100 215 100 209V195M80 202C80 208 100 208 100 202M172 195L179 202L172 209M182 195L189 202L182 209"/>
-        <path d="M265 193L279 202L265 211Z"/>
-      </g>
-      <circle class="status" cx="209" cy="100" r="10"/>
-      <path class="status-mark" d="M205 100L208 103L213 97"/>
-      <text x="90" y="248" text-anchor="middle">DATA</text>
-      <text x="180" y="248" text-anchor="middle">TRANSFORM</text>
-      <text x="270" y="248" text-anchor="middle">EXECUTE</text>
-      <text x="180" y="35" text-anchor="middle">CONFIGURATION FLOW</text>
-    </svg>
   </div>
   <div class="bp-hero-footer">
     <span>DECLARATIVE BY DESIGN.</span>
     <span class="bp-state">LINUX / MACOS / WINDOWS // 24 PROVIDERS // MCP READY</span>
+  </div>
+</div>
+
+<div class="bp-pipeline-strip" aria-label="scafctl execution pipeline">
+  <div class="bp-pipeline-step">
+    <svg viewBox="0 0 24 24" fill="none" stroke="#00e9f2" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+    <span><strong>Solution YAML</strong><br>Inputs &amp; schema</span>
+  </div>
+  <span class="bp-pipeline-arrow" aria-hidden="true">-&gt;</span>
+  <div class="bp-pipeline-step">
+    <svg viewBox="0 0 24 24" fill="none" stroke="#00e9f2" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+    <span><strong>1. Resolvers</strong><br>Read-only DAG</span>
+  </div>
+  <span class="bp-pipeline-arrow" aria-hidden="true">-&gt;</span>
+  <div class="bp-pipeline-step">
+    <svg viewBox="0 0 24 24" fill="none" stroke="#00e9f2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="7 7 12 12 7 17"/><polyline points="13 7 18 12 13 17"/></svg>
+    <span><strong>2. Transform &amp; Validate</strong><br>Shape &amp; gate</span>
+  </div>
+  <span class="bp-pipeline-arrow" aria-hidden="true">-&gt;</span>
+  <div class="bp-pipeline-step">
+    <svg viewBox="0 0 24 24" fill="#00e9f2" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+    <span><strong>3. Actions</strong><br>Parallel workflow</span>
+  </div>
+</div>
+
+## Choose Your On-Ramp
+
+<div class="bp-pillars">
+  <div class="bp-card">
+    <div class="bp-card-head">
+      <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+      <h3>Start from the CLI</h3>
+    </div>
+    <p>Install <code>scafctl</code>, run <code>scafctl run solution hello-world</code> with zero copy-pasting, and follow the 6-lesson <a href="docs/getting-started/getting-started/">Core Track</a> to author resolvers, actions, tests, and OCI bundles.</p>
+  </div>
+  <div class="bp-card">
+    <div class="bp-card-head">
+      <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
+      <h3>Start with AI</h3>
+    </div>
+    <p>Run <code>scafctl mcp init</code> to connect VS Code, Claude, Cursor, or OpenCode in one minute so your assistant authors validated, dry-runnable YAML against live schemas (<a href="docs/getting-started/connect-ai-agent/">Connect Your AI Agent</a>).</p>
   </div>
 </div>
 
@@ -63,36 +82,125 @@ type: docs
 
    {{< install-tabs "walkthrough" >}}
 
-2. **Define a Solution (`hello.yaml`)**
+2. **Run `hello-world` from Any Directory**
 
-   Declare resolvers to gather and transform data, and optional workflow actions to execute side effects:
+   Inspect parameters with `--usage` and run the official catalog `hello-world` solution with zero copy-pasting or plugin fetches:
+
+   ```shell
+   scafctl get solution hello-world --usage
+   ```
+
+   ```shell
+   scafctl run solution hello-world
+   ```
+
+   ```output
+   [ok] displayGreeting (0ms)
+   Hello, World!
+   ```
+
+   Override its parameter inline from the CLI:
+
+   ```shell
+   scafctl run solution hello-world -r greeting="Hello, team!"
+   ```
+
+   ```output
+   [ok] displayGreeting (0ms)
+   Hello, team!
+   ```
+
+3. **Peek Inside `hello-world` YAML**
+
+   Every Solution pairs typed `spec.resolvers` with `spec.workflow.actions` -- plain literals and `rslvr:` references with zero magic:
 
    ```yaml
    apiVersion: scafctl.io/v1
    kind: Solution
    metadata:
-     name: hello
-     version: 1.0.0
+     name: hello-world
+     version: 0.1.0
    spec:
      resolvers:
        greeting:
          type: string
          resolve:
            with:
-             - provider: cel
+             - provider: parameter
                inputs:
-                 expression: "'Hello, ' + 'world!'"
-   ```
-
-3. **Run and Inspect**
-
-   Evaluate resolvers and emit structured YAML or JSON output:
-
-   ```shell
-   scafctl run resolver -f hello.yaml -o yaml
-   # greeting: Hello, world!
+                 key: greeting
+                 default: Hello, World!
+     workflow:
+       actions:
+         displayGreeting:
+           provider: message
+           inputs:
+             type: success
+             message:
+               rslvr: greeting
    ```
 {{% /steps %}}
+
+---
+
+## Before & After: Scripts vs. Solutions
+
+| Dimension | Ad-Hoc Scripts (`setup.sh` + `setup.ps1`) | Declarative `solution.yaml` |
+| --- | --- | --- |
+| **Cross-OS portability** | Two divergent scripts (`bash` + PowerShell) | One YAML file using an embedded POSIX shell |
+| **Discoverability** | Read source code or hope comments match flags | `scafctl get solution <name> --usage` and `--interactive-params` |
+| **Safe previews** | Re-implement `--dry-run` by hand per step | Resolvers gather read-only state; actions print `WhatIf` plans |
+| **Input & rule checks** | Late runtime crashes after partial writes | Aggregated `validate` barriers fail before any action runs |
+| **Testing** | Fragile shell mocks or manual smoke runs | Sandboxed `scafctl test` assertions against `__output` and `__files` |
+
+---
+
+## Six Pillars of Portable Automation
+
+<div class="bp-pillars">
+  <div class="bp-card">
+    <div class="bp-card-head">
+      <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="12" r="3"/><line x1="8.59" y1="7.51" x2="15.42" y2="10.49"/><line x1="15.41" y1="13.51" x2="8.59" y2="16.49"/></svg>
+      <h3>Determinism</h3>
+    </div>
+    <p>Separate read-only <code>spec.resolvers</code> from side-effecting <code>spec.workflow.actions</code>, infer parallel DAG waves automatically, and verify plans with <code>--dry-run</code> and diffable snapshots.</p>
+  </div>
+  <div class="bp-card">
+    <div class="bp-card-head">
+      <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 11-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+      <h3>Testing</h3>
+    </div>
+    <p>Validate schemas and CEL expressions with <code>scafctl validate --strict</code>, auto-fix lint findings with <code>--fix</code>, and run sandboxed assertions with <code>scafctl test</code>.</p>
+  </div>
+  <div class="bp-card">
+    <div class="bp-card-head">
+      <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0110 0v4"/></svg>
+      <h3>Authentication</h3>
+    </div>
+    <p>Authenticate Entra ID, GitHub, GCP, and OpenShift (PKCE, device code, workload identity, service principals) plus OS-keyring AES-256-GCM secrets with automatic <code>scrt:</code>/<code>tkn:</code> redaction.</p>
+  </div>
+  <div class="bp-card">
+    <div class="bp-card-head">
+      <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+      <h3>Extensibility</h3>
+    </div>
+    <p>Extend workflows with typed gRPC provider and auth plugins auto-fetched from signed OCI catalogs, or embed the engine inside custom Go CLIs via <code>RootOptions</code>.</p>
+  </div>
+  <div class="bp-card">
+    <div class="bp-card-head">
+      <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+      <h3>Multi-Platform</h3>
+    </div>
+    <p>Execute shell actions identically on Linux, macOS, and Windows using an embedded POSIX shell with zero WSL, Git Bash, or Python runtime dependencies.</p>
+  </div>
+  <div class="bp-card">
+    <div class="bp-card-head">
+      <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
+      <h3>AI</h3>
+    </div>
+    <p>Make any coding agent an instant <code>scafctl</code> expert in one minute with <code>scafctl mcp init</code>, producing clean, human-reviewable YAML verified by <code>validate</code>, <code>test</code>, and <code>--dry-run</code>.</p>
+  </div>
+</div>
 
 ---
 
@@ -140,73 +248,12 @@ type: docs
 ```shell
 # List all providers
 scafctl get provider
+```
 
+```shell
 # Inspect a specific provider's schema and examples
 scafctl get provider http
 ```
-
----
-
-## Key Features
-
-<div class="bp-pillars">
-  <div class="bp-card">
-    <div class="bp-card-head">
-      <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-      <h3>CEL &amp; Go Templates</h3>
-    </div>
-    <p>Combine <a href="https://cel.dev/">Common Expression Language</a> for type-safe filtering and data shaping with Sprig + custom Go templates for multi-file rendering.</p>
-  </div>
-  <div class="bp-card">
-    <div class="bp-card-head">
-      <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="12" r="3"/><line x1="8.59" y1="7.51" x2="15.42" y2="10.49"/><line x1="15.41" y1="13.51" x2="8.59" y2="16.49"/></svg>
-      <h3>Parallel Dependency Graph</h3>
-    </div>
-    <p>Resolvers and actions infer and validate dependencies automatically, running independent stages concurrently and previewing plans via <code>--dry-run</code>.</p>
-  </div>
-  <div class="bp-card">
-    <div class="bp-card-head">
-      <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-      <h3>Cross-Platform Shell</h3>
-    </div>
-    <p>Execute shell actions identically on Linux, macOS, and Windows using an embedded POSIX shell with zero WSL or Git Bash dependency.</p>
-  </div>
-  <div class="bp-card">
-    <div class="bp-card-head">
-      <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
-      <h3>AI Agent Integration (MCP)</h3>
-    </div>
-    <p>Expose live JSON schemas, CEL/template evaluation, linting, source-preserving refactoring, and WhatIf previews to AI coding tools via <code>scafctl mcp serve</code>.</p>
-  </div>
-  <div class="bp-card">
-    <div class="bp-card-head">
-      <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 11-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-      <h3>Functional Testing &amp; Snapshots</h3>
-    </div>
-    <p>Verify resolvers, validation rules, and sandboxed workflows deterministically with <code>scafctl test functional</code>, lint rules, and diffable execution snapshots.</p>
-  </div>
-  <div class="bp-card">
-    <div class="bp-card-head">
-      <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
-      <h3>OCI Catalog &amp; Plugins</h3>
-    </div>
-    <p>Package multi-file solution bundles and gRPC provider plugins as signed OCI artifacts, with lock-file pinning and offline vendoring.</p>
-  </div>
-  <div class="bp-card">
-    <div class="bp-card-head">
-      <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0110 0v4"/></svg>
-      <h3>Secrets &amp; Multi-Cloud Auth</h3>
-    </div>
-    <p>OS-keyring AES-256-GCM secrets plus Microsoft Entra ID, GitHub, Google Cloud, and OpenShift authentication (browser PKCE, device code, service principals, workload identity).</p>
-  </div>
-  <div class="bp-card">
-    <div class="bp-card-head">
-      <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z"/></svg>
-      <h3>State, LSP &amp; Refactoring</h3>
-    </div>
-    <p>Replay parameters and enforce immutable locks via <code>state</code>, get live editor diagnostics via <code>scafctl lsp</code>, and rename symbols safely with <code>refactor rename</code>.</p>
-  </div>
-</div>
 
 ---
 
@@ -216,11 +263,13 @@ scafctl get provider http
 - [Getting Started](docs/getting-started/getting-started/): Install and run your first solution
 - [Resolvers](docs/getting-started/resolver-tutorial/): Gather and transform data
 - [Actions](docs/getting-started/actions-tutorial/): Execute operations
+- [Connect Your AI Agent](docs/getting-started/connect-ai-agent/): Register `scafctl mcp serve` with `scafctl mcp init`
+- [Examples & Catalog Solutions](docs/examples/): Embedded starter examples and curated catalog solutions
 - [Mental Model & Execution Lifecycle](docs/concepts/mental-model-and-lifecycle/): Resolver stages, DAG phases, and `--dry-run`
 - [Stability & Versioning](docs/concepts/stability/): Pre-1.0 Beta guarantees and deprecation policy
 
 ### Go Deeper
-- [CEL Expressions](docs/getting-started/cel-tutorial/): Dynamic evaluation
+- [Multi-Auth & Keyless Workflows](docs/guides/auth/multi-auth-keyless-workflows/): Combine GitHub, GCP, Entra, `scrt:` secrets, and keyless Cosign signing
 - [Catalog](docs/getting-started/catalog-tutorial/): Share solutions via OCI
 - [Publishing Catalog Solutions](docs/guides/packaging/publishing-solutions-tutorial/): Design, sign, and publish reusable solutions
 - [MCP Server](docs/guides/api-and-ops/mcp-server-tutorial/): Connect AI coding agents (`scafctl mcp serve`)
@@ -250,13 +299,13 @@ spec:
       build:
         provider: exec
         inputs:
-          command: "go build ./..."
+          command: "echo Building..."
 
       test:
         provider: exec
         dependsOn: [build]
         inputs:
-          command: "go test ./..."
+          command: "echo Testing..."
 
       deploy:
         provider: exec
@@ -267,23 +316,57 @@ spec:
           concurrency: 2
         inputs:
           command:
-            expr: "'deploy.sh ' + __item"
+            expr: "'echo Deploying ' + __item"
 
     finally:
       notify:
-        provider: http
+        provider: message
         inputs:
-          url: "https://hooks.slack.com/..."
-          method: POST
+          type: success
+          message: "Pipeline complete"
 ```
 
-Watch any workflow stream live through its dependency phases in the terminal with `-o graph -i` (shown below running the [Getting Started](docs/getting-started/getting-started/) `action-deps.yaml` example):
+Render the completed workflow DAG directly in your terminal with `-o graph` (or append `-i` in an interactive terminal to drill into phases and inputs):
 
 ```shell
-scafctl run solution -f pipeline.yaml -o graph -i
+scafctl run solution -f pipeline.yaml -o graph
 ```
 
-![Interactive phased DAG execution](/images/tutorials/getting-started-dag.svg)
+```output
+Action Phase 1
+╭────────────────────────────────────────────╮
+│ ✓ build                                    │
+│ succeeded · 236µs                          │
+╰────────────────────────────────────────────╯
+                      │
+                      ▼
+Action Phase 2
+╭────────────────────────────────────────────╮
+│ ✓ test                                     │
+│ succeeded · 122µs                          │
+│ [<- build]                                 │
+╰────────────────────────────────────────────╯
+                      │
+                      ▼
+Action Phase 3
+╭────────────────────────────────────────────╮
+│ ✓ deploy[0]                                │
+│ succeeded · 149µs                          │
+│ [<- test]                                  │
+╰────────────────────────────────────────────╯
+╭────────────────────────────────────────────╮
+│ ✓ deploy[1]                                │
+│ succeeded · 96µs                           │
+│ [<- test]                                  │
+╰────────────────────────────────────────────╯
+                      │
+                      ▼
+Finally
+╭────────────────────────────────────────────╮
+│ ✓ notify                                   │
+│ succeeded · finally · 88µs                 │
+╰────────────────────────────────────────────╯
+```
 
 ---
 

@@ -5,8 +5,9 @@ on:
     branches:
       - main
     paths:
+      - "examples/solutions/hello-world/**"
       - "examples/solutions/tutorials/**"
-      - "examples/solutions/cookbooks/**"
+      - "examples/solutions/catalog/**"
       - ".github/workflows/publish-tutorials.yml"
   workflow_dispatch:
     inputs:
@@ -71,7 +72,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           RUN_NUMBER: ${{ github.run_number }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
-          MANIFEST_FILE: examples/solutions/cookbooks/catalog-manifest.txt
+          MANIFEST_FILE: examples/solutions/catalog/catalog-manifest.txt
         run: |
           set -euo pipefail
           export XDG_CONFIG_HOME="${RUNNER_TEMP}/catalog-xdg-config"
