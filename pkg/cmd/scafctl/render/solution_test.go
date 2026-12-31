@@ -835,7 +835,7 @@ spec:
 		assert.Contains(t, out, "step1")
 		assert.Contains(t, out, "step2")
 		assert.Contains(t, out, "cleanup")
-		assert.Contains(t, out, "[<- step1]")
+		assert.Contains(t, out, "dependsOn: step1")
 	})
 
 	t.Run("output graph renders kvx phased DAG", func(t *testing.T) {

@@ -49,6 +49,32 @@ func TestDiffDisplaySchema_ParsesAndRenders(t *testing.T) {
 	assert.Contains(t, narrowOut, "value")
 	assert.Contains(t, narrowOut, "old-val")
 	assert.Contains(t, narrowOut, "new-val")
+
+	t.Run("nil payloads render human fallbacks instead of null", func(t *testing.T) {
+		addedReport := kvx.NewDiffReport("snapshot", "before.json", "after.json")
+		addedReport.Add(kvx.DiffEntry{Path: "added_field", Kind: kvx.DiffChangeAdded})
+		addedOut, addedErr := kvx.DiffSnapshot(addedReport,
+			kvx.WithAppName("scafctl diff snapshot"),
+			kvx.WithDimensions(120, 24),
+			kvx.WithNoColor(true),
+		)
+		require.NoError(t, addedErr)
+		assert.Contains(t, addedOut, "(none)")
+		assert.Contains(t, addedOut, "(added)")
+		assert.NotContains(t, addedOut, "null")
+
+		removedReport := kvx.NewDiffReport("snapshot", "before.json", "after.json")
+		removedReport.Add(kvx.DiffEntry{Path: "removed_field", Kind: kvx.DiffChangeRemoved})
+		removedOut, removedErr := kvx.DiffSnapshot(removedReport,
+			kvx.WithAppName("scafctl diff snapshot"),
+			kvx.WithDimensions(120, 24),
+			kvx.WithNoColor(true),
+		)
+		require.NoError(t, removedErr)
+		assert.Contains(t, removedOut, "(removed)")
+		assert.Contains(t, removedOut, "(none)")
+		assert.NotContains(t, removedOut, "null")
+	})
 }
 
 func TestIsDefaultReportFormat(t *testing.T) {

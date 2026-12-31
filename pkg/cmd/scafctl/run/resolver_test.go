@@ -1745,7 +1745,7 @@ spec:
 		assert.Contains(t, out, "Phase 2")
 		assert.Contains(t, out, "a")
 		assert.Contains(t, out, "b")
-		assert.Contains(t, out, "[<- a]")
+		assert.Contains(t, out, "dependsOn: a")
 	})
 
 	t.Run("graph interactive rejects dot format", func(t *testing.T) {
@@ -1826,7 +1826,7 @@ spec:
 		require.NoError(t, opts.Run(ctx))
 		out := stdout.String()
 		assert.Contains(t, out, "b")
-		assert.Contains(t, out, "[<- a]")
+		assert.Contains(t, out, "dependsOn: a")
 	})
 
 	t.Run("output format graph redirects streaming provider stdout to stderr", func(t *testing.T) {

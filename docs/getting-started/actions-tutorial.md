@@ -147,16 +147,16 @@ scafctl run solution -f parallel-pipeline.yaml -o graph
 ~~~
 
 ```output
-   Action Phase 1     ->     Action Phase 2     ->     Action Phase 3
-╭───────────────────╮     ╭───────────────────╮     ╭───────────────────╮
-│ ✓ init            │ ──▶ │ ✓ build           │ ──▶ │ ✓ deploy          │
-│ succeeded · 238µs │     │ succeeded · 173µs │     │ succeeded · 134µs │
-╰───────────────────╯     │ [<- init]         │     │ [<- build, test]  │
-                          ╰───────────────────╯     ╰───────────────────╯
+   Action Phase 1     ->     Action Phase 2     ->        Action Phase 3
+╭───────────────────╮     ╭───────────────────╮     ╭────────────────────────╮
+│ ✓ init            │ ──▶ │ ✓ build           │ ──▶ │ ✓ deploy               │
+│ succeeded · 228µs │     │ succeeded · 175µs │     │ succeeded · 116µs      │
+╰───────────────────╯     │ dependsOn: init   │     │ dependsOn: build, test │
+                          ╰───────────────────╯     ╰────────────────────────╯
                           ╭───────────────────╮
                           │ ✓ test            │
-                          │ succeeded · 107µs │
-                          │ [<- init]         │
+                          │ succeeded · 124µs │
+                          │ dependsOn: init   │
                           ╰───────────────────╯
 ```
 
@@ -349,22 +349,22 @@ scafctl render solution -f foreach-demo.yaml --action-graph
 ~~~
 
 ```output
-  Action Phase 1   ->    Action Phase 2   ->            Action Phase 3
-╭────────────────╮     ╭────────────────╮     ╭────────────────────────────────╮
-│ build          │ ──▶ │ deploy[0]      │ ──▶ │ verify                         │
-│ exec           │     │ exec · forEach │     │ exec                           │
-╰────────────────╯     │ [<- build]     │     │ [<- deploy[0], deploy[1], ...] │
-                       ╰────────────────╯     ╰────────────────────────────────╯
-                       ╭────────────────╮
-                       │ deploy[1]      │
-                       │ exec · forEach │
-                       │ [<- build]     │
-                       ╰────────────────╯
-                       ╭────────────────╮
-                       │ deploy[2]      │
-                       │ exec · forEach │
-                       │ [<- build]     │
-                       ╰────────────────╯
+  Action Phase 1   ->     Action Phase 2    ->              Action Phase 3
+╭────────────────╮     ╭──────────────────╮     ╭────────────────────────────────────╮
+│ build          │ ──▶ │ deploy[0]        │ ──▶ │ verify                             │
+│ exec           │     │ exec · forEach   │     │ exec                               │
+╰────────────────╯     │ dependsOn: build │     │ dependsOn: deploy[0], deploy[1]... │
+                       ╰──────────────────╯     ╰────────────────────────────────────╯
+                       ╭──────────────────╮
+                       │ deploy[1]        │
+                       │ exec · forEach   │
+                       │ dependsOn: build │
+                       ╰──────────────────╯
+                       ╭──────────────────╮
+                       │ deploy[2]        │
+                       │ exec · forEach   │
+                       │ dependsOn: build │
+                       ╰──────────────────╯
 ```
 
 In a terminal, launch the interactive graph explorer (`--action-graph -i`) and press `s` to open the split detail pane and inspect expanded `deploy[0]`..`deploy[2]` `Materialized Inputs`:
@@ -387,18 +387,18 @@ scafctl render solution -f foreach-demo.yaml --action-graph -i
 │╭────────────────────────────────────────────╮  ││ build                                          │
 ││ ▸ deploy[0]                                │  ││                                                │
 ││ exec · forEach                             │  ││Execution                                       │
-││ [<- build]                                 │  ││ForEach Source  deploy                          │
+││ dependsOn: build                           │  ││ForEach Source  deploy                          │
 │╰────────────────────────────────────────────╯  ││                                                │
 │╭────────────────────────────────────────────╮  ││Inputs                                          │
 ││   deploy[1]                                │  ││Materialized Inputs                             │
 ││ exec · forEach                             │  ││  args     [Deploying v1.2.3 to server1.exa...  │
-││ [<- build]                                 │  ││  command  echo                                 │
+││ dependsOn: build                           │  ││  command  echo                                 │
 │╰────────────────────────────────────────────╯  ││                                                │
 │╭────────────────────────────────────────────╮  ││                                                │
 ││   deploy[2]                                │  ││                                                │
 ││ exec · forEach                             │  ││                                                │
 ╰──────────────────────────────────── graph: 2/5 ╯╰──────────────────────────────────────── detail ╯
-? help / search f filter v view s split p output q quit
+? help ←/→ phase  ↑/↓ node / search f filter v view s split q quit
 ```
 
 `deploy` runs up to two target iterations in parallel using `__item`, and `verify` waits until all targets finish.
