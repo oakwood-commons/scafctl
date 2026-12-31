@@ -426,6 +426,46 @@ func TestBuildDenyPolicy_Precedence(t *testing.T) {
 	})
 }
 
+func TestDenyPolicy_IsDeniedForCatalogs(t *testing.T) {
+	t.Parallel()
+
+	t.Run("nil and empty receiver return false", func(t *testing.T) {
+		t.Parallel()
+		var nilPol *DenyPolicy
+		assert.False(t, nilPol.IsDeniedForCatalogs("exec", "builtin", "official"))
+		assert.False(t, NewDenyPolicy().IsDeniedForCatalogs("exec", "builtin", "official"))
+		assert.False(t, NewDenyPolicy(DeniedPlugin("exec")).IsDeniedForCatalogs("", "builtin", "official"))
+	})
+
+	t.Run("implicit default blocks across builtin and official unless either allowed", func(t *testing.T) {
+		t.Parallel()
+		defPol, err := BuildDenyPolicy(nil, nil)
+		require.NoError(t, err)
+		assert.True(t, defPol.IsDeniedForCatalogs("exec", "builtin", "official"))
+
+		allowOfficial, err := BuildDenyPolicy(nil, []string{"official/exec"})
+		require.NoError(t, err)
+		assert.False(t, allowOfficial.IsDeniedForCatalogs("exec", "builtin", "official"))
+
+		allowBuiltin, err := BuildDenyPolicy(nil, []string{"builtin/exec"})
+		require.NoError(t, err)
+		assert.False(t, allowBuiltin.IsDeniedForCatalogs("exec", "builtin", "official"))
+
+		allowBare, err := BuildDenyPolicy(nil, []string{"exec"})
+		require.NoError(t, err)
+		assert.False(t, allowBare.IsDeniedForCatalogs("exec", "builtin", "official"))
+	})
+
+	t.Run("explicit official-qualified deny matches across repatriated catalogs", func(t *testing.T) {
+		t.Parallel()
+		pol, err := BuildDenyPolicy([]string{"official/exec", "official/identity"}, []string{"builtin/exec"})
+		require.NoError(t, err)
+		assert.True(t, pol.IsDeniedForCatalogs("exec", "builtin", "official"))
+		assert.True(t, pol.IsDeniedForCatalogs("identity", "builtin", "official"))
+		assert.False(t, pol.IsDeniedForCatalogs("secret", "builtin", "official"))
+	})
+}
+
 func BenchmarkDenyPolicy_IsDenied(b *testing.B) {
 	pol, err := BuildDenyPolicy(nil, []string{"internal/custom"})
 	require.NoError(b, err)

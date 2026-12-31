@@ -225,7 +225,7 @@ func TestEnsureAPIProvider_NilPool(t *testing.T) {
 	hctx := &api.HandlerContext{
 		ProviderRegistry: provider.NewRegistry(),
 	}
-	_, _, err := ensureAPIProvider(context.Background(), hctx, "exec")
+	_, _, err := ensureAPIProvider(context.Background(), hctx, "hcl")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "not found")
 }
@@ -239,7 +239,7 @@ func TestEnsureAPIProvider_NilOfficialProviders(t *testing.T) {
 		ProviderRegistry: reg,
 		PluginPool:       pool,
 	}
-	_, _, err := ensureAPIProvider(context.Background(), hctx, "exec")
+	_, _, err := ensureAPIProvider(context.Background(), hctx, "hcl")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "not found")
 }
@@ -271,10 +271,10 @@ func TestEnsureAPIProvider_NoFetcher(t *testing.T) {
 		PluginPool:        pool,
 		OfficialProviders: officialReg,
 	}
-	_, _, err := ensureAPIProvider(context.Background(), hctx, "exec")
+	_, _, err := ensureAPIProvider(context.Background(), hctx, "hcl")
 	assert.Error(t, err)
 	// Pool returns a Huma error when fetcher is nil
-	assert.Contains(t, err.Error(), "exec")
+	assert.Contains(t, err.Error(), "hcl")
 }
 
 func TestEnsureAPIProvider_RegistryMiss(t *testing.T) {
@@ -285,7 +285,7 @@ func TestEnsureAPIProvider_RegistryMiss(t *testing.T) {
 	officialReg := official.NewRegistry()
 
 	// Mark the name as known in the pool's registry so Ensure passes
-	poolReg.MarkKnown("exec")
+	poolReg.MarkKnown("hcl")
 
 	pool := plugin.NewPool(context.Background(), nil, poolReg, logr.Discard(), plugin.WithIdleTimeout(0))
 	defer pool.Shutdown()
@@ -295,7 +295,7 @@ func TestEnsureAPIProvider_RegistryMiss(t *testing.T) {
 		PluginPool:        pool,
 		OfficialProviders: officialReg,
 	}
-	_, _, err := ensureAPIProvider(context.Background(), hctx, "exec")
+	_, _, err := ensureAPIProvider(context.Background(), hctx, "hcl")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "not found")
 }
@@ -319,7 +319,7 @@ func TestGetProvider_AutoResolve_Fallback(t *testing.T) {
 	}
 	RegisterProviderEndpoints(testAPI, hctx, "/v1")
 
-	resp := testAPI.Get("/v1/providers/exec")
+	resp := testAPI.Get("/v1/providers/hcl")
 	assert.Equal(t, http.StatusBadGateway, resp.Code)
 }
 
@@ -342,7 +342,7 @@ func TestGetProviderSchema_AutoResolve_Fallback(t *testing.T) {
 	}
 	RegisterProviderEndpoints(testAPI, hctx, "/v1")
 
-	resp := testAPI.Get("/v1/providers/exec/schema")
+	resp := testAPI.Get("/v1/providers/hcl/schema")
 	assert.Equal(t, http.StatusBadGateway, resp.Code)
 }
 
@@ -360,32 +360,32 @@ func TestGetProvider_NoPool_Returns404(t *testing.T) {
 	}
 	RegisterProviderEndpoints(testAPI, hctx, "/v1")
 
-	resp := testAPI.Get("/v1/providers/exec")
+	resp := testAPI.Get("/v1/providers/hcl")
 	assert.Equal(t, http.StatusNotFound, resp.Code)
 }
 
 func TestEnsureAPIProvider_Success(t *testing.T) {
 	// When pool has an adopted entry and the provider is registered in the
 	// handler's registry, ensureAPIProvider should return the provider.
-	reg := newRegistryWithProvider(t, "exec")
+	reg := newRegistryWithProvider(t, "hcl")
 	officialReg := official.NewRegistry()
 	pool := plugin.NewPool(context.Background(), nil, reg, logr.Discard(), plugin.WithIdleTimeout(0))
 	defer pool.Shutdown()
 
 	// Adopt a mock client so EnsureAndAcquire succeeds
-	dep := solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider}
-	pool.Adopt("exec", new(plugin.Client), dep, nil)
+	dep := solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider}
+	pool.Adopt("hcl", new(plugin.Client), dep, nil)
 
 	hctx := &api.HandlerContext{
 		ProviderRegistry:  reg,
 		PluginPool:        pool,
 		OfficialProviders: officialReg,
 	}
-	p, release, err := ensureAPIProvider(context.Background(), hctx, "exec")
+	p, release, err := ensureAPIProvider(context.Background(), hctx, "hcl")
 	require.NoError(t, err)
 	require.NotNil(t, p)
 	require.NotNil(t, release)
-	assert.Equal(t, "exec", p.Descriptor().Name)
+	assert.Equal(t, "hcl", p.Descriptor().Name)
 	release()
 }
 
@@ -437,7 +437,7 @@ func newVersionedTestProvider(name, version, inputProp string) *testProvider {
 // dependency is "latest" but the pool acquired v1, detail and schema responses
 // come from v1 even though a newer v2 is also registered.
 func TestProviderEndpoints_UseAcquiredVersion(t *testing.T) {
-	const name = "exec"
+	const name = "hcl"
 	comp := provider.NewCompositeRegistry()
 	for _, v := range []struct{ version, prop string }{{"1.0.0", "v1Input"}, {"2.0.0", "v2Input"}} {
 		require.NoError(t, comp.RegisterExternal(
@@ -489,7 +489,7 @@ func TestEnsureAPIProvider_InvalidAcquisition(t *testing.T) {
 		PluginPool:        pool,
 		OfficialProviders: official.NewRegistry(),
 	}
-	p, release, err := ensureAPIProvider(context.Background(), hctx, "exec")
+	p, release, err := ensureAPIProvider(context.Background(), hctx, "hcl")
 	require.Error(t, err)
 	assert.Nil(t, p)
 	assert.Nil(t, release)
@@ -512,8 +512,8 @@ func TestGetProvider_AutoResolve_Adopted(t *testing.T) {
 
 	// Adopt entry but do NOT register provider — simulates post-spawn
 	// where pool entry exists but registry lookup in handler fails.
-	dep := solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider}
-	pool.Adopt("exec", new(plugin.Client), dep, nil)
+	dep := solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider}
+	pool.Adopt("hcl", new(plugin.Client), dep, nil)
 
 	var shutting int32
 	hctx := &api.HandlerContext{
@@ -529,7 +529,7 @@ func TestGetProvider_AutoResolve_Adopted(t *testing.T) {
 	// Provider is not in registry, pool entry is adopted but no provider
 	// registered — ensureAPIProvider succeeds (EnsureAndAcquire) but then
 	// ProviderRegistry.Get fails, returning 404.
-	resp := testAPI.Get("/v1/providers/exec")
+	resp := testAPI.Get("/v1/providers/hcl")
 	assert.Equal(t, http.StatusNotFound, resp.Code)
 }
 
@@ -541,8 +541,8 @@ func TestGetProviderSchema_AutoResolve_Adopted(t *testing.T) {
 	pool := plugin.NewPool(context.Background(), nil, reg, logr.Discard(), plugin.WithIdleTimeout(0))
 	defer pool.Shutdown()
 
-	dep := solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider}
-	pool.Adopt("exec", new(plugin.Client), dep, nil)
+	dep := solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider}
+	pool.Adopt("hcl", new(plugin.Client), dep, nil)
 
 	var shutting int32
 	hctx := &api.HandlerContext{
@@ -555,7 +555,7 @@ func TestGetProviderSchema_AutoResolve_Adopted(t *testing.T) {
 	}
 	RegisterProviderEndpoints(testAPI, hctx, "/v1")
 
-	resp := testAPI.Get("/v1/providers/exec/schema")
+	resp := testAPI.Get("/v1/providers/hcl/schema")
 	assert.Equal(t, http.StatusNotFound, resp.Code)
 }
 

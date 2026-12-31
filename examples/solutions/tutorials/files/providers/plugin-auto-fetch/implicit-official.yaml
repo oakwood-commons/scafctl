@@ -6,10 +6,10 @@ metadata:
 
 spec:
   resolvers:
-    greeting:
+    parsed:
       type: any
       resolve:
         with:
-          - provider: exec
+          - provider: hcl
             inputs:
-              command: "echo 'Hello from auto-fetched official exec plugin'"
+              content: 'variable "greeting" { default = "Hello from auto-fetched official hcl plugin" }'

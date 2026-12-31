@@ -532,21 +532,9 @@ func EffectiveDenyPolicy(cfg *config.Config) (*plugin.DenyPolicy, error) {
 }
 
 // IsProviderDenied reports whether provider provName from source is blocked by
-// policy. Built-in providers check unqualified rules; catalog-bound providers
-// check their concrete catalog; unattributed external/base providers check
-// official.CatalogName so both unqualified ("exec") and official-qualified
-// ("official/exec") policies match consistently.
+// policy. See plugin.IsProviderDenied.
 func IsProviderDenied(policy *plugin.DenyPolicy, provName, source string) bool {
-	if policy == nil || provName == "" {
-		return false
-	}
-	if source != "" && source != provider.SourceBuiltin && source != provider.SourcePlugin && source != "local" {
-		return policy.IsDenied(source, provName)
-	}
-	if provider.IsBuiltinProvider(provName) {
-		return policy.IsDenied("", provName)
-	}
-	return policy.IsDenied(official.CatalogName, provName)
+	return plugin.IsProviderDenied(policy, provName, source)
 }
 
 func (s *Server) ensureLifecycleLocked() (initiated, done chan struct{}) {

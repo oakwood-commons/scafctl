@@ -294,6 +294,7 @@ Executes a sub-solution and returns its resolver values (plus workflow summary i
 | from / transform | `stdout` | string | Standard output |
 | | `stderr` | string | Standard error |
 | | `exitCode` | int | Exit code |
+| | `success` | bool | Whether exit code is 0 |
 | | `command` | string | Full command string |
 | | `shell` | string | Shell used |
 | action | `success` | bool | Whether exit code is 0 |

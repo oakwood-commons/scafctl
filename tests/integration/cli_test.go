@@ -1127,8 +1127,6 @@ func TestIntegration_RunProvider_HCL_DryRun(t *testing.T) {
 
 func TestIntegration_RunProvider_Identity_DryRun(t *testing.T) {
 	t.Parallel()
-	t.Skip("identity plugin v0.1.0 requires host client for auth even in dry-run mode")
-	t.Parallel()
 
 	tests := []struct {
 		name      string
@@ -4626,7 +4624,7 @@ func TestIntegration_ValidateResolver_StrictLintWarningFails(t *testing.T) {
 }
 
 // writeUndeclaredOfficialSolution writes a solution that references the
-// official exec provider without a bundle.plugins entry.
+// official hcl provider without a bundle.plugins entry.
 func writeUndeclaredOfficialSolution(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "solution.yaml")
@@ -4640,9 +4638,9 @@ spec:
     host:
       resolve:
         with:
-          - provider: exec
+          - provider: hcl
             inputs:
-              command: hostname
+              content: 'variable "x" {}'
 `), 0o600))
 	return path
 }
@@ -4658,7 +4656,7 @@ func TestIntegration_RunResolver_StrictRequiresDeclaredOfficialProvider(t *testi
 
 	assert.Equal(t, exitcode.InvalidInput, exitCode)
 	assert.Contains(t, stderr, "official provider")
-	assert.Contains(t, stderr, "exec")
+	assert.Contains(t, stderr, "hcl")
 	assert.Contains(t, stderr, "must be declared in bundle.plugins")
 }
 
@@ -4674,7 +4672,7 @@ func TestIntegration_ValidateSolution_StrictRequiresDeclaredOfficialProvider(t *
 	stdout, stderr, exitCode = runScafctl(t, "validate", "solution", "-f", path, "--strict", "-o", "json")
 	assert.Equal(t, exitcode.ValidationFailed, exitCode)
 	assert.Contains(t, stdout+stderr, "missing-provider")
-	assert.Contains(t, stdout+stderr, "strict mode: official provider 'exec' must be declared in bundle.plugins")
+	assert.Contains(t, stdout+stderr, "strict mode: official provider 'hcl' must be declared in bundle.plugins")
 }
 
 func TestIntegration_BuildSolution_StrictRequiresDeclaredOfficialProvider(t *testing.T) {
@@ -4696,7 +4694,7 @@ func TestIntegration_BuildSolution_StrictRequiresDeclaredOfficialProvider(t *tes
 
 	_, stderr, exitCode = runScafctlWithEnv(t, env, append(args, "--strict")...)
 	assert.NotEqual(t, exitcode.Success, exitCode)
-	assert.Contains(t, stderr, "strict mode: official providers [exec] must be declared in bundle.plugins")
+	assert.Contains(t, stderr, "strict mode: official providers [hcl] must be declared in bundle.plugins")
 	assert.Contains(t, stderr, "bundle:")
 }
 
@@ -16972,13 +16970,13 @@ func TestIntegration_PluginExecution_GetProviderSchema(t *testing.T) {
 
 func TestIntegration_GetProvider_OfficialMetadata(t *testing.T) {
 	t.Parallel()
-	// Official plugin providers (exec, git, etc.) should return metadata
+	// Official plugin providers (hcl, git, etc.) should return metadata
 	// even when the plugin binary cannot be fetched.
-	stdout, _, exitCode := runScafctl(t, "get", "provider", "exec", "-o", "json")
+	stdout, _, exitCode := runScafctl(t, "get", "provider", "hcl", "-o", "json")
 
 	assert.Equal(t, 0, exitCode)
 	assert.Contains(t, stdout, `"name"`)
-	assert.Contains(t, stdout, `"exec"`)
+	assert.Contains(t, stdout, `"hcl"`)
 	assert.Contains(t, stdout, `"source"`)
 	assert.Contains(t, stdout, `"official"`)
 }
@@ -17006,12 +17004,12 @@ func TestIntegration_MCPServe_GetProviderSchema_OfficialFallback(t *testing.T) {
 	messages := []string{
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}`,
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
-		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_provider_schema","arguments":{"name":"exec"}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_provider_schema","arguments":{"name":"hcl"}}}`,
 	}
 	schemaResp := runMCPServeSession(t, nil, messages, 2)
-	// Should mention exec and provide useful context (either schema if cached,
+	// Should mention hcl and provide useful context (either schema if cached,
 	// or NOT_FOUND with guidance about the plugin).
-	assert.Contains(t, schemaResp, "exec")
+	assert.Contains(t, schemaResp, "hcl")
 }
 
 func TestIntegration_MCPServe_GetProviderSchema_CachedDescriptor(t *testing.T) {
@@ -17142,7 +17140,7 @@ func TestIntegration_RunProvider_VersionPinFlag(t *testing.T) {
 	t.Parallel()
 	cacheDir := t.TempDir()
 	// Using a non-existent version should fail gracefully with a clear error
-	_, stderr, exitCode := runScafctlWithEnv(t, map[string]string{"XDG_CACHE_HOME": cacheDir}, "run", "provider", "exec", "--plugin-version", "99.99.99", "command=echo hi")
+	_, stderr, exitCode := runScafctlWithEnv(t, map[string]string{"XDG_CACHE_HOME": cacheDir}, "run", "provider", "hcl", "--plugin-version", "99.99.99", `content=variable "x" {}`)
 
 	assert.NotEqual(t, 0, exitCode)
 	assert.Contains(t, stderr, "99.99.99")
@@ -17152,7 +17150,7 @@ func TestIntegration_RunProvider_AtVersionSyntax(t *testing.T) {
 	t.Parallel()
 	cacheDir := t.TempDir()
 	// Using name@version with a non-existent version should fail gracefully
-	_, stderr, exitCode := runScafctlWithEnv(t, map[string]string{"XDG_CACHE_HOME": cacheDir}, "run", "provider", "exec@99.99.99", "command=echo hi")
+	_, stderr, exitCode := runScafctlWithEnv(t, map[string]string{"XDG_CACHE_HOME": cacheDir}, "run", "provider", "hcl@99.99.99", `content=variable "x" {}`)
 
 	assert.NotEqual(t, 0, exitCode)
 	assert.Contains(t, stderr, "99.99.99")

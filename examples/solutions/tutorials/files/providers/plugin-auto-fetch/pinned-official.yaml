@@ -6,16 +6,16 @@ metadata:
 
 bundle:
   plugins:
-    - name: exec
+    - name: hcl
       kind: provider
-      version: ">=0.7.0"
+      version: ">=0.5.0"
 
 spec:
   resolvers:
-    greeting:
+    parsed:
       type: any
       resolve:
         with:
-          - provider: exec
+          - provider: hcl
             inputs:
-              command: "echo 'Hello from pinned official exec plugin'"
+              content: 'variable "greeting" { default = "Hello from pinned official hcl plugin" }'

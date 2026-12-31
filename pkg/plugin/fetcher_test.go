@@ -3239,7 +3239,7 @@ func (u *unreachableCatalogFetcher) ResolveContentDigest(context.Context, string
 func TestFetcher_WrapOfflineHint(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	dep := solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider, Version: "^1.0.0"}
+	dep := solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider, Version: "^1.0.0"}
 	unreach := &catalog.UnreachableError{Catalog: "official", Cause: errors.New("dial tcp 127.0.0.1:1: connect: connection refused")}
 
 	t.Run("default binary name across FetchPlugin, FetchPlugins, and ResolvePlugins", func(t *testing.T) {

@@ -136,7 +136,7 @@ func TestCommandValidateSolution_WarningFailsStrict(t *testing.T) {
 	assert.Equal(t, exitcode.ValidationFailed, exitcode.GetCode(err))
 }
 
-// undeclaredOfficialSolution references the official exec provider without
+// undeclaredOfficialSolution references the official hcl provider without
 // declaring it in bundle.plugins: valid by default, an error under --strict.
 const undeclaredOfficialSolution = `apiVersion: scafctl.io/v1
 kind: Solution
@@ -145,22 +145,22 @@ metadata:
   version: 1.0.0
 spec:
   resolvers:
-    host:
-      name: host
-      description: the host name
+    parsed:
+      name: parsed
+      description: parsed hcl
       resolve:
         with:
-          - provider: exec
+          - provider: hcl
             inputs:
-              command: hostname
+              content: "a = 1"
   workflow:
     actions:
       show:
         name: show
-        description: print the host name
+        description: print parsed output
         provider: message
         inputs:
-          message: "{{ ._.host }}"
+          message: "{{ ._.parsed }}"
 `
 
 func TestCommandValidateSolution_StrictRequiresDeclaredOfficialProvider(t *testing.T) {
@@ -185,7 +185,7 @@ func TestCommandValidateSolution_StrictRequiresDeclaredOfficialProvider(t *testi
 		require.Error(t, err)
 		assert.Equal(t, exitcode.ValidationFailed, exitcode.GetCode(err))
 		assert.Contains(t, out.String(), "missing-provider")
-		assert.Contains(t, out.String(), "strict mode: official provider 'exec' must be declared in bundle.plugins")
+		assert.Contains(t, out.String(), "strict mode: official provider 'hcl' must be declared in bundle.plugins")
 	})
 }
 
@@ -506,16 +506,16 @@ spec:
 	})
 
 	t.Run("strict mode still reports undeclared official provider as missing-provider", func(t *testing.T) {
-		execBin, putErr := cache.Put("exec", "1.0.0", plugin.CurrentPlatform(), []byte("stub-exec"))
+		hclBin, putErr := cache.Put("hcl", "1.0.0", plugin.CurrentPlatform(), []byte("stub-hcl"))
 		require.NoError(t, putErr)
-		require.NoError(t, descCache.PutForBinary("exec", execBin, provider.Descriptor{
-			Name:         "exec",
+		require.NoError(t, descCache.PutForBinary("hcl", hclBin, provider.Descriptor{
+			Name:         "hcl",
 			APIVersion:   "v1",
 			Version:      semver.MustParse("1.0.0"),
-			Description:  "Exec",
+			Description:  "HCL",
 			Capabilities: []provider.Capability{provider.CapabilityFrom},
-			Schema: schemahelper.ObjectSchema([]string{"command"}, map[string]*jsonschema.Schema{
-				"command": schemahelper.StringProp("Command"),
+			Schema: schemahelper.ObjectSchema([]string{"content"}, map[string]*jsonschema.Schema{
+				"content": schemahelper.StringProp("Content"),
 			}),
 		}))
 
@@ -527,12 +527,12 @@ metadata:
 spec:
   resolvers:
     out:
-      description: run cmd
+      description: parse hcl
       resolve:
         with:
-          - provider: exec
+          - provider: hcl
             inputs:
-              command: echo hi
+              content: "a = 1"
 `), 0o600))
 
 		streams, out, _ := terminal.NewTestIOStreams()

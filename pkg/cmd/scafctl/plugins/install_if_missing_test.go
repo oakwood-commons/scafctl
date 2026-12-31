@@ -69,12 +69,12 @@ func TestRunInstall_IfMissingStandaloneWarmOfflineAndSkipsProbes(t *testing.T) {
 	pCache := plugin.NewCache(settings.PluginCacheDirFor(bin))
 	plat := plugin.CurrentPlatform()
 
-	// Seed exec (provider), entra (auth-handler), and dual-kind github (provider + auth-handler).
+	// Seed hcl (provider), entra (auth-handler), and dual-kind github (provider + auth-handler).
 	for _, entry := range []struct {
 		key string
 		ver string
 	}{
-		{plugin.PluginCacheKey("exec", solution.PluginKindProvider), "1.0.0"},
+		{plugin.PluginCacheKey("hcl", solution.PluginKindProvider), "1.0.0"},
 		{plugin.PluginCacheKey("entra", solution.PluginKindAuthHandler), "1.0.0"},
 		{plugin.PluginCacheKey("github", solution.PluginKindProvider), "1.0.0"},
 		{plugin.PluginCacheKey("github", solution.PluginKindAuthHandler), "1.0.0"},
@@ -109,7 +109,7 @@ func TestRunInstall_IfMissingStandaloneWarmOfflineAndSkipsProbes(t *testing.T) {
 		CliParams: cliParams,
 		IOStreams: ioStreams,
 		IfMissing: true,
-	}, []string{"exec", "entra", "github"})
+	}, []string{"hcl", "entra", "github"})
 	require.NoError(t, err, "warm --if-missing install must succeed offline against unreachable catalog")
 	assert.Equal(t, 0, authProbes, "pre-cached auth-handlers must not spawn host probe subprocesses")
 	assert.Equal(t, 0, provProbes, "pre-cached providers must not spawn host probe subprocesses")
@@ -142,7 +142,7 @@ func TestRunInstall_IfMissingLockedSolutionOffline(t *testing.T) {
 
 	pCache := plugin.NewCache(settings.PluginCacheDirFor(bin))
 	_, err := pCache.Put(
-		plugin.PluginCacheKey("exec", solution.PluginKindProvider),
+		plugin.PluginCacheKey("hcl", solution.PluginKindProvider),
 		"1.2.3",
 		plat,
 		binBytes,
@@ -159,7 +159,7 @@ metadata:
   version: 1.0.0
 bundle:
   plugins:
-    - name: exec
+    - name: hcl
       kind: provider
       version: ^1.0.0
 spec: {}
@@ -168,7 +168,7 @@ spec: {}
 	lockFile := filepath.Join(solDir, "solution.lock")
 	require.NoError(t, os.WriteFile(lockFile, []byte(`version: 1
 plugins:
-  - name: exec
+  - name: hcl
     kind: provider
     version: 1.2.3
     constraint: ^1.0.0
@@ -190,7 +190,7 @@ plugins:
 		IfMissing: true,
 	}, nil)
 	require.NoError(t, runErr, "locked solution with matching cached binary digest must succeed offline")
-	assert.Contains(t, buf.String(), "exec@1.2.3 (provider, cache (already installed))")
+	assert.Contains(t, buf.String(), "hcl@1.2.3 (provider, cache (already installed))")
 }
 
 func TestRunInstall_IfMissingDualKindPartialWarmFetchesOnlyMissingHalf(t *testing.T) {
@@ -279,7 +279,7 @@ func TestRunInstall_IfMissing_SolutionStaleLockFailsWithInvalidInput(t *testing.
 	}
 	catID := catalogindex.FromConfig(appCfg).All()[0]
 	pCache := plugin.NewCache(settings.PluginCacheDirFor(bin))
-	_, err := pCache.Put(plugin.PluginCacheKey("exec", solution.PluginKindProvider), "2.1.0", plat, []byte("cached-v2"), plugin.WithRegistryHash(catID.RegistryHash()))
+	_, err := pCache.Put(plugin.PluginCacheKey("hcl", solution.PluginKindProvider), "2.1.0", plat, []byte("cached-v2"), plugin.WithRegistryHash(catID.RegistryHash()))
 	require.NoError(t, err)
 
 	solDir := t.TempDir()
@@ -294,7 +294,7 @@ bundle:
     - name: file
       kind: provider
       version: "^1.0.0"
-    - name: exec
+    - name: hcl
       kind: provider
       version: "^2.0.0"
 spec: {}
@@ -304,7 +304,7 @@ spec: {}
 		Version: bundler.LockFileVersion,
 		Plugins: []bundler.LockPlugin{
 			{
-				Name:         "exec",
+				Name:         "hcl",
 				Kind:         string(solution.PluginKindProvider),
 				Version:      "1.2.3",
 				Constraint:   "^1.0.0",

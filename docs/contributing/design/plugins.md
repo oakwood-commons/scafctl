@@ -461,12 +461,12 @@ in order. The first catalog with a version matching the constraint wins, and
 in `solution.lock`. When the same name may exist in more than one catalog,
 pin it with `source.registry` or commit the lock file.
 
-**Resolution flow** for `provider: exec` with no `bundle.plugins` entry:
+**Resolution flow** for `provider: hcl` with no `bundle.plugins` entry:
 
-1. scafctl classifies `exec` as an official provider
+1. scafctl classifies `hcl` as an official provider
 2. An implicit dependency is added at the registry's default version, bound to
    the `official` catalog
-3. The plugin is fetched from `ghcr.io/oakwood-commons/providers/exec` (or the
+3. The plugin is fetched from `ghcr.io/oakwood-commons/providers/hcl` (or the
    cache), registered, and execution continues
 4. `scafctl package solution` records the implicit dependency in
    `solution.lock` and vendors it like any declared plugin
@@ -951,8 +951,8 @@ and testing workflows where different versions must be compared.
 
 | Mechanism | Scope | Example |
 | ----------- | ------- | --------- |
-| `name@version` positional syntax | Single `run provider` invocation | `scafctl run provider exec@0.5.0 command="echo hi"` |
-| `--plugin-version` flag | Single `run provider` invocation | `scafctl run provider exec --plugin-version 0.5.0 command="echo hi"` |
+| `name@version` positional syntax | Single `run provider` invocation | `scafctl run provider hcl@0.5.0 content='variable "x" {}'` |
+| `--plugin-version` flag | Single `run provider` invocation | `scafctl run provider hcl --plugin-version 0.5.0 content='variable "x" {}'` |
 | `bundle.plugins[].version` | Solution-level constraint | `version: "0.5.0"` or `version: "^1.0.0"` |
 | MCP `plugin_version` parameter | Single `run_provider` tool call | `"plugin_version": "0.5.0"` |
 

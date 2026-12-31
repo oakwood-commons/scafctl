@@ -321,7 +321,7 @@ func TestUpdateVendoredDependencies_PluginsAndAdapters(t *testing.T) {
 			},
 		}
 
-		myTool := shortExecDep()
+		myTool := shortGithubDep()
 		myTool.Name = "my-tool"
 		sol := &solution.Solution{Bundle: solution.Bundle{Plugins: []solution.PluginDependency{myTool}}}
 		dir := t.TempDir()
@@ -478,15 +478,15 @@ func TestUpdateVendoredDependencies_PluginsAndAdapters(t *testing.T) {
 func TestUpdateVendoredDependencies_ImplicitOfficialNotPruned(t *testing.T) {
 	t.Parallel()
 
-	officialSrc := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "exec", "1.2.3")
+	officialSrc := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "github", "1.2.3")
 	pf, err := catalog.NewPluginFetcher(logr.Discard(), nil, officialSrc)
 	require.NoError(t, err)
 	aliasResolver := newTestAliasResolver("official", "oci://ghcr.io/oakwood-commons")
 
-	// The solution only references exec; it is not declared in bundle.plugins.
+	// The solution only references github; it is not declared in bundle.plugins.
 	sol := &solution.Solution{Spec: solution.Spec{
 		Resolvers: map[string]*resolver.Resolver{
-			"r": {Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "exec"}}}},
+			"r": {Resolve: &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "github"}}}},
 		},
 	}}
 	require.Empty(t, sol.Bundle.Plugins)
@@ -495,7 +495,7 @@ func TestUpdateVendoredDependencies_ImplicitOfficialNotPruned(t *testing.T) {
 	existingLock := &LockFile{
 		Version: LockFileVersion,
 		Plugins: []LockPlugin{{
-			Name: "exec", Kind: "provider", Version: "1.2.3", Constraint: "latest",
+			Name: "github", Kind: "provider", Version: "1.2.3", Constraint: "latest",
 			Digest: digest, Digests: map[string]string{"linux/amd64": digest},
 			ResolvedFrom: "official", ResolvedCanonical: "ghcr.io/oakwood-commons",
 		}},
@@ -520,7 +520,7 @@ func TestUpdateVendoredDependencies_ImplicitOfficialNotPruned(t *testing.T) {
 	savedLock, err := LoadLockFile(lockPath)
 	require.NoError(t, err)
 	require.Len(t, savedLock.Plugins, 1)
-	assert.Equal(t, "exec", savedLock.Plugins[0].Name)
+	assert.Equal(t, "github", savedLock.Plugins[0].Name)
 	assert.Equal(t, "official", savedLock.Plugins[0].ResolvedFrom)
 }
 
@@ -531,18 +531,20 @@ func TestUpdateVendoredDependencies_ImplicitOfficialNotPruned(t *testing.T) {
 func TestUpdateVendoredDependencies_DeclaredOfficialStaysBound(t *testing.T) {
 	t.Parallel()
 
-	corp := newFakeRemoteSource("corp", "ghcr.io/corp", "exec", "1.9.0")
-	officialSrc := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "exec", "1.2.3")
+	corp := newFakeRemoteSource("corp", "ghcr.io/corp", "github", "1.9.0")
+	officialSrc := newFakeRemoteSource("official", "ghcr.io/oakwood-commons", "github", "1.2.3")
 	pf, err := catalog.NewPluginFetcher(logr.Discard(), nil, corp, officialSrc)
 	require.NoError(t, err)
 	aliasResolver := newMultiAliasResolver("corp", "oci://ghcr.io/corp", "official", "oci://ghcr.io/oakwood-commons")
 
-	sol := &solution.Solution{Bundle: solution.Bundle{Plugins: []solution.PluginDependency{shortExecDep()}}}
+	sol := &solution.Solution{Bundle: solution.Bundle{Plugins: []solution.PluginDependency{
+		{Name: "github", Kind: solution.PluginKindProvider, Version: "^1.0.0"},
+	}}}
 	digest := officialSrc.digestByPlat["linux/amd64"]
 	existingLock := &LockFile{
 		Version: LockFileVersion,
 		Plugins: []LockPlugin{{
-			Name: "exec", Kind: "provider", Version: "1.2.3", Constraint: "^1.0.0",
+			Name: "github", Kind: "provider", Version: "1.2.3", Constraint: "^1.0.0",
 			Digest: digest, Digests: map[string]string{"linux/amd64": digest},
 			ResolvedFrom: "official", ResolvedCanonical: "ghcr.io/oakwood-commons",
 		}},
@@ -588,9 +590,9 @@ func TestHasPluginDependencies(t *testing.T) {
 	}{
 		{name: "nil solution and lock", want: false},
 		{name: "no plugins anywhere", sol: &solution.Solution{}, lock: &LockFile{}, want: false},
-		{name: "lock pins plugins", sol: &solution.Solution{}, lock: &LockFile{Plugins: []LockPlugin{{Name: "exec"}}}, want: true},
-		{name: "declared plugins", sol: &solution.Solution{Bundle: solution.Bundle{Plugins: []solution.PluginDependency{shortExecDep()}}}, want: true},
-		{name: "implicit official provider", sol: referencing("exec"), want: true},
+		{name: "lock pins plugins", sol: &solution.Solution{}, lock: &LockFile{Plugins: []LockPlugin{{Name: "github"}}}, want: true},
+		{name: "declared plugins", sol: &solution.Solution{Bundle: solution.Bundle{Plugins: []solution.PluginDependency{{Name: "github", Kind: solution.PluginKindProvider, Version: "^1.0.0"}}}}, want: true},
+		{name: "implicit official provider", sol: referencing("github"), want: true},
 		{name: "builtin provider only", sol: referencing("static"), want: false},
 		{name: "unknown provider only", sol: referencing("does-not-exist"), want: false},
 	}

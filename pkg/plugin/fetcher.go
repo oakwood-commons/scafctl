@@ -497,6 +497,25 @@ func isBuiltinProviderDep[T pluginArtifact](dep T) bool {
 	)
 }
 
+func checkBuiltinDepDenied[T pluginArtifact](policy *DenyPolicy, dep T) error {
+	if policy == nil {
+		return nil
+	}
+	check := func(name string) bool {
+		if name == "" {
+			return false
+		}
+		if provider.IsRepatriatedBuiltinProvider(name) {
+			return policy.IsDeniedForCatalogs(name, provider.SourceBuiltin, "official")
+		}
+		return policy.IsDenied(provider.SourceBuiltin, name)
+	}
+	if check(dep.ArtifactName()) || (dep.LocalName() != "" && dep.LocalName() != dep.ArtifactName() && check(dep.LocalName())) {
+		return fmt.Errorf("plugin %q: %w", dep.DisplayName(), ErrPluginDenied)
+	}
+	return nil
+}
+
 // boundArtifact overrides a dependency's catalog with the one it must be
 // served from, so every downstream lookup sees it through CatalogName().
 type boundArtifact struct {

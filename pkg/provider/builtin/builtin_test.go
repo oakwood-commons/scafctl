@@ -71,7 +71,7 @@ func TestProviderNames(t *testing.T) {
 	names := ProviderNames()
 
 	// Should have all built-in providers
-	expectedCount := 17 // http, cel, file, validation, debug, go-template, message, static, state, parameter, env, metadata, sleep, directory, git, secret, solution
+	expectedCount := 19 // http, cel, file, validation, debug, go-template, message, static, state, parameter, env, metadata, sleep, directory, git, secret, identity, exec, solution
 	assert.Len(t, names, expectedCount, "should have %d built-in providers", expectedCount)
 
 	// Verify expected names are present
@@ -92,6 +92,8 @@ func TestProviderNames(t *testing.T) {
 		"directory",
 		"git",
 		"secret",
+		"identity",
+		"exec",
 		"solution",
 	}
 
@@ -169,6 +171,8 @@ func TestAllProvidersRegistered(t *testing.T) {
 		{"directory", "directory"},
 		{"git", "Git"},
 		{"secret", "secret"},
+		{"identity", "identity"},
+		{"exec", "exec"},
 		{"solution", "solution"},
 	}
 

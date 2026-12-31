@@ -186,10 +186,13 @@ func runEmbedded(ctx context.Context, opts *RunOptions, shell ShellType) (*RunRe
 		stdin = strings.NewReader("")
 	}
 
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
 	interpOpts := []interp.RunnerOption{
 		interp.Params("-e"), // errexit: exit on first error
 		interp.Env(expand.ListEnviron(environ...)),
-		interp.ExecHandlers(execHandlers(ctx, environ)...),
+		interp.ExecHandlers(execHandlers(runCtx, environ)...),
 		interp.OpenHandler(openHandler),
 		interp.StdIO(stdin, opts.Stdout, opts.Stderr),
 	}
@@ -210,8 +213,13 @@ func runEmbedded(ctx context.Context, opts *RunOptions, shell ShellType) (*RunRe
 		return nil, fmt.Errorf("shellexec: failed to parse command: %w", err)
 	}
 
-	// Execute
-	err = r.Run(ctx, prog)
+	// Execute and cancel+drain background shell jobs before returning so orphan
+	// jobs cannot keep running or writing to caller buffers after completion.
+	defer func() {
+		cancelRun()
+		r.WaitBackground()
+	}()
+	err = r.Run(runCtx, prog)
 
 	result := &RunResult{
 		ExitCode: 0,
@@ -324,7 +332,7 @@ func openHandler(ctx context.Context, path string, flag int, perm os.FileMode) (
 	if path == "/dev/null" {
 		return devNull{}, nil
 	}
-	return interp.DefaultOpenHandler()(ctx, path, flag, perm)
+	return openPlatformFile(ctx, path, flag, perm)
 }
 
 // dirOption sets the working directory for the embedded shell runner.

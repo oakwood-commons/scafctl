@@ -2115,12 +2115,7 @@ func lintProviderReferences(sol *solution.Solution, result *Result, registered p
 // SeverityInfo instead of SeverityWarning so validate --strict stays
 // backward-compatible while nudging authors to remove redundant declarations.
 func isRepatriatedLocalBuiltin(name string) bool {
-	switch name {
-	case "directory", "env", "git", "metadata", "secret", "sleep":
-		return true
-	default:
-		return false
-	}
+	return provider.IsRepatriatedBuiltinProvider(name)
 }
 
 // lintBundlePlugins reports when bundle.plugins entries reference built-in

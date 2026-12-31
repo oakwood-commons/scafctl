@@ -457,25 +457,26 @@ metadata:
   name: child-disabled-official
   version: 1.0.0
 spec:
-  workflow:
-    actions:
-      cmd:
-        provider: exec
-        inputs:
-          command: echo blocked
+  resolvers:
+    cfg:
+      resolve:
+        with:
+          - provider: hcl
+            inputs:
+              content: "a = 1"
 `), 0o600))
 
 		req := mcp.CallToolRequest{}
 		req.Params.Name = "run_provider"
 		req.Params.Arguments = map[string]any{
 			"provider":   "solution",
-			"capability": "action",
+			"capability": "from",
 			"inputs":     map[string]any{"source": childPath},
 		}
 		res, err := srv.handleRunProvider(context.Background(), req)
 		require.NoError(t, err)
 		assert.True(t, res.IsError)
-		assert.Contains(t, res.Content[0].(mcp.TextContent).Text, "exec")
+		assert.Contains(t, res.Content[0].(mcp.TextContent).Text, "hcl")
 	})
 
 	t.Run("fails closed on config reload error and honors explicit instance provenance and auth-handler catalogs", func(t *testing.T) {

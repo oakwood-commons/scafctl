@@ -1512,7 +1512,7 @@ func TestPool_EnsureAndAcquire_IdleVersionSwapAndBusyConflict(t *testing.T) {
 	cacheDir := t.TempDir()
 	cache := NewCache(cacheDir)
 	platform := CurrentPlatform()
-	cacheKey := PluginCacheKey("exec", solution.PluginKindProvider)
+	cacheKey := PluginCacheKey("hcl", solution.PluginKindProvider)
 
 	pathV1, err := cache.Put(cacheKey, "1.0.0", platform, []byte("bin-v1"))
 	require.NoError(t, err)
@@ -1544,12 +1544,12 @@ func TestPool_EnsureAndAcquire_IdleVersionSwapAndBusyConflict(t *testing.T) {
 			}
 			verStr := verVal.(string)
 			impl := &MockProviderPlugin{
-				providers: []string{"exec"},
+				providers: []string{"hcl"},
 				descriptors: map[string]*provider.Descriptor{
-					"exec": {
-						Name:         "exec",
-						DisplayName:  "Exec",
-						Description:  "Exec provider",
+					"hcl": {
+						Name:         "hcl",
+						DisplayName:  "HCL",
+						Description:  "HCL provider",
 						APIVersion:   "v1",
 						Version:      semver.MustParse(verStr),
 						Category:     "system",
@@ -1558,17 +1558,17 @@ func TestPool_EnsureAndAcquire_IdleVersionSwapAndBusyConflict(t *testing.T) {
 					},
 				},
 			}
-			return NewClientFromPlugin(impl, "exec"), nil
+			return NewClientFromPlugin(impl, "hcl"), nil
 		}),
 	)
 	defer p.Shutdown()
 
-	openDep := solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider, Version: "latest"}
+	openDep := solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider, Version: "latest"}
 
 	// Initial load fetches and spawns 1.0.0 from cache.
 	rel1, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{openDep})
 	require.NoError(t, err)
-	prov, ok := reg.Get("exec")
+	prov, ok := reg.Get("hcl")
 	require.True(t, ok)
 	assert.Equal(t, "1.0.0", prov.Descriptor().Version.String())
 	assert.Equal(t, int32(1), spawnCalls.Load())
@@ -1588,7 +1588,7 @@ func TestPool_EnsureAndAcquire_IdleVersionSwapAndBusyConflict(t *testing.T) {
 
 	rel2, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{openDep})
 	require.NoError(t, err)
-	prov, ok = reg.Get("exec")
+	prov, ok = reg.Get("hcl")
 	require.True(t, ok)
 	assert.Equal(t, "2.0.0", prov.Descriptor().Version.String())
 	assert.Equal(t, int32(2), spawnCalls.Load())
@@ -1596,10 +1596,10 @@ func TestPool_EnsureAndAcquire_IdleVersionSwapAndBusyConflict(t *testing.T) {
 	// While 2.0.0 has an active reference (refCount == 1):
 	// 1) Explicit version pin to 1.0.0 fails with ErrPluginBusyVersionConflict
 	//    without disrupting the active 2.0.0 provider.
-	pinV1 := solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider, Version: "1.0.0"}
+	pinV1 := solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider, Version: "1.0.0"}
 	_, conflictErr := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{pinV1})
 	require.ErrorIs(t, conflictErr, ErrPluginBusyVersionConflict)
-	prov, ok = reg.Get("exec")
+	prov, ok = reg.Get("hcl")
 	require.True(t, ok)
 	assert.Equal(t, "2.0.0", prov.Descriptor().Version.String())
 
@@ -1619,7 +1619,7 @@ func TestPool_EnsureAndAcquire_IdleVersionSwapAndBusyConflict(t *testing.T) {
 	// Explicit pin to 1.0.0 now swaps cleanly while idle.
 	relPin1, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{pinV1})
 	require.NoError(t, err)
-	prov, ok = reg.Get("exec")
+	prov, ok = reg.Get("hcl")
 	require.True(t, ok)
 	assert.Equal(t, "1.0.0", prov.Descriptor().Version.String())
 	relPin1.Release()
@@ -1627,7 +1627,7 @@ func TestPool_EnsureAndAcquire_IdleVersionSwapAndBusyConflict(t *testing.T) {
 	// Next unpinned call swaps back to latest cached version (3.0.0).
 	relLatest, err := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{openDep})
 	require.NoError(t, err)
-	prov, ok = reg.Get("exec")
+	prov, ok = reg.Get("hcl")
 	require.True(t, ok)
 	assert.Equal(t, "3.0.0", prov.Descriptor().Version.String())
 	relLatest.Release()
@@ -1649,7 +1649,7 @@ func TestPool_EnsureAndAcquire_ConcurrentStartingPinConflict(t *testing.T) {
 	cacheDir := t.TempDir()
 	cache := NewCache(cacheDir)
 	platform := CurrentPlatform()
-	cacheKey := PluginCacheKey("exec", solution.PluginKindProvider)
+	cacheKey := PluginCacheKey("hcl", solution.PluginKindProvider)
 
 	pathV1, err := cache.Put(cacheKey, "1.0.0", platform, []byte("bin-v1"))
 	require.NoError(t, err)
@@ -1684,12 +1684,12 @@ func TestPool_EnsureAndAcquire_ConcurrentStartingPinConflict(t *testing.T) {
 				ver = "1.0.0"
 			}
 			impl := &MockProviderPlugin{
-				providers: []string{"exec"},
+				providers: []string{"hcl"},
 				descriptors: map[string]*provider.Descriptor{
-					"exec": {
-						Name:         "exec",
-						DisplayName:  "Exec",
-						Description:  "Exec provider",
+					"hcl": {
+						Name:         "hcl",
+						DisplayName:  "HCL",
+						Description:  "HCL provider",
 						APIVersion:   "v1",
 						Version:      semver.MustParse(ver),
 						Category:     "system",
@@ -1698,7 +1698,7 @@ func TestPool_EnsureAndAcquire_ConcurrentStartingPinConflict(t *testing.T) {
 					},
 				},
 			}
-			return NewClientFromPlugin(impl, "exec"), nil
+			return NewClientFromPlugin(impl, "hcl"), nil
 		}),
 	)
 	defer p.Shutdown()
@@ -1708,7 +1708,7 @@ func TestPool_EnsureAndAcquire_ConcurrentStartingPinConflict(t *testing.T) {
 	errACh := make(chan error, 1)
 	go func() {
 		rel, e := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
-			{Name: "exec", Kind: solution.PluginKindProvider, Version: "2.0.0"},
+			{Name: "hcl", Kind: solution.PluginKindProvider, Version: "2.0.0"},
 		})
 		relACh <- rel
 		errACh <- e
@@ -1722,7 +1722,7 @@ func TestPool_EnsureAndAcquire_ConcurrentStartingPinConflict(t *testing.T) {
 	relBCh := make(chan *Acquisition, 1)
 	go func() {
 		rel, e := p.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
-			{Name: "exec", Kind: solution.PluginKindProvider, Version: "1.0.0"},
+			{Name: "hcl", Kind: solution.PluginKindProvider, Version: "1.0.0"},
 		})
 		relBCh <- rel
 		errBCh <- e
@@ -1749,12 +1749,12 @@ func TestPool_EnsureAndAcquire_ConcurrentStartingPinConflict(t *testing.T) {
 		assert.ErrorIs(t, errB, ErrPluginBusyVersionConflict)
 	}
 	if relA != nil && relB == nil {
-		prov, ok := reg.Get("exec")
+		prov, ok := reg.Get("hcl")
 		require.True(t, ok)
 		assert.Equal(t, "2.0.0", prov.Descriptor().Version.String())
 	}
 	if relB != nil && relA == nil {
-		prov, ok := reg.Get("exec")
+		prov, ok := reg.Get("hcl")
 		require.True(t, ok)
 		assert.Equal(t, "1.0.0", prov.Descriptor().Version.String())
 	}

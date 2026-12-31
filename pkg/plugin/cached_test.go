@@ -805,12 +805,12 @@ func TestResolveCachedPlugin_PreservesCatalogRestrictionsAndAbbreviatedRanges(t 
 		sum := sha256.Sum256(binBytes)
 		goodDigest := "sha256:" + hex.EncodeToString(sum[:])
 
-		_, err = cache.Put(PluginCacheKey("exec", solution.PluginKindProvider), "1.2.3", "linux/amd64", binBytes, WithRegistryHash(corpID.RegistryHash()))
+		_, err = cache.Put(PluginCacheKey("hcl", solution.PluginKindProvider), "1.2.3", "linux/amd64", binBytes, WithRegistryHash(corpID.RegistryHash()))
 		require.NoError(t, err)
 
 		// 1. Exact digest match hits offline cache.
 		lockGood := &bundler.LockPlugin{
-			Name:         "exec",
+			Name:         "hcl",
 			Kind:         string(solution.PluginKindProvider),
 			Version:      "1.2.3",
 			Constraint:   "^1.0.0",
@@ -818,7 +818,7 @@ func TestResolveCachedPlugin_PreservesCatalogRestrictionsAndAbbreviatedRanges(t 
 			Digests:      map[string]string{"linux/amd64": goodDigest},
 		}
 		res, hit, err := f.ResolveCachedWithLock(context.Background(), solution.PluginDependency{
-			Name:    "exec",
+			Name:    "hcl",
 			Kind:    solution.PluginKindProvider,
 			Version: "1.2.3",
 		}, lockGood)
@@ -833,7 +833,7 @@ func TestResolveCachedPlugin_PreservesCatalogRestrictionsAndAbbreviatedRanges(t 
 		lockWrongDigest := *lockGood
 		lockWrongDigest.Digests = map[string]string{"linux/amd64": "sha256:0000000000000000000000000000000000000000000000000000000000000000"}
 		_, hitBad, errBad := f.ResolveCachedWithLock(context.Background(), solution.PluginDependency{
-			Name:    "exec",
+			Name:    "hcl",
 			Kind:    solution.PluginKindProvider,
 			Version: "1.2.3",
 		}, &lockWrongDigest)
@@ -845,7 +845,7 @@ func TestResolveCachedPlugin_PreservesCatalogRestrictionsAndAbbreviatedRanges(t 
 			Fetcher: f,
 			Dependencies: []solution.PluginDependency{
 				{Name: "file", Kind: solution.PluginKindProvider, Version: "^1.0.0"}, // built-in skipped
-				{Name: "exec", Kind: solution.PluginKindProvider, Version: "^2.0.0"}, // mismatched vs ^1.0.0 lock
+				{Name: "hcl", Kind: solution.PluginKindProvider, Version: "^2.0.0"},  // mismatched vs ^1.0.0 lock
 			},
 			LockPlugins: []bundler.LockPlugin{*lockGood},
 			IfMissing:   true,
@@ -869,7 +869,7 @@ func TestResolveCachedPlugin_PreservesCatalogRestrictionsAndAbbreviatedRanges(t 
 		// 5. Lock entry without any digest (empty Digest and empty Digests map) is
 		// treated as a cache miss rather than serving an unverified binary.
 		lockWithoutDigest := &bundler.LockPlugin{
-			Name:              "exec",
+			Name:              "hcl",
 			Kind:              string(solution.PluginKindProvider),
 			Version:           "1.2.0",
 			Constraint:        "^1.0.0",
@@ -877,7 +877,7 @@ func TestResolveCachedPlugin_PreservesCatalogRestrictionsAndAbbreviatedRanges(t 
 			ResolvedCanonical: corpID.Canonical,
 		}
 		_, hitNoDigest, noDigestErr := f.ResolveCachedWithLock(context.Background(), solution.PluginDependency{
-			Name:    "exec",
+			Name:    "hcl",
 			Kind:    solution.PluginKindProvider,
 			Version: "1.2.0",
 		}, lockWithoutDigest)
@@ -932,7 +932,7 @@ func TestInstallPlugins_IfMissing_EnforceModeFallsBackToSignedFetch(t *testing.T
 		t.Parallel()
 		provCat := newMockCatalog()
 		authCat := newMockCatalog()
-		addSignedProvider(provCat, "exec", "1.0.0", "ghcr.io/org/providers/exec@sha256:111")
+		addSignedProvider(provCat, "hcl", "1.0.0", "ghcr.io/org/providers/hcl@sha256:111")
 		addSignedProvider(provCat, "github", "1.0.0", "ghcr.io/org/providers/github@sha256:222")
 		addSignedAuthHandler(authCat, "github", "1.0.0", "ghcr.io/org/auth-handlers/github@sha256:333")
 		addSignedAuthHandler(authCat, "custom-auth", "1.0.0", "ghcr.io/org/auth-handlers/custom-auth@sha256:444")
@@ -947,8 +947,8 @@ func TestInstallPlugins_IfMissing_EnforceModeFallsBackToSignedFetch(t *testing.T
 		plans := []StandaloneInstallPlan{
 			{
 				Mode:         StandaloneInstallSingle,
-				Dependency:   solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider, Version: "1.0.0"},
-				ProviderName: "exec",
+				Dependency:   solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider, Version: "1.0.0"},
+				ProviderName: "hcl",
 			},
 			{
 				Mode:         StandaloneInstallDualBoth,
@@ -983,14 +983,14 @@ func TestInstallPlugins_IfMissing_EnforceModeFallsBackToSignedFetch(t *testing.T
 	t.Run("solution mode fetches signed plugin and still rejects stale lock", func(t *testing.T) {
 		t.Parallel()
 		cat := newMockCatalog()
-		addSignedProvider(cat, "exec", "1.2.0", "ghcr.io/org/providers/exec@sha256:555")
+		addSignedProvider(cat, "hcl", "1.2.0", "ghcr.io/org/providers/hcl@sha256:555")
 		verifier := &mockVerifier{result: &SignatureResult{Verified: true}}
 		f := newSignedFetcher(t, cat, verifier)
 
 		installed, err := InstallSolutionPlugins(context.Background(), SolutionInstallConfig{
 			Fetcher: f,
 			Dependencies: []solution.PluginDependency{
-				{Name: "exec", Kind: solution.PluginKindProvider, Version: "^1.0.0"},
+				{Name: "hcl", Kind: solution.PluginKindProvider, Version: "^1.0.0"},
 			},
 			IfMissing: true,
 		})
@@ -998,11 +998,11 @@ func TestInstallPlugins_IfMissing_EnforceModeFallsBackToSignedFetch(t *testing.T
 		defer ReleaseStandaloneFetchedPlugins(installed)
 		require.Len(t, installed, 1)
 		assert.False(t, installed[0].PreCached)
-		assert.Equal(t, []string{"ghcr.io/org/providers/exec@sha256:555"}, verifier.imageRefs)
+		assert.Equal(t, []string{"ghcr.io/org/providers/hcl@sha256:555"}, verifier.imageRefs)
 
 		// Stale lock must still fail closed with ErrLockStale even under SignatureModeEnforce.
 		staleLock := bundler.LockPlugin{
-			Name:       "exec",
+			Name:       "hcl",
 			Kind:       string(solution.PluginKindProvider),
 			Version:    "1.2.0",
 			Constraint: "^1.0.0",
@@ -1011,7 +1011,7 @@ func TestInstallPlugins_IfMissing_EnforceModeFallsBackToSignedFetch(t *testing.T
 		_, staleErr := InstallSolutionPlugins(context.Background(), SolutionInstallConfig{
 			Fetcher: f,
 			Dependencies: []solution.PluginDependency{
-				{Name: "exec", Kind: solution.PluginKindProvider, Version: "^2.0.0"},
+				{Name: "hcl", Kind: solution.PluginKindProvider, Version: "^2.0.0"},
 			},
 			LockPlugins: []bundler.LockPlugin{staleLock},
 			IfMissing:   true,

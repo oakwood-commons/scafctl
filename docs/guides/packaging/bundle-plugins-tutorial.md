@@ -20,21 +20,27 @@ These are always available without any plugin declaration:
 |-------------------|
 | `cel` |
 | `debug` |
+| `directory` |
+| `env` |
+| `exec` |
 | `file` |
-| `go-template` |
 | `git` |
+| `go-template` |
 | `http` |
+| `identity` |
 | `message` |
+| `metadata` |
 | `parameter` |
+| `secret` |
+| `sleep` |
 | `solution` |
 | `state` |
 | `static` |
 | `validation` |
 
 **External providers** are distributed as catalog plugins. How they are
-declared depends on whether they are **official** (e.g., `directory`, `env`,
-`exec`, `github`, `hcl`, `identity`, `kubeconfig`, `metadata`, `secret`,
-`sleep`):
+declared depends on whether they are **official** (e.g., `cosign`, `github`,
+`hcl`, `kubeconfig`, `oci`):
 
 | Provider | `bundle.plugins` entry | Resolves from |
 | --- | --- | --- |
@@ -268,10 +274,10 @@ metadata:
 bundle:
   plugins:
     # Official: optional normally, required under --strict to pin constraints
-    - name: exec
+    - name: hcl
       kind: provider
-      version: ">=0.7.0"
-    # Do NOT add built-in providers such as cel, static, file, or http.
+      version: ">=0.5.0"
+    # Do NOT add built-in providers such as cel, static, exec, file, or http.
 
 spec:
   resolvers:
@@ -282,13 +288,12 @@ spec:
             inputs:
               expression: "'hello from builtin cel'.upperAscii()"
 
-    scriptOutput:
+    parsedHcl:
       resolve:
         with:
-          - provider: exec
+          - provider: hcl
             inputs:
-              command: echo
-              args: ["hello"]
+              content: 'variable "hello" { default = "world" }'
 ```
 <!-- /tutorial-file -->
 

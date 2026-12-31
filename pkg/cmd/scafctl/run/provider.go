@@ -151,8 +151,8 @@ PLUGIN PROVIDERS:
 VERSION PINNING:
   Pin a specific plugin version or semver constraint using name@version
   syntax or --plugin-version:
-    scafctl run provider exec@0.5.0 command="echo hello"
-    scafctl run provider exec --plugin-version "^0.5.0" command="echo hello"
+    scafctl run provider hcl@0.5.0 content='variable "x" {}'
+    scafctl run provider hcl --plugin-version "^0.5.0" content='variable "x" {}'
 
 OUTPUT FORMATS:
   json     JSON output (default)
@@ -195,8 +195,8 @@ Examples:
   scafctl run provider echo message=hello --plugin-dir ./plugins
 
   # Pin a specific plugin version
-  scafctl run provider exec@0.5.0 command="echo hello"
-  scafctl run provider exec --plugin-version 0.5.0 command="echo hello"
+  scafctl run provider hcl@0.5.0 content='variable "x" {}'
+  scafctl run provider hcl --plugin-version 0.5.0 content='variable "x" {}'
 
   # Show execution metrics
   scafctl run provider http url=https://example.com --show-metrics

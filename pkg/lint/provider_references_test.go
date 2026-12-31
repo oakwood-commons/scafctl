@@ -66,17 +66,17 @@ func TestSolution_MissingProvider(t *testing.T) {
 		},
 		{
 			name: "undeclared official provider is clean by default",
-			sol:  solutionReferencingProvider("exec"),
+			sol:  solutionReferencingProvider("hcl"),
 		},
 		{
 			name: "official provider is reported when no provider is official",
-			sol:  solutionReferencingProvider("exec"),
+			sol:  solutionReferencingProvider("hcl"),
 			opts: []Option{WithOfficial(official.None())},
 			want: []string{"resolvers.data.resolve.with[0]"},
 		},
 		{
 			name: "zero official view is the default list",
-			sol:  solutionReferencingProvider("exec"),
+			sol:  solutionReferencingProvider("hcl"),
 			opts: []Option{WithOfficial(official.View{})},
 		},
 		{
@@ -180,7 +180,7 @@ func TestSolution_MissingProviderStrict(t *testing.T) {
 	t.Parallel()
 
 	registered := provider.NewRegistry()
-	require.NoError(t, registered.Register(newFakeProvider("exec", nil)))
+	require.NoError(t, registered.Register(newFakeProvider("hcl", nil)))
 
 	disabledCtx := config.WithConfig(
 		official.WithRegistry(context.Background(), official.NewRegistry()),
@@ -197,26 +197,26 @@ func TestSolution_MissingProviderStrict(t *testing.T) {
 	}{
 		{
 			name:           "undeclared official provider is reported",
-			sol:            solutionReferencingProvider("exec"),
+			sol:            solutionReferencingProvider("hcl"),
 			opts:           []Option{WithStrict(true)},
-			wantMessage:    "strict mode: official provider 'exec' must be declared in bundle.plugins",
-			wantSuggestion: "    - name: exec\n      kind: provider\n      version: \"latest\"\n",
+			wantMessage:    "strict mode: official provider 'hcl' must be declared in bundle.plugins",
+			wantSuggestion: "    - name: hcl\n      kind: provider\n      version: \"latest\"\n",
 		},
 		{
 			name: "undeclared official provider is clean without strict",
-			sol:  solutionReferencingProvider("exec"),
+			sol:  solutionReferencingProvider("hcl"),
 			opts: []Option{WithStrict(false)},
 		},
 		{
 			name: "declared official provider is clean",
-			sol: solutionReferencingProvider("exec", solution.PluginDependency{
-				Name: "exec", Kind: solution.PluginKindProvider, Version: "^1.0.0",
+			sol: solutionReferencingProvider("hcl", solution.PluginDependency{
+				Name: "hcl", Kind: solution.PluginKindProvider, Version: "^1.0.0",
 			}),
 			opts: []Option{WithStrict(true)},
 		},
 		{
 			name:     "builtin provider is clean",
-			sol:      solutionReferencingProvider("exec"),
+			sol:      solutionReferencingProvider("hcl"),
 			registry: registered,
 			opts:     []Option{WithStrict(true)},
 		},
@@ -237,14 +237,14 @@ func TestSolution_MissingProviderStrict(t *testing.T) {
 		},
 		{
 			name: "disabled official catalog in context config is ignored without strict",
-			sol:  solutionReferencingProvider("exec"),
+			sol:  solutionReferencingProvider("hcl"),
 			opts: []Option{WithOfficialFromContext(disabledCtx)},
 		},
 		{
 			name:        "disabled official catalog in context config gives the strict finding under strict",
-			sol:         solutionReferencingProvider("exec"),
+			sol:         solutionReferencingProvider("hcl"),
 			opts:        []Option{WithOfficialFromContext(disabledCtx), WithStrict(true)},
-			wantMessage: "strict mode: official provider 'exec' must be declared in bundle.plugins",
+			wantMessage: "strict mode: official provider 'hcl' must be declared in bundle.plugins",
 		},
 	}
 	for _, tt := range tests {
@@ -292,7 +292,7 @@ func TestSolution_MissingProviderIgnoresMachineSettings(t *testing.T) {
 	}
 	sources := []source{
 		{
-			name: "config only on ctx", provider: "exec",
+			name: "config only on ctx", provider: "hcl",
 			opts: func(cfg *config.Config) []Option {
 				return []Option{WithOfficialFromContext(config.WithConfig(context.Background(), cfg))}
 			},
@@ -311,7 +311,7 @@ func TestSolution_MissingProviderIgnoresMachineSettings(t *testing.T) {
 			},
 		},
 		{
-			name: "explicit view with settings", provider: "exec",
+			name: "explicit view with settings", provider: "hcl",
 			opts: func(cfg *config.Config) []Option {
 				return []Option{WithOfficial(official.NewView(nil, cfg))}
 			},
@@ -338,7 +338,7 @@ func TestSolution_MissingProviderIgnoresMachineSettings(t *testing.T) {
 
 	t.Run("control: no official providers", func(t *testing.T) {
 		t.Parallel()
-		result := Solution(solutionReferencingProvider("exec"), "test.yaml", provider.NewRegistry(), WithOfficial(official.None()))
+		result := Solution(solutionReferencingProvider("hcl"), "test.yaml", provider.NewRegistry(), WithOfficial(official.None()))
 		findings := filterFindingsByRule(result, "missing-provider")
 		require.Len(t, findings, 1)
 		assert.Contains(t, findings[0].Message, "not an official provider")
@@ -361,7 +361,7 @@ func TestLintBundlePlugins(t *testing.T) {
 			name: "entries with and without a source are clean",
 			plugins: []solution.PluginDependency{
 				providerEntry("terraform", nil),
-				providerEntry("exec", nil),
+				providerEntry("hcl", nil),
 				providerEntry("pulumi", &solution.PluginSource{Registry: "ghcr.io/corp"}),
 				providerEntry("local-thing", &solution.PluginSource{Built: true}),
 			},
@@ -432,18 +432,18 @@ func TestSolution_MissingProviderCallsAndState(t *testing.T) {
 
 	t.Run("official call provider is clean without strict", func(t *testing.T) {
 		t.Parallel()
-		result := Solution(callsSol("exec"), "test.yaml", seedRegistry(t))
+		result := Solution(callsSol("hcl"), "test.yaml", seedRegistry(t))
 		assert.Empty(t, filterFindingsByRule(result, "missing-provider"))
 	})
 
 	t.Run("official call provider requires declaration under strict", func(t *testing.T) {
 		t.Parallel()
-		result := Solution(callsSol("exec"), "test.yaml", seedRegistry(t), WithStrict(true))
+		result := Solution(callsSol("hcl"), "test.yaml", seedRegistry(t), WithStrict(true))
 		findings := filterFindingsByRule(result, "missing-provider")
 		require.Len(t, findings, 1)
 		assert.Equal(t, SeverityError, findings[0].Severity)
 		assert.Equal(t, "calls.get.provider", findings[0].Location)
-		assert.Contains(t, findings[0].Message, "official provider 'exec'")
+		assert.Contains(t, findings[0].Message, "official provider 'hcl'")
 	})
 
 	t.Run("unknown call provider is an error, not an advisory", func(t *testing.T) {
@@ -457,7 +457,7 @@ func TestSolution_MissingProviderCallsAndState(t *testing.T) {
 
 	t.Run("official state load provider requires declaration under strict", func(t *testing.T) {
 		t.Parallel()
-		sol := stateSol(&state.Config{Load: &state.LoadConfig{Provider: "exec"}})
+		sol := stateSol(&state.Config{Load: &state.LoadConfig{Provider: "hcl"}})
 		result := Solution(sol, "test.yaml", seedRegistry(t), WithStrict(true))
 		findings := filterFindingsByRule(result, "missing-provider")
 		require.Len(t, findings, 1)
@@ -466,7 +466,7 @@ func TestSolution_MissingProviderCallsAndState(t *testing.T) {
 
 	t.Run("official state save provider requires declaration under strict", func(t *testing.T) {
 		t.Parallel()
-		sol := stateSol(&state.Config{Save: []state.SaveTarget{{Provider: "exec"}}})
+		sol := stateSol(&state.Config{Save: []state.SaveTarget{{Provider: "hcl"}}})
 		result := Solution(sol, "test.yaml", seedRegistry(t), WithStrict(true))
 		findings := filterFindingsByRule(result, "missing-provider")
 		require.Len(t, findings, 1)

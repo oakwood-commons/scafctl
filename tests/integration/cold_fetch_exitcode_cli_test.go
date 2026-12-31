@@ -129,16 +129,16 @@ spec:
 		assert.NotContains(t, stderr, "no published version")
 	})
 
-	t.Run("cold offline run provider exec exits CatalogError and preserves fetch error", func(t *testing.T) {
+	t.Run("cold offline run provider hcl exits CatalogError and preserves fetch error", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		env := setupOfflineXDGEnv(t, "scafctl", closedAddr)
 
-		_, stderr, code := runBinaryIsolatedEnv(t, binaryPath, dir, nil, env, "run", "provider", "exec", "command=echo hi")
+		_, stderr, code := runBinaryIsolatedEnv(t, binaryPath, dir, nil, env, "run", "provider", "hcl", `content=variable "x" {}`)
 		assert.Equal(t, exitcode.CatalogError, code, "stderr: %s", stderr)
 		assert.Contains(t, stderr, "unreachable")
 		assert.Contains(t, stderr, "run 'scafctl plugins install' while online")
-		assert.NotContains(t, stderr, `provider "exec" not found`)
+		assert.NotContains(t, stderr, `provider "hcl" not found`)
 	})
 
 	t.Run("cold offline plugins install exits CatalogError", func(t *testing.T) {
@@ -213,9 +213,9 @@ spec:
     out:
       resolve:
         with:
-          - provider: exec
+          - provider: hcl
             inputs:
-              command: "echo hi"
+              content: 'variable "x" {}'
 `
 		require.NoError(t, os.WriteFile(solPath, []byte(undeclared), 0o600))
 
@@ -316,7 +316,7 @@ spec:
 		dir := t.TempDir()
 		env := setupOfflineXDGEnv(t, "scafctl", closedAddr)
 
-		_, stderr, code := runBinaryIsolatedEnv(t, binaryPath, dir, nil, env, "plugins", "install", "exec@not-a-version")
+		_, stderr, code := runBinaryIsolatedEnv(t, binaryPath, dir, nil, env, "plugins", "install", "hcl@not-a-version")
 		assert.Equal(t, exitcode.InvalidInput, code, "stderr: %s", stderr)
 	})
 

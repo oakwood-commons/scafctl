@@ -18,7 +18,7 @@ import (
 func TestIntegration_Lint_ExecSourceWithoutFailOnError(t *testing.T) {
 	t.Parallel()
 
-	t.Run("warns on non-final exec source without failOnError and fails validate --strict", func(t *testing.T) {
+	t.Run("warns on non-final built-in exec source with failOnError false and fails validate --strict", func(t *testing.T) {
 		t.Parallel()
 		tmpDir := t.TempDir()
 		solutionFile := filepath.Join(tmpDir, "solution.yaml")
@@ -28,14 +28,6 @@ kind: Solution
 metadata:
   name: exec-fallback-warning
   version: 1.0.0
-bundle:
-  plugins:
-    - name: exec
-      kind: provider
-      version: latest
-    - name: env
-      kind: provider
-      version: latest
 spec:
   resolvers:
     token:
@@ -45,7 +37,7 @@ spec:
           - provider: exec
             inputs:
               command: some-cli create token
-              raw: true
+              failOnError: false
           - provider: env
             inputs:
               operation: get
@@ -87,7 +79,7 @@ spec:
 		assert.NotEqual(t, 0, strictExit, "validate solution --strict should fail on exec-source-without-fail-on-error warning")
 	})
 
-	t.Run("passes cleanly when failOnError is true", func(t *testing.T) {
+	t.Run("passes cleanly when built-in exec omits failOnError", func(t *testing.T) {
 		t.Parallel()
 		tmpDir := t.TempDir()
 		solutionFile := filepath.Join(tmpDir, "solution.yaml")
@@ -95,16 +87,8 @@ spec:
 		solutionContent := `apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
-  name: exec-fallback-fixed
+  name: exec-fallback-builtin-default
   version: 1.0.0
-bundle:
-  plugins:
-    - name: exec
-      kind: provider
-      version: latest
-    - name: env
-      kind: provider
-      version: latest
 spec:
   resolvers:
     token:
@@ -115,7 +99,6 @@ spec:
             inputs:
               command: some-cli create token
               raw: true
-              failOnError: true
           - provider: env
             inputs:
               operation: get
@@ -126,6 +109,46 @@ spec:
 		stdout, _, exitCode := runScafctl(t, "lint", "-f", solutionFile, "-o", "json")
 		assert.Equal(t, 0, exitCode)
 		assert.NotContains(t, stdout, "exec-source-without-fail-on-error")
+	})
+
+	t.Run("warns on explicitly sourced external exec plugin omitting failOnError", func(t *testing.T) {
+		t.Parallel()
+		tmpDir := t.TempDir()
+		solutionFile := filepath.Join(tmpDir, "solution.yaml")
+
+		solutionContent := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: exec-fallback-external-plugin
+  version: 1.0.0
+bundle:
+  plugins:
+    - name: exec
+      kind: provider
+      version: ^2.0.0
+      source:
+        registry: ghcr.io/example/providers
+        artifact: custom-exec
+spec:
+  resolvers:
+    token:
+      description: CLI token with environment variable fallback
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: some-cli create token
+              raw: true
+          - provider: env
+            inputs:
+              operation: get
+              name: FEDERATED_TOKEN
+`
+		require.NoError(t, os.WriteFile(solutionFile, []byte(solutionContent), 0o600))
+
+		stdout, _, exitCode := runScafctl(t, "lint", "-f", solutionFile, "-o", "json")
+		assert.Equal(t, 0, exitCode)
+		assert.Contains(t, stdout, "exec-source-without-fail-on-error")
 	})
 
 	t.Run("lint rule explains exec-source-without-fail-on-error", func(t *testing.T) {

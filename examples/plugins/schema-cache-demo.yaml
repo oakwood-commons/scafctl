@@ -15,7 +15,7 @@
 #      the installed plugins so the next request returns fresh data.
 #
 # Try it:
-#   # First, fetch the exec provider schema via the MCP server:
+#   # First, fetch the hcl provider schema via the MCP server:
 #   # (use get_provider_schema tool in MCP, or run the MCP server and call it)
 #   # This is the only way to populate the schema cache.
 #
@@ -23,7 +23,7 @@
 #   ls ~/.cache/scafctl/provider-schemas/
 #
 #   # Clear the cache for a single provider:
-#   rm ~/.cache/scafctl/provider-schemas/exec.json
+#   rm ~/.cache/scafctl/provider-schemas/hcl.json
 #
 #   # Clear the entire schema cache:
 #   rm -rf ~/.cache/scafctl/provider-schemas/

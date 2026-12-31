@@ -165,9 +165,9 @@ func TestPluginDependencies(t *testing.T) {
 			name: "disabled official providers require a default official name to be declared",
 			ctx: config.WithConfig(context.Background(),
 				&config.Config{Settings: config.Settings{DisableOfficialProviders: true}}),
-			sol:     referencing([]string{"exec"}),
+			sol:     referencing([]string{"hcl"}),
 			wantErr: providerdeps.ErrUndeclaredProvider,
-			errHas:  []string{"exec", "official providers are disabled"},
+			errHas:  []string{"hcl", "official providers are disabled"},
 		},
 		{
 			name: "disabled official catalog rejects an official short name",
@@ -221,24 +221,24 @@ func TestPluginDependencies(t *testing.T) {
 func TestPluginDependencies_TransformPhase(t *testing.T) {
 	t.Parallel()
 
-	exec := solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider}
+	hcl := solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider}
 	sol := &solution.Solution{
 		Spec: solution.Spec{
 			Resolvers: map[string]*resolver.Resolver{
 				"transformed": {
 					Resolve:   &resolver.ResolvePhase{With: []resolver.ProviderSource{{Provider: "http"}}},
-					Transform: &resolver.TransformPhase{With: []resolver.ProviderTransform{{Provider: "exec"}}},
+					Transform: &resolver.TransformPhase{With: []resolver.ProviderTransform{{Provider: "hcl"}}},
 				},
 			},
 		},
-		Bundle: solution.Bundle{Plugins: []solution.PluginDependency{exec}},
+		Bundle: solution.Bundle{Plugins: []solution.PluginDependency{hcl}},
 	}
 
 	got, err := pluginDependencies(context.Background(), sol, []string{"http"}, false)
 	require.NoError(t, err)
 	// No registry on ctx falls back to the default official set, so the
-	// declared exec short name binds to the official catalog.
-	want := exec
+	// declared hcl short name binds to the official catalog.
+	want := hcl
 	want.Catalog = official.CatalogName
 	assert.Equal(t, []solution.PluginDependency{want}, got)
 }

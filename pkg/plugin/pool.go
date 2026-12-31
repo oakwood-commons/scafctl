@@ -654,6 +654,9 @@ func (p *Pool) isEntryDenied(entry *poolEntry, reqDep solution.PluginDependency,
 
 func (p *Pool) ensureOne(ctx context.Context, dep solution.PluginDependency, acquire bool) (bool, error) {
 	if isBuiltinProviderDep(dep) {
+		if err := checkBuiltinDepDenied(p.opts.deniedPlugins, dep); err != nil {
+			return false, err
+		}
 		return false, nil
 	}
 	name := dep.LocalName()

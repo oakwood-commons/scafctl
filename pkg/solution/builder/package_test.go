@@ -189,9 +189,9 @@ spec:
     out:
       resolve:
         with:
-          - provider: exec
+          - provider: hcl
             inputs:
-              command: echo hi
+              content: "a = 1"
 `
 		solPath := filepath.Join(solDir, "solution.yaml")
 		require.NoError(t, os.WriteFile(solPath, []byte(solYAML), 0o600))
@@ -212,7 +212,7 @@ spec:
 		opts.Strict = true
 		_, err = PackageSolution(context.Background(), opts)
 		require.ErrorIs(t, err, providerdeps.ErrUndeclaredProvider)
-		assert.Contains(t, err.Error(), "strict mode: official providers [exec] must be declared in bundle.plugins")
+		assert.Contains(t, err.Error(), "strict mode: official providers [hcl] must be declared in bundle.plugins")
 	})
 
 	t.Run("blocks on lint errors unless SkipLint is set", func(t *testing.T) {

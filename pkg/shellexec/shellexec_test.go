@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -500,4 +501,101 @@ func TestRun_EmbeddedShell_NilStdinCatDoesNotPanic(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 0, result.ExitCode)
 	assert.Empty(t, stdout.String())
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
+func TestRun_EmbeddedShell_CancelsAndWaitsBackgroundJobs(t *testing.T) {
+	tests := []struct {
+		name         string
+		command      string
+		wantExitCode int
+		wantContains string
+	}{
+		{
+			name:         "zero exit status preserves output and halts background loop",
+			command:      "while true; do printf x; done & echo done",
+			wantExitCode: 0,
+			wantContains: "done",
+		},
+		{
+			name:         "non-zero foreground exit status preserved",
+			command:      "while true; do printf x; done & (exit 7)",
+			wantExitCode: 7,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout syncBuffer
+			done := make(chan struct{})
+			var result *RunResult
+			var err error
+
+			go func() {
+				defer close(done)
+				result, err = Run(context.Background(), &RunOptions{
+					Command: tt.command,
+					Shell:   ShellAuto,
+					Stdout:  &stdout,
+				})
+			}()
+
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("Run did not return promptly when background shell job was running")
+			}
+
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			assert.Equal(t, tt.wantExitCode, result.ExitCode)
+			if tt.wantContains != "" {
+				assert.Contains(t, stdout.String(), tt.wantContains)
+			}
+
+			snapshot := stdout.String()
+			time.Sleep(50 * time.Millisecond)
+			assert.Equal(t, snapshot, stdout.String(), "background job kept writing after Run returned")
+		})
+	}
+}
+
+func TestRun_EmbeddedShell_CallerCancellationInterruptsAndDrainsBackgroundJobs(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var stdout syncBuffer
+
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+
+	result, err := Run(ctx, &RunOptions{
+		Command: "while true; do printf x; done & wait",
+		Shell:   ShellAuto,
+		Stdout:  &stdout,
+	})
+	require.Error(t, err)
+	assert.Nil(t, result)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Contains(t, err.Error(), "command interrupted")
+
+	snapshot := stdout.String()
+	time.Sleep(50 * time.Millisecond)
+	assert.Equal(t, snapshot, stdout.String(), "background job kept writing after canceled Run returned")
 }

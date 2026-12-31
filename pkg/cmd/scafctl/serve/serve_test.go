@@ -1188,10 +1188,13 @@ func TestBuildVersionedPreloadDeps_DeniedPluginsAndPrecedence(t *testing.T) {
 		assert.Equal(t, "exec", deps[0].Name)
 	})
 
-	t.Run("normalizeServerAllowedPlugins qualifies bare official provider names", func(t *testing.T) {
+	t.Run("normalizeServerAllowedPlugins qualifies bare official and builtin provider names", func(t *testing.T) {
 		t.Parallel()
-		got := normalizeServerAllowedPlugins([]string{"exec", "internal/custom"}, officialReg)
-		assert.Equal(t, []string{"official/exec", "internal/custom"}, got)
+		got := normalizeServerAllowedPlugins([]string{"exec", "hcl", "internal/custom", "builtin/exec", "official/exec"}, officialReg)
+		assert.Equal(t, []string{"official/exec", "hcl", "internal/custom", "builtin/exec", "official/exec"}, got)
+
+		gotBuiltin := normalizeServerAllowedPlugins([]string{"exec", "hcl", "internal/custom"}, official.NewRegistry())
+		assert.Equal(t, []string{"builtin/exec", "official/hcl", "internal/custom"}, gotBuiltin)
 	})
 }
 

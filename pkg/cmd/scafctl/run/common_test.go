@@ -80,7 +80,7 @@ func TestAutoResolveProviderByName_NilRegistry(t *testing.T) {
 	ctx := context.Background()
 	reg := provider.NewRegistry()
 
-	_, err := autoResolveProviderByName(ctx, "exec", "", reg, nil)
+	_, err := autoResolveProviderByName(ctx, "hcl", "", reg, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "fetching provider")
 }

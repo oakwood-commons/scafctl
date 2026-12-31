@@ -191,28 +191,40 @@ func TestRunner_ProviderPolicyEnforcement(t *testing.T) {
 		assert.Contains(t, string(got), `"denied":["http"]`)
 	})
 
-	t.Run("enforces catalog-qualified official/exec and official/* deny and allow entries on shell hooks", func(t *testing.T) {
+	t.Run("enforces builtin and legacy official deny and allow entries on shell hooks", func(t *testing.T) {
 		dir := t.TempDir()
 		runner := &Runner{}
 
-		for _, denied := range [][]string{{"official/exec"}, {"official/*"}} {
+		for _, denied := range [][]string{{"builtin/exec"}, {"builtin/*"}, {"official/exec"}, {"official/*"}} {
 			ctx := config.WithConfig(context.Background(), &config.Config{
 				Providers: config.ProvidersPolicyConfig{Denied: denied},
 			})
 			err := runner.runInitSteps(ctx, []InitStep{{Command: "echo no"}}, dir, nil)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "test shell hook blocked")
+
+			// Legacy official/* and official/exec rules still apply when official providers are disabled.
+			disabledCtx := config.WithConfig(context.Background(), &config.Config{
+				Settings:  config.Settings{DisableOfficialProviders: true},
+				Providers: config.ProvidersPolicyConfig{Denied: denied},
+			})
+			err = runner.runInitSteps(disabledCtx, []InitStep{{Command: "echo no"}}, dir, nil)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "test shell hook blocked")
 		}
 
-		// Catalog-restricted policy excluding official blocks shell hooks.
-		catRestrictedCtx := config.WithConfig(context.Background(), &config.Config{
-			Providers: config.ProvidersPolicyConfig{AllowedCatalogs: []string{"corp"}},
+		// Built-in exec shell hooks are not blocked by catalog restrictions or allowExternal: false.
+		falseVal := false
+		restrictedCtx := config.WithConfig(context.Background(), &config.Config{
+			Settings:  config.Settings{DisableOfficialProviders: true},
+			Providers: config.ProvidersPolicyConfig{AllowedCatalogs: []string{"corp"}, AllowExternal: &falseVal},
 		})
-		require.Error(t, runner.runInitSteps(catRestrictedCtx, []InitStep{{Command: "echo no"}}, dir, nil))
+		require.NoError(t, runner.runInitSteps(restrictedCtx, []InitStep{{Command: "true"}}, dir, nil))
 
-		// Catalog-qualified official/exec and official/* in Allowed permit shell hooks when not denied.
-		for _, allowed := range [][]string{{"official/exec"}, {"official/*"}} {
+		// Builtin and legacy official allowlist entries permit shell hooks when not denied.
+		for _, allowed := range [][]string{{"builtin/exec"}, {"builtin/*"}, {"official/exec"}, {"official/*"}} {
 			ctx := config.WithConfig(context.Background(), &config.Config{
+				Settings:  config.Settings{DisableOfficialProviders: true},
 				Providers: config.ProvidersPolicyConfig{Allowed: allowed},
 			})
 			require.NoError(t, runner.runInitSteps(ctx, []InitStep{{Command: "true"}}, dir, nil))

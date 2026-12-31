@@ -42,13 +42,13 @@ func newAcquireFixture(t *testing.T) *acquireFixture {
 	t.Helper()
 	f := &acquireFixture{
 		shared:    provider.NewCompositeRegistry(),
-		official:  official.NewRegistryFrom([]official.Provider{{Name: "exec", DefaultVersion: ">=1.0.0"}}),
+		official:  official.NewRegistryFrom([]official.Provider{{Name: "hcl", DefaultVersion: ">=1.0.0"}}),
 		providers: map[string]provider.Provider{},
 	}
 	require.NoError(t, f.shared.RegisterBase(&provider.MockProvider{Name: "hostp"}))
-	f.register(t, "exec", official.CatalogName, "1.0.0")
-	f.register(t, "exec", official.CatalogName, acqOfficialPinned)
-	f.register(t, "exec", acqChainCatalog, acqChainVersion)
+	f.register(t, "hcl", official.CatalogName, "1.0.0")
+	f.register(t, "hcl", official.CatalogName, acqOfficialPinned)
+	f.register(t, "hcl", acqChainCatalog, acqChainVersion)
 	f.register(t, "echo", acqChainCatalog, acqChainVersion)
 	f.register(t, "echo", acqChainCatalog, "2.0.0")
 	return f
@@ -128,29 +128,29 @@ func TestAcquireProvider(t *testing.T) {
 	}{
 		{
 			name:           "official short name hands its default constraint to the pool",
-			provider:       "exec",
-			wantDep:        solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider, Catalog: official.CatalogName, Version: acqOfficialPinned},
-			wantAcquireDep: solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider, Catalog: official.CatalogName, Version: ">=1.0.0"},
+			provider:       "hcl",
+			wantDep:        solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider, Catalog: official.CatalogName, Version: acqOfficialPinned},
+			wantAcquireDep: solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider, Catalog: official.CatalogName, Version: ">=1.0.0"},
 		},
 		{
 			name:     "official short name with an exact version skips resolution",
-			provider: "exec",
+			provider: "hcl",
 			version:  "1.0.0",
-			wantDep:  solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider, Catalog: official.CatalogName, Version: "1.0.0"},
+			wantDep:  solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider, Catalog: official.CatalogName, Version: "1.0.0"},
 		},
 		{
 			name:           "official short name with latest is pinned by the pool",
-			provider:       "exec",
+			provider:       "hcl",
 			version:        provider.VersionLatest,
-			wantDep:        solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider, Catalog: official.CatalogName, Version: acqOfficialPinned},
-			wantAcquireDep: solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider, Catalog: official.CatalogName, Version: provider.VersionLatest},
+			wantDep:        solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider, Catalog: official.CatalogName, Version: acqOfficialPinned},
+			wantAcquireDep: solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider, Catalog: official.CatalogName, Version: provider.VersionLatest},
 		},
 		{
 			name:           "official short name ignores the chain flag",
-			provider:       "exec",
+			provider:       "hcl",
 			allowChain:     true,
-			wantDep:        solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider, Catalog: official.CatalogName, Version: acqOfficialPinned},
-			wantAcquireDep: solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider, Catalog: official.CatalogName, Version: ">=1.0.0"},
+			wantDep:        solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider, Catalog: official.CatalogName, Version: acqOfficialPinned},
+			wantAcquireDep: solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider, Catalog: official.CatalogName, Version: ">=1.0.0"},
 		},
 		{
 			name:             "unknown name resolves through the catalog chain",
@@ -176,31 +176,31 @@ func TestAcquireProvider(t *testing.T) {
 		},
 		{
 			name:              "disabled official providers resolve through the chain as a plain short name",
-			provider:          "exec",
+			provider:          "hcl",
 			allowChain:        true,
 			providersDisabled: true,
-			wantDep:           chainDep("exec"),
+			wantDep:           chainDep("hcl"),
 			wantResolveCalls:  1,
-			wantResolveDep:    solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider, Version: provider.VersionLatest},
+			wantResolveDep:    solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider, Version: provider.VersionLatest},
 		},
 		{
 			name:              "disabled official providers without the chain fail",
-			provider:          "exec",
+			provider:          "hcl",
 			providersDisabled: true,
 			wantErr:           official.ErrProvidersDisabled,
 		},
 		{
 			name:             "disabled official catalog resolves through the chain",
-			provider:         "exec",
+			provider:         "hcl",
 			allowChain:       true,
 			catalogDisabled:  true,
-			wantDep:          chainDep("exec"),
+			wantDep:          chainDep("hcl"),
 			wantResolveCalls: 1,
-			wantResolveDep:   solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider, Version: provider.VersionLatest},
+			wantResolveDep:   solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider, Version: provider.VersionLatest},
 		},
 		{
 			name:            "disabled official catalog without the chain fails",
-			provider:        "exec",
+			provider:        "hcl",
 			catalogDisabled: true,
 			wantErr:         official.ErrCatalogDisabled,
 		},
@@ -322,7 +322,7 @@ func TestAcquireProviderPreconditions(t *testing.T) {
 		f := newAcquireFixture(t)
 		o := f.options(false)
 		o.ResolvePlugins = nil
-		got, err := AcquireProvider(context.Background(), "exec", "", o)
+		got, err := AcquireProvider(context.Background(), "hcl", "", o)
 		require.NoError(t, err)
 		assert.Equal(t, acqOfficialPinned, got.Dep.Version)
 		got.Release()
@@ -333,7 +333,7 @@ func TestAcquireProviderPreconditions(t *testing.T) {
 		f := newAcquireFixture(t)
 		o := f.options(false)
 		o.OfficialProviders = nil
-		got, err := AcquireProvider(context.Background(), "exec", "", o)
+		got, err := AcquireProvider(context.Background(), "hcl", "", o)
 		require.NoError(t, err)
 		assert.Equal(t, official.CatalogName, got.Dep.Catalog)
 		assert.Empty(t, f.resolveCalls)
@@ -347,7 +347,7 @@ func TestAcquireProviderPreconditions(t *testing.T) {
 		f := newAcquireFixture(t)
 		o := f.options(false)
 		o.OfficialProviders = official.NewRegistryFrom(nil)
-		got, err := AcquireProvider(context.Background(), "exec", "", o)
+		got, err := AcquireProvider(context.Background(), "hcl", "", o)
 		require.ErrorIs(t, err, ErrProviderNotFound)
 		assert.Nil(t, got)
 	})

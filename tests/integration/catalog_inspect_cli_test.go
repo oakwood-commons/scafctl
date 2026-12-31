@@ -58,20 +58,20 @@ func TestIntegration_CatalogInspect_LocalKindAndPreRelease(t *testing.T) {
 	env := isolatedCatalogEnv(t)
 	catalogDir := filepath.Join(env["XDG_DATA_HOME"], "scafctl", "catalog")
 
-	seedLocalArtifact(t, catalogDir, catalog.ArtifactKindProvider, "exec", "0.4.0", []byte("exec-0.4.0"))
-	seedLocalArtifact(t, catalogDir, catalog.ArtifactKindProvider, "exec", "0.5.0-dev", []byte("exec-0.5.0-dev"))
+	seedLocalArtifact(t, catalogDir, catalog.ArtifactKindProvider, "hcl", "0.4.0", []byte("hcl-0.4.0"))
+	seedLocalArtifact(t, catalogDir, catalog.ArtifactKindProvider, "hcl", "0.5.0-dev", []byte("hcl-0.5.0-dev"))
 	seedLocalArtifact(t, catalogDir, catalog.ArtifactKindAuthHandler, "entra", "0.2.0", []byte("entra-0.2.0"))
 	seedLocalArtifact(t, catalogDir, catalog.ArtifactKindSolution, "ambig-art", "1.0.0", []byte("sol-1.0.0"))
 	seedLocalArtifact(t, catalogDir, catalog.ArtifactKindProvider, "ambig-art", "1.1.0", []byte("prov-1.1.0"))
 
 	t.Run("omitted kind probes local kinds and selects stable version by default", func(t *testing.T) {
 		t.Parallel()
-		stdout, stderr, code := runScafctlWithEnv(t, env, "catalog", "inspect", "exec", "-o", "json")
+		stdout, stderr, code := runScafctlWithEnv(t, env, "catalog", "inspect", "hcl", "-o", "json")
 		require.Equal(t, exitcode.Success, code, "stderr: %s", stderr)
 
 		var detail map[string]any
 		require.NoError(t, json.Unmarshal([]byte(stdout), &detail))
-		assert.Equal(t, "exec", detail["name"])
+		assert.Equal(t, "hcl", detail["name"])
 		assert.Equal(t, "provider", detail["kind"])
 		assert.Equal(t, "0.4.0", detail["version"])
 		assert.Equal(t, "local", detail["catalog"])
@@ -91,19 +91,19 @@ func TestIntegration_CatalogInspect_LocalKindAndPreRelease(t *testing.T) {
 
 	t.Run("--pre-release resolves pre-release for unpinned and --version range", func(t *testing.T) {
 		t.Parallel()
-		stdoutPre, stderrPre, codePre := runScafctlWithEnv(t, env, "catalog", "inspect", "exec", "--kind", "provider", "--pre-release", "-o", "json")
+		stdoutPre, stderrPre, codePre := runScafctlWithEnv(t, env, "catalog", "inspect", "hcl", "--kind", "provider", "--pre-release", "-o", "json")
 		require.Equal(t, exitcode.Success, codePre, "stderr: %s", stderrPre)
 		var preDetail map[string]any
 		require.NoError(t, json.Unmarshal([]byte(stdoutPre), &preDetail))
 		assert.Equal(t, "0.5.0-dev", preDetail["version"])
 
-		stdoutRangeStable, stderrRS, codeRS := runScafctlWithEnv(t, env, "catalog", "inspect", "exec", "--kind", "provider", "--version", ">=0.4.0", "-o", "json")
+		stdoutRangeStable, stderrRS, codeRS := runScafctlWithEnv(t, env, "catalog", "inspect", "hcl", "--kind", "provider", "--version", ">=0.4.0", "-o", "json")
 		require.Equal(t, exitcode.Success, codeRS, "stderr: %s", stderrRS)
 		var rsDetail map[string]any
 		require.NoError(t, json.Unmarshal([]byte(stdoutRangeStable), &rsDetail))
 		assert.Equal(t, "0.4.0", rsDetail["version"])
 
-		stdoutRangePre, stderrRP, codeRP := runScafctlWithEnv(t, env, "catalog", "inspect", "exec", "--kind", "provider", "--version", ">=0.4.0", "--pre-release", "-o", "json")
+		stdoutRangePre, stderrRP, codeRP := runScafctlWithEnv(t, env, "catalog", "inspect", "hcl", "--kind", "provider", "--version", ">=0.4.0", "--pre-release", "-o", "json")
 		require.Equal(t, exitcode.Success, codeRP, "stderr: %s", stderrRP)
 		var rpDetail map[string]any
 		require.NoError(t, json.Unmarshal([]byte(stdoutRangePre), &rpDetail))
@@ -112,7 +112,7 @@ func TestIntegration_CatalogInspect_LocalKindAndPreRelease(t *testing.T) {
 
 	t.Run("exact name@0.5.0-dev resolves without --pre-release", func(t *testing.T) {
 		t.Parallel()
-		stdout, stderr, code := runScafctlWithEnv(t, env, "catalog", "inspect", "exec@0.5.0-dev", "--kind", "provider", "-o", "json")
+		stdout, stderr, code := runScafctlWithEnv(t, env, "catalog", "inspect", "hcl@0.5.0-dev", "--kind", "provider", "-o", "json")
 		require.Equal(t, exitcode.Success, code, "stderr: %s", stderr)
 
 		var detail map[string]any
@@ -136,15 +136,15 @@ func TestIntegration_CatalogInspect_LocalKindAndPreRelease(t *testing.T) {
 
 	t.Run("invalid flag combinations exit InvalidInput", func(t *testing.T) {
 		t.Parallel()
-		_, stderrKind, codeKind := runScafctlWithEnv(t, env, "catalog", "inspect", "exec", "--kind", "bogus")
+		_, stderrKind, codeKind := runScafctlWithEnv(t, env, "catalog", "inspect", "hcl", "--kind", "bogus")
 		assert.Equal(t, exitcode.InvalidInput, codeKind)
 		assert.Contains(t, stderrKind, "invalid kind")
 
-		_, stderrLocalRef, codeLocalRef := runScafctlWithEnv(t, env, "catalog", "inspect", "exec@0.4.0", "--referrers", "--catalog", "local")
+		_, stderrLocalRef, codeLocalRef := runScafctlWithEnv(t, env, "catalog", "inspect", "hcl@0.4.0", "--referrers", "--catalog", "local")
 		assert.Equal(t, exitcode.InvalidInput, codeLocalRef)
 		assert.Contains(t, stderrLocalRef, "--referrers cannot be used with the local catalog")
 
-		_, stderrPreRef, codePreRef := runScafctlWithEnv(t, env, "catalog", "inspect", "exec@0.4.0", "--referrers", "--pre-release", "--catalog", "example.com/org")
+		_, stderrPreRef, codePreRef := runScafctlWithEnv(t, env, "catalog", "inspect", "hcl@0.4.0", "--referrers", "--pre-release", "--catalog", "example.com/org")
 		assert.Equal(t, exitcode.InvalidInput, codePreRef)
 		assert.Contains(t, stderrPreRef, "--pre-release cannot be used with --referrers")
 	})
@@ -154,8 +154,8 @@ func TestIntegration_CatalogInspect_RemoteAndPluginsInstallPreRelease(t *testing
 	t.Parallel()
 
 	registryAddr, _ := startOCIRegistry(t)
-	seedRemoteArtifact(t, registryAddr, catalog.ArtifactKindProvider, "exec", "0.4.0", []byte("remote-exec-0.4.0"))
-	seedRemoteArtifact(t, registryAddr, catalog.ArtifactKindProvider, "exec", "0.5.0-dev", []byte("remote-exec-0.5.0-dev"))
+	seedRemoteArtifact(t, registryAddr, catalog.ArtifactKindProvider, "hcl", "0.4.0", []byte("remote-hcl-0.4.0"))
+	seedRemoteArtifact(t, registryAddr, catalog.ArtifactKindProvider, "hcl", "0.5.0-dev", []byte("remote-hcl-0.5.0-dev"))
 	seedRemoteArtifact(t, registryAddr, catalog.ArtifactKindSolution, "multi", "1.0.0", []byte("remote-sol-1.0.0"))
 	seedRemoteArtifact(t, registryAddr, catalog.ArtifactKindProvider, "multi", "1.2.0", []byte("remote-prov-1.2.0"))
 
@@ -186,8 +186,8 @@ settings:
 		t.Parallel()
 		env := makeRemoteEnv(t)
 
-		// Omitted --kind against --catalog test-remote resolves provider exec@0.4.0.
-		stdout, stderr, code := runScafctlWithEnv(t, env, "catalog", "inspect", "exec", "--catalog", "test-remote", "--insecure", "-o", "json")
+		// Omitted --kind against --catalog test-remote resolves provider hcl@0.4.0.
+		stdout, stderr, code := runScafctlWithEnv(t, env, "catalog", "inspect", "hcl", "--catalog", "test-remote", "--insecure", "-o", "json")
 		require.Equal(t, exitcode.Success, code, "stderr: %s", stderr)
 		var detail map[string]any
 		require.NoError(t, json.Unmarshal([]byte(stdout), &detail))
@@ -195,27 +195,27 @@ settings:
 		assert.Equal(t, "0.4.0", detail["version"])
 
 		// --pre-release resolves 0.5.0-dev.
-		stdoutPre, stderrPre, codePre := runScafctlWithEnv(t, env, "catalog", "inspect", "exec", "--kind", "provider", "--catalog", "test-remote", "--pre-release", "--insecure", "-o", "json")
+		stdoutPre, stderrPre, codePre := runScafctlWithEnv(t, env, "catalog", "inspect", "hcl", "--kind", "provider", "--catalog", "test-remote", "--pre-release", "--insecure", "-o", "json")
 		require.Equal(t, exitcode.Success, codePre, "stderr: %s", stderrPre)
 		var preDetail map[string]any
 		require.NoError(t, json.Unmarshal([]byte(stdoutPre), &preDetail))
 		assert.Equal(t, "0.5.0-dev", preDetail["version"])
 
-		// Exact exec@0.5.0-dev resolves without --pre-release.
-		stdoutExact, stderrExact, codeExact := runScafctlWithEnv(t, env, "catalog", "inspect", "exec@0.5.0-dev", "--catalog", "test-remote", "--insecure", "-o", "json")
+		// Exact hcl@0.5.0-dev resolves without --pre-release.
+		stdoutExact, stderrExact, codeExact := runScafctlWithEnv(t, env, "catalog", "inspect", "hcl@0.5.0-dev", "--catalog", "test-remote", "--insecure", "-o", "json")
 		require.Equal(t, exitcode.Success, codeExact, "stderr: %s", stderrExact)
 		var exactDetail map[string]any
 		require.NoError(t, json.Unmarshal([]byte(stdoutExact), &exactDetail))
 		assert.Equal(t, "0.5.0-dev", exactDetail["version"])
 
 		// --version range without and with --pre-release.
-		stdoutRangeStable, stderrRangeStable, codeRangeStable := runScafctlWithEnv(t, env, "catalog", "inspect", "exec", "--catalog", "test-remote", "--version", ">=0.4.0", "--insecure", "-o", "json")
+		stdoutRangeStable, stderrRangeStable, codeRangeStable := runScafctlWithEnv(t, env, "catalog", "inspect", "hcl", "--catalog", "test-remote", "--version", ">=0.4.0", "--insecure", "-o", "json")
 		require.Equal(t, exitcode.Success, codeRangeStable, "stderr: %s", stderrRangeStable)
 		var rangeStableDetail map[string]any
 		require.NoError(t, json.Unmarshal([]byte(stdoutRangeStable), &rangeStableDetail))
 		assert.Equal(t, "0.4.0", rangeStableDetail["version"])
 
-		stdoutRange, stderrRange, codeRange := runScafctlWithEnv(t, env, "catalog", "inspect", "exec", "--catalog", "test-remote", "--version", ">=0.4.0", "--pre-release", "--insecure", "-o", "json")
+		stdoutRange, stderrRange, codeRange := runScafctlWithEnv(t, env, "catalog", "inspect", "hcl", "--catalog", "test-remote", "--version", ">=0.4.0", "--pre-release", "--insecure", "-o", "json")
 		require.Equal(t, exitcode.Success, codeRange, "stderr: %s", stderrRange)
 		var rangeDetail map[string]any
 		require.NoError(t, json.Unmarshal([]byte(stdoutRange), &rangeDetail))
@@ -231,13 +231,13 @@ settings:
 		assert.Contains(t, stderrAmbig, `artifact "multi" matches multiple kinds (solution, provider); specify --kind`)
 
 		// Full OCI reference with conflicting --kind fails with InvalidInput.
-		fullRef := registryAddr + "/scafctl/providers/exec@0.4.0"
+		fullRef := registryAddr + "/scafctl/providers/hcl@0.4.0"
 		_, stderrConflict, codeConflict := runScafctlWithEnv(t, env, "catalog", "inspect", fullRef, "--kind", "solution", "--insecure")
 		assert.Equal(t, exitcode.InvalidInput, codeConflict)
 		assert.Contains(t, stderrConflict, "conflicts with artifact kind")
 
 		// Full OCI reference with matching --kind and --pre-release succeeds.
-		fullUnpinnedRef := registryAddr + "/scafctl/providers/exec"
+		fullUnpinnedRef := registryAddr + "/scafctl/providers/hcl"
 		stdoutFull, stderrFull, codeFull := runScafctlWithEnv(t, env, "catalog", "inspect", fullUnpinnedRef, "--kind", "provider", "--pre-release", "--insecure", "-o", "json")
 		require.Equal(t, exitcode.Success, codeFull, "stderr: %s", stderrFull)
 		var fullDetail map[string]any
@@ -251,28 +251,28 @@ settings:
 		plat := plugin.CurrentPlatform()
 
 		// Unpinned without and with --pre-release.
-		stdoutUnpinnedStable, stderrUnpinnedStable, codeUnpinnedStable := runScafctlWithEnv(t, env, "plugins", "install", "exec", "--platform", plat, "--cache-dir", t.TempDir())
+		stdoutUnpinnedStable, stderrUnpinnedStable, codeUnpinnedStable := runScafctlWithEnv(t, env, "plugins", "install", "hcl", "--platform", plat, "--cache-dir", t.TempDir())
 		require.Equal(t, exitcode.Success, codeUnpinnedStable, "stderr: %s", stderrUnpinnedStable)
-		assert.Contains(t, stdoutUnpinnedStable, "exec@0.4.0")
+		assert.Contains(t, stdoutUnpinnedStable, "hcl@0.4.0")
 
-		stdoutUnpinnedPre, stderrUnpinnedPre, codeUnpinnedPre := runScafctlWithEnv(t, env, "plugins", "install", "exec", "--pre-release", "--platform", plat, "--cache-dir", t.TempDir())
+		stdoutUnpinnedPre, stderrUnpinnedPre, codeUnpinnedPre := runScafctlWithEnv(t, env, "plugins", "install", "hcl", "--pre-release", "--platform", plat, "--cache-dir", t.TempDir())
 		require.Equal(t, exitcode.Success, codeUnpinnedPre, "stderr: %s", stderrUnpinnedPre)
-		assert.Contains(t, stdoutUnpinnedPre, "exec@0.5.0-dev")
+		assert.Contains(t, stdoutUnpinnedPre, "hcl@0.5.0-dev")
 
 		// Range without --pre-release installs 0.4.0.
-		stdoutStable, stderrStable, codeStable := runScafctlWithEnv(t, env, "plugins", "install", "exec", "--version", ">=0.4.0", "--platform", plat, "--cache-dir", t.TempDir())
+		stdoutStable, stderrStable, codeStable := runScafctlWithEnv(t, env, "plugins", "install", "hcl", "--version", ">=0.4.0", "--platform", plat, "--cache-dir", t.TempDir())
 		require.Equal(t, exitcode.Success, codeStable, "stderr: %s", stderrStable)
-		assert.Contains(t, stdoutStable, "exec@0.4.0")
+		assert.Contains(t, stdoutStable, "hcl@0.4.0")
 
 		// With --pre-release, installs 0.5.0-dev.
-		stdoutPre, stderrPre, codePre := runScafctlWithEnv(t, env, "plugins", "install", "exec", "--version", ">=0.4.0", "--pre-release", "--platform", plat, "--cache-dir", t.TempDir())
+		stdoutPre, stderrPre, codePre := runScafctlWithEnv(t, env, "plugins", "install", "hcl", "--version", ">=0.4.0", "--pre-release", "--platform", plat, "--cache-dir", t.TempDir())
 		require.Equal(t, exitcode.Success, codePre, "stderr: %s", stderrPre)
-		assert.Contains(t, stdoutPre, "exec@0.5.0-dev")
+		assert.Contains(t, stdoutPre, "hcl@0.5.0-dev")
 
-		// Exact exec@0.5.0-dev installs without --pre-release.
-		stdoutExact, stderrExact, codeExact := runScafctlWithEnv(t, env, "plugins", "install", "exec@0.5.0-dev", "--platform", plat, "--cache-dir", t.TempDir())
+		// Exact hcl@0.5.0-dev installs without --pre-release.
+		stdoutExact, stderrExact, codeExact := runScafctlWithEnv(t, env, "plugins", "install", "hcl@0.5.0-dev", "--platform", plat, "--cache-dir", t.TempDir())
 		require.Equal(t, exitcode.Success, codeExact, "stderr: %s", stderrExact)
-		assert.Contains(t, stdoutExact, "exec@0.5.0-dev")
+		assert.Contains(t, stdoutExact, "hcl@0.5.0-dev")
 	})
 }
 
@@ -280,8 +280,8 @@ func TestIntegration_CatalogInspect_EmbedderBinaryName(t *testing.T) {
 	t.Parallel()
 
 	registryAddr, _ := startOCIRegistry(t)
-	seedRemoteArtifact(t, registryAddr, catalog.ArtifactKindProvider, "exec", "0.4.0", []byte("embedder-exec-0.4.0"))
-	seedRemoteArtifact(t, registryAddr, catalog.ArtifactKindProvider, "exec", "0.5.0-dev", []byte("embedder-exec-0.5.0-dev"))
+	seedRemoteArtifact(t, registryAddr, catalog.ArtifactKindProvider, "hcl", "0.4.0", []byte("embedder-hcl-0.4.0"))
+	seedRemoteArtifact(t, registryAddr, catalog.ArtifactKindProvider, "hcl", "0.5.0-dev", []byte("embedder-hcl-0.5.0-dev"))
 
 	xdgRoot := t.TempDir()
 	cfgDir := filepath.Join(xdgRoot, "config", "mycli")
@@ -324,13 +324,13 @@ settings:
 	assert.Contains(t, helpOut, "--kind")
 	assert.Contains(t, helpOut, "--pre-release")
 
-	inspectOut := runMyCLI("catalog", "inspect", "exec", "--kind", "provider", "--catalog", "embedder-remote", "--pre-release", "--insecure", "-o", "json")
+	inspectOut := runMyCLI("catalog", "inspect", "hcl", "--kind", "provider", "--catalog", "embedder-remote", "--pre-release", "--insecure", "-o", "json")
 	var detail map[string]any
 	require.NoError(t, json.Unmarshal([]byte(inspectOut), &detail))
 	assert.Equal(t, "provider", detail["kind"])
 	assert.Equal(t, "0.5.0-dev", detail["version"])
 
-	installOut := runMyCLI("plugins", "install", "exec", "--version", ">=0.4.0", "--pre-release", "--platform", plugin.CurrentPlatform())
-	assert.Contains(t, installOut, "exec@0.5.0-dev")
+	installOut := runMyCLI("plugins", "install", "hcl", "--version", ">=0.4.0", "--pre-release", "--platform", plugin.CurrentPlatform())
+	assert.Contains(t, installOut, "hcl@0.5.0-dev")
 	assert.DirExists(t, filepath.Join(xdgRoot, "cache", "mycli", "plugins"))
 }

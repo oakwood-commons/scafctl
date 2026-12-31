@@ -31,18 +31,18 @@ func TestView_Lookup(t *testing.T) {
 		wantAvail Availability
 		wantName  string
 	}{
-		{name: "zero view uses default set", view: View{}, lookup: "exec", wantAvail: Available, wantName: "exec"},
-		{name: "nil registry uses default set", view: NewView(nil, nil), lookup: "hcl", wantAvail: Available, wantName: "hcl"},
+		{name: "zero view uses default set", view: View{}, lookup: "hcl", wantAvail: Available, wantName: "hcl"},
+		{name: "nil registry uses default set", view: NewView(nil, nil), lookup: "oci", wantAvail: Available, wantName: "oci"},
 		{name: "not official", view: NewView(nil, nil), lookup: "my-tool", wantAvail: NotOfficial},
-		{name: "custom registry replaces default", view: NewView(custom, nil), lookup: "exec", wantAvail: NotOfficial},
+		{name: "custom registry replaces default", view: NewView(custom, nil), lookup: "hcl", wantAvail: NotOfficial},
 		{name: "custom registry entry", view: NewView(custom, nil), lookup: "acme", wantAvail: Available, wantName: "acme"},
-		{name: "none", view: None(), lookup: "exec", wantAvail: NotOfficial},
-		{name: "empty registry", view: NewView(NewRegistryFrom(nil), nil), lookup: "exec", wantAvail: NotOfficial},
-		{name: "providers disabled", view: NewView(nil, settingsConfig(true, false)), lookup: "exec", wantAvail: ProvidersDisabled, wantName: "exec"},
-		{name: "catalog disabled", view: NewView(nil, settingsConfig(false, true)), lookup: "exec", wantAvail: CatalogDisabled, wantName: "exec"},
-		{name: "providers disabled outranks catalog disabled", view: NewView(nil, settingsConfig(true, true)), lookup: "exec", wantAvail: ProvidersDisabled, wantName: "exec"},
+		{name: "none", view: None(), lookup: "hcl", wantAvail: NotOfficial},
+		{name: "empty registry", view: NewView(NewRegistryFrom(nil), nil), lookup: "hcl", wantAvail: NotOfficial},
+		{name: "providers disabled", view: NewView(nil, settingsConfig(true, false)), lookup: "hcl", wantAvail: ProvidersDisabled, wantName: "hcl"},
+		{name: "catalog disabled", view: NewView(nil, settingsConfig(false, true)), lookup: "hcl", wantAvail: CatalogDisabled, wantName: "hcl"},
+		{name: "providers disabled outranks catalog disabled", view: NewView(nil, settingsConfig(true, true)), lookup: "hcl", wantAvail: ProvidersDisabled, wantName: "hcl"},
 		{name: "settings do not make a name official", view: NewView(nil, settingsConfig(true, true)), lookup: "my-tool", wantAvail: NotOfficial},
-		{name: "nil config applies no settings", view: NewView(nil, nil), lookup: "exec", wantAvail: Available, wantName: "exec"},
+		{name: "nil config applies no settings", view: NewView(nil, nil), lookup: "hcl", wantAvail: Available, wantName: "hcl"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -114,7 +114,7 @@ func TestView_Static(t *testing.T) {
 	}
 
 	t.Run("none stays none", func(t *testing.T) {
-		_, avail := None().Static().Lookup("exec")
+		_, avail := None().Static().Lookup("hcl")
 		assert.Equal(t, NotOfficial, avail)
 	})
 
@@ -137,8 +137,8 @@ func TestView_Resolve(t *testing.T) {
 		wantDep solution.PluginDependency
 	}{
 		{
-			name: "available", view: NewView(nil, nil), lookup: "exec",
-			wantDep: solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider, Version: "latest", Catalog: CatalogName},
+			name: "available", view: NewView(nil, nil), lookup: "hcl",
+			wantDep: solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider, Version: "latest", Catalog: CatalogName},
 		},
 		{
 			name: "zero view", view: View{}, lookup: "hcl",
@@ -149,14 +149,14 @@ func TestView_Resolve(t *testing.T) {
 			wantDep: solution.PluginDependency{Name: "acme", Kind: solution.PluginKindProvider, Version: "^1.0.0", Catalog: CatalogName},
 		},
 		{name: "not official", view: NewView(nil, nil), lookup: "my-tool", wantErr: ErrNotOfficial},
-		{name: "none", view: None(), lookup: "exec", wantErr: ErrNotOfficial},
-		{name: "providers disabled", view: NewView(nil, settingsConfig(true, false)), lookup: "exec", wantErr: ErrProvidersDisabled},
-		{name: "catalog disabled", view: NewView(nil, settingsConfig(false, true)), lookup: "exec", wantErr: ErrCatalogDisabled},
-		{name: "providers disabled outranks catalog disabled", view: NewView(nil, settingsConfig(true, true)), lookup: "exec", wantErr: ErrProvidersDisabled},
+		{name: "none", view: None(), lookup: "hcl", wantErr: ErrNotOfficial},
+		{name: "providers disabled", view: NewView(nil, settingsConfig(true, false)), lookup: "hcl", wantErr: ErrProvidersDisabled},
+		{name: "catalog disabled", view: NewView(nil, settingsConfig(false, true)), lookup: "hcl", wantErr: ErrCatalogDisabled},
+		{name: "providers disabled outranks catalog disabled", view: NewView(nil, settingsConfig(true, true)), lookup: "hcl", wantErr: ErrProvidersDisabled},
 		{name: "not official outranks settings", view: NewView(nil, settingsConfig(true, true)), lookup: "my-tool", wantErr: ErrNotOfficial},
 		{
-			name: "static ignores settings", view: NewView(nil, settingsConfig(true, true)).Static(), lookup: "exec",
-			wantDep: solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider, Version: "latest", Catalog: CatalogName},
+			name: "static ignores settings", view: NewView(nil, settingsConfig(true, true)).Static(), lookup: "hcl",
+			wantDep: solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider, Version: "latest", Catalog: CatalogName},
 		},
 	}
 	for _, tt := range tests {
@@ -232,7 +232,7 @@ func TestViewFromContext(t *testing.T) {
 
 	t.Run("stored none is kept", func(t *testing.T) {
 		ctx := WithView(context.Background(), None())
-		_, avail := ViewFromContext(ctx).Lookup("exec")
+		_, avail := ViewFromContext(ctx).Lookup("hcl")
 		assert.Equal(t, NotOfficial, avail)
 	})
 
@@ -240,13 +240,13 @@ func TestViewFromContext(t *testing.T) {
 		ctx := config.WithConfig(context.Background(), settingsConfig(true, false))
 		v := ViewFromContext(ctx)
 		assert.Equal(t, NewRegistry().Names(), v.Names())
-		_, avail := v.Lookup("exec")
+		_, avail := v.Lookup("hcl")
 		assert.Equal(t, ProvidersDisabled, avail)
 	})
 
 	t.Run("absent view and config", func(t *testing.T) {
 		v := ViewFromContext(context.Background())
-		_, avail := v.Lookup("exec")
+		_, avail := v.Lookup("hcl")
 		assert.Equal(t, Available, avail)
 	})
 

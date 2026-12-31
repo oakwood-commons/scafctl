@@ -176,49 +176,32 @@ func (e *signatureOnlyValidationError) Unwrap() error { return e.err }
 // runtime provider policy configuration.
 var ErrBuiltinProviderBlocked = errors.New("provider blocked by policy")
 
-// CheckExecProvider verifies whether the exec provider (and equivalent shell
-// execution hooks) is permitted by p, matching bare ("exec", "*") and official
-// catalog-qualified ("official/exec", "official/*") rules as well as
-// providers.allowedCatalogs and allowExternal, with denied taking precedence.
-func (p ProvidersPolicyConfig) CheckExecProvider(disableOfficial ...bool) error {
+// CheckExecProvider verifies whether the built-in exec provider (and
+// equivalent shell execution hooks) is permitted by p, matching bare ("exec",
+// "*") as well as builtin-qualified ("builtin/exec", "builtin/*") and legacy
+// official-qualified ("official/exec", "official/*") rules, with denied taking
+// precedence over allowed.
+func (p ProvidersPolicyConfig) CheckExecProvider(_ ...bool) error {
 	if !p.HasRestrictions() {
 		return nil
 	}
-	officialDisabled := len(disableOfficial) > 0 && disableOfficial[0]
-	matchesExec := func(raw string, allowOfficial bool) bool {
+	matchesExec := func(raw string) bool {
 		entry := strings.ToLower(strings.TrimSpace(raw))
 		switch entry {
-		case "*", "exec":
+		case "*", "exec", "builtin/*", "builtin/exec", CatalogNameOfficial + "/*", CatalogNameOfficial + "/exec":
 			return true
-		case CatalogNameOfficial + "/*", CatalogNameOfficial + "/exec":
-			return allowOfficial
 		default:
 			return false
 		}
 	}
 	for _, raw := range p.Denied {
-		if matchesExec(raw, !officialDisabled) {
+		if matchesExec(raw) {
 			return fmt.Errorf("%w: provider %q is denied by provider policy (%s)", ErrBuiltinProviderBlocked, "exec", p.EffectiveDeniedSource())
-		}
-	}
-	if !p.IsAllowExternal() && officialDisabled {
-		return fmt.Errorf("%w: external provider %q is disabled by provider policy (%s)", ErrBuiltinProviderBlocked, "exec", p.EffectiveAllowExternalSource())
-	}
-	if len(p.AllowedCatalogs) > 0 {
-		officialAllowed := false
-		for _, cat := range p.AllowedCatalogs {
-			if strings.EqualFold(strings.TrimSpace(cat), CatalogNameOfficial) {
-				officialAllowed = true
-				break
-			}
-		}
-		if officialDisabled || !officialAllowed {
-			return fmt.Errorf("%w: catalog %q is not in the allowed catalogs list (%s)", ErrBuiltinProviderBlocked, CatalogNameOfficial, p.EffectiveAllowedCatalogsSource())
 		}
 	}
 	if len(p.Allowed) > 0 {
 		for _, raw := range p.Allowed {
-			if matchesExec(raw, !officialDisabled) {
+			if matchesExec(raw) {
 				return nil
 			}
 		}

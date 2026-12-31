@@ -145,7 +145,7 @@ func runServe(ctx context.Context, opts *Options) error {
 
 	// Build official provider registry for auto-resolution before parsing
 	// plugin allow/deny policies so unqualified official plugin names in
-	// allowedPlugins (e.g. "exec") normalize cleanly to "official/exec".
+	// allowedPlugins (e.g. "hcl") normalize cleanly to "official/hcl".
 	var officialReg *official.Registry
 	if cfg.Settings.DisableOfficialProviders {
 		lgr.V(1).Info("official provider auto-resolution disabled by settings")
@@ -367,14 +367,20 @@ func resolveServeDenyPolicy(cfg *config.Config) *plugin.DenyPolicy {
 }
 
 func normalizeServerAllowedPlugins(raw []string, officialReg *official.Registry) []string {
-	if len(raw) == 0 || officialReg == nil {
+	if len(raw) == 0 {
 		return raw
 	}
 	out := make([]string, len(raw))
 	for i, entry := range raw {
 		if !strings.Contains(entry, "/") {
-			if _, ok := officialReg.Get(entry); ok {
-				out[i] = official.CatalogName + "/" + entry
+			if officialReg != nil {
+				if _, ok := officialReg.Get(entry); ok {
+					out[i] = official.CatalogName + "/" + entry
+					continue
+				}
+			}
+			if provider.IsBuiltinProvider(entry) {
+				out[i] = provider.SourceBuiltin + "/" + entry
 				continue
 			}
 		}

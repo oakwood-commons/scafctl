@@ -19,8 +19,8 @@ func TestNewRegistry_ContainsAllProviders(t *testing.T) {
 
 func TestRegistry_NilIsEmpty(t *testing.T) {
 	var r *Registry
-	assert.False(t, r.Has("exec"))
-	p, ok := r.Get("exec")
+	assert.False(t, r.Has("hcl"))
+	p, ok := r.Get("hcl")
 	assert.False(t, ok)
 	assert.Equal(t, Provider{}, p)
 	assert.Equal(t, 0, r.Len())
@@ -32,8 +32,7 @@ func TestNewRegistry_AllNamesPresent(t *testing.T) {
 	r := NewRegistry()
 
 	expected := []string{
-		"cosign", "exec", "github", "hcl",
-		"identity", "kubeconfig", "oci",
+		"cosign", "github", "hcl", "kubeconfig", "oci",
 	}
 	assert.Equal(t, expected, r.Names())
 }
@@ -54,7 +53,7 @@ func TestRegistry_Get(t *testing.T) {
 		wantFound bool
 		wantName  string
 	}{
-		{name: "known provider", query: "exec", wantFound: true, wantName: "exec"},
+		{name: "known provider", query: "hcl", wantFound: true, wantName: "hcl"},
 		{name: "another known provider", query: "github", wantFound: true, wantName: "github"},
 		{name: "cosign provider", query: "cosign", wantFound: true, wantName: "cosign"},
 		{name: "oci provider", query: "oci", wantFound: true, wantName: "oci"},
@@ -83,7 +82,7 @@ func TestRegistry_Has(t *testing.T) {
 		query string
 		want  bool
 	}{
-		{name: "known", query: "exec", want: true},
+		{name: "known", query: "hcl", want: true},
 		{name: "cosign", query: "cosign", want: true},
 		{name: "oci", query: "oci", want: true},
 		{name: "unknown", query: "terraform", want: false},
@@ -194,11 +193,6 @@ func TestDefaultProviders_CapabilitiesAndAuthHandlers(t *testing.T) {
 	assert.NotEmpty(t, ociProv.Description)
 	assert.Empty(t, ociProv.AuthHandler)
 	assert.Equal(t, []string{"from", "action"}, ociProv.Capabilities)
-
-	execProv, ok := r.Get("exec")
-	require.True(t, ok)
-	assert.Contains(t, execProv.Description, "Fallback provider")
-	assert.Contains(t, execProv.Description, "disabled by default on the API server")
 }
 
 func TestDefaultProviders_Count(t *testing.T) {
@@ -212,7 +206,7 @@ func TestDefaultProviders_ExtendPattern(t *testing.T) {
 
 	r := NewRegistryFrom(extended)
 	assert.Equal(t, len(extended), r.Len())
-	assert.True(t, r.Has("exec"))
+	assert.True(t, r.Has("hcl"))
 	assert.True(t, r.Has("aws"))
 }
 

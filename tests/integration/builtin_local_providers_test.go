@@ -5,6 +5,7 @@ package integration
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -14,7 +15,9 @@ import (
 	rootcmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl"
 	pluginscmd "github.com/oakwood-commons/scafctl/pkg/cmd/scafctl/plugins"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
+	"github.com/oakwood-commons/scafctl/pkg/solution/soltesting"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -232,6 +235,12 @@ bundle:
     - name: sleep
       kind: provider
       version: latest
+    - name: identity
+      kind: provider
+      version: latest
+    - name: exec
+      kind: provider
+      version: latest
 spec:
   resolvers:
     ok:
@@ -257,6 +266,22 @@ spec:
       "version": "1.0.0",
       "constraint": "latest",
       "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "resolvedFrom": "official"
+    },
+    {
+      "name": "identity",
+      "kind": "provider",
+      "version": "1.0.0",
+      "constraint": "latest",
+      "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "resolvedFrom": "official"
+    },
+    {
+      "name": "exec",
+      "kind": "provider",
+      "version": "1.0.0",
+      "constraint": "latest",
+      "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
       "resolvedFrom": "official"
     }
   ]
@@ -291,23 +316,23 @@ func TestBuiltinLocalProviders_PluginsInstallOfficialAndEmbedder(t *testing.T) {
 
 	env := isolatedCatalogEnv(t)
 
-	// Verify --official --dry-run plans 7 official external providers + 4 official auth handlers.
+	// Verify --official --dry-run plans 5 official external providers + 4 official auth handlers.
 	out, errOut, exitCode := runScafctlWithEnv(t, env, "plugins", "install", "--official", "--dry-run", "-o", "json")
 	require.Equal(t, 0, exitCode, "plugins install --official --dry-run failed: %s", errOut)
 
 	var res pluginscmd.InstallResult
 	require.NoError(t, json.Unmarshal([]byte(out), &res))
 	assert.True(t, res.DryRun)
-	assert.Equal(t, 11, res.Count)
+	assert.Equal(t, 9, res.Count)
 
 	provOut, provErr, provExit := runScafctlWithEnv(t, env, "plugins", "install", "--official", "--kind", "provider", "--dry-run", "-o", "json")
 	require.Equal(t, 0, provExit, "stderr=%s", provErr)
 	var provRes pluginscmd.InstallResult
 	require.NoError(t, json.Unmarshal([]byte(provOut), &provRes))
-	assert.Equal(t, 7, provRes.Count)
+	assert.Equal(t, 5, provRes.Count)
 	for _, p := range provRes.Plugins {
 		assert.Equal(t, "provider", p.Kind)
-		assert.NotContains(t, []string{"env", "metadata", "sleep", "directory", "secret", "git"}, p.Name)
+		assert.NotContains(t, []string{"env", "metadata", "sleep", "directory", "secret", "git", "identity", "exec"}, p.Name)
 	}
 
 	// Verify RootOptions embedder integration with BinaryName "mycli" and custom official registries.
@@ -392,4 +417,111 @@ spec:
 	assert.NotContains(t, stderr, "123")
 	assert.Contains(t, stdout, "[REDACTED]")
 	assert.Contains(t, stderr, "[REDACTED]")
+}
+
+func TestBuiltinLocalProviders_IdentityAndExecOfflineExecution(t *testing.T) {
+	t.Parallel()
+
+	env := isolatedCatalogEnv(t)
+	workDir := t.TempDir()
+	solPath := filepath.Join(workDir, "solution.yaml")
+	solYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: builtin-identity-exec-offline
+  version: 1.0.0
+  category: integration
+spec:
+  resolvers:
+    handlers:
+      description: List registered auth handlers offline
+      resolve:
+        with:
+          - provider: identity
+            inputs:
+              operation: list
+    cmdOut:
+      description: Run POSIX command via built-in exec provider
+      type: string
+      resolve:
+        with:
+          - provider: exec
+            inputs:
+              command: "printf ok"
+              raw: true
+              failOnError: true
+  workflow:
+    actions:
+      runEcho:
+        description: Execute action via built-in exec provider
+        provider: exec
+        inputs:
+          command: "printf action-ok"
+      summarize:
+        description: Reference resolved built-in provider outputs
+        dependsOn:
+          - runEcho
+        provider: cel
+        inputs:
+          expression: '_.cmdOut + ":" + string(size(_.handlers.handlers))'
+`
+	require.NoError(t, os.WriteFile(solPath, []byte(solYAML), 0o600))
+
+	valOut, valErr, valExit := runScafctlWithEnv(t, env, "validate", "--strict", "-f", solPath)
+	require.Equal(t, 0, valExit, "validate --strict failed: %s\n%s", valErr, valOut)
+
+	resOut, resErr, resExit := runScafctlWithEnv(t, env, "run", "resolver", "-f", solPath, "-o", "json")
+	require.Equal(t, 0, resExit, "run resolver failed: %s", resErr)
+	var resolved map[string]any
+	require.NoError(t, json.Unmarshal([]byte(resOut), &resolved))
+	assert.Equal(t, "ok", resolved["cmdOut"])
+	handlersMap, ok := resolved["handlers"].(map[string]any)
+	require.True(t, ok)
+	assert.Contains(t, handlersMap, "handlers")
+
+	solOut, solErr, solExit := runScafctlWithEnv(t, env, "run", "solution", "-f", solPath, "-o", "json")
+	require.Equal(t, 0, solExit, "run solution failed: %s", solErr)
+	var solData map[string]any
+	require.NoError(t, json.Unmarshal([]byte(solOut), &solData))
+	actionsMap, ok := solData["actions"].(map[string]any)
+	require.True(t, ok)
+	runEcho, ok := actionsMap["runEcho"].(map[string]any)
+	require.True(t, ok)
+	results, ok := runEcho["results"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "action-ok", results["stdout"])
+}
+
+func TestBuiltinLocalProviders_ExecMockingInProcess(t *testing.T) {
+	t.Parallel()
+
+	solPath := filepath.Join(findProjectRoot(), "tests", "integration", "solutions", "providers", "exec-mocking", "solution.yaml")
+	discovered, err := soltesting.DiscoverSolutions(solPath)
+	require.NoError(t, err)
+	require.Len(t, discovered, 1)
+
+	for _, tc := range discovered[0].Cases {
+		tc.Skip = soltesting.SkipValue{}
+		tc.SkipReason = ""
+	}
+
+	runner := &soltesting.Runner{
+		NewCommand: func(ios *terminal.IOStreams, exitFn func(int)) *cobra.Command {
+			cmd, cleanup := rootcmd.Root(&rootcmd.RootOptions{
+				IOStreams: ios,
+				ExitFunc:  exitFn,
+			})
+			if cleanup != nil {
+				t.Cleanup(cleanup)
+			}
+			return cmd
+		},
+	}
+
+	results, runErr := runner.Run(context.Background(), discovered)
+	require.NoError(t, runErr)
+	require.NotEmpty(t, results)
+	for _, r := range results {
+		assert.Equal(t, soltesting.StatusPass, r.Status, "test %q failed: %s\nstdout:\n%s\nstderr:\n%s", r.Test, r.Message, r.Stdout, r.Stderr)
+	}
 }

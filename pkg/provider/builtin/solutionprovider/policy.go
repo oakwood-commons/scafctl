@@ -43,16 +43,7 @@ type APIChildPolicyOptions struct {
 
 // IsProviderDenied reports whether provName resolved from source is blocked by policy.
 func IsProviderDenied(policy *plugin.DenyPolicy, provName, source string) bool {
-	if policy == nil || provName == "" {
-		return false
-	}
-	if source != "" && source != provider.SourceBuiltin && source != provider.SourcePlugin && source != "local" {
-		return policy.IsDenied(source, provName)
-	}
-	if provider.IsBuiltinProvider(provName) {
-		return policy.IsDenied("", provName)
-	}
-	return policy.IsDenied(official.CatalogName, provName)
+	return plugin.IsProviderDenied(policy, provName, source)
 }
 
 // FilterOfficialProvidersForPolicy returns an official provider registry with
@@ -107,8 +98,9 @@ func AttachAPIChildRuntimePolicy(ctx context.Context, opts APIChildPolicyOptions
 				}
 			}
 			name := p.Descriptor().Name
+			art := provider.ArtifactName(p, name)
 			_, src := provider.InfoFromInstance(name, p)
-			if !IsProviderDenied(opts.DenyPolicy, name, src) {
+			if !IsProviderDenied(opts.DenyPolicy, name, src) && (art == name || !IsProviderDenied(opts.DenyPolicy, art, src)) {
 				_ = fallbackReg.Register(plugin.WrapAPISandboxedProvider(p))
 			}
 		}
@@ -118,8 +110,10 @@ func AttachAPIChildRuntimePolicy(ctx context.Context, opts APIChildPolicyOptions
 			if p == nil || p.Descriptor() == nil {
 				continue
 			}
-			_, src, _ := opts.ParentExecution.ProviderInfo(p.Descriptor().Name)
-			if !IsProviderDenied(opts.DenyPolicy, p.Descriptor().Name, src) {
+			name := p.Descriptor().Name
+			art := provider.ArtifactName(p, name)
+			_, src, _ := opts.ParentExecution.ProviderInfo(name)
+			if !IsProviderDenied(opts.DenyPolicy, name, src) && (art == name || !IsProviderDenied(opts.DenyPolicy, art, src)) {
 				_ = fallbackReg.Register(plugin.WrapAPISandboxedProvider(p))
 			}
 		}
@@ -177,9 +171,10 @@ func AttachAPIChildRuntimePolicy(ctx context.Context, opts APIChildPolicyOptions
 				return p, nil
 			}
 			name := p.Descriptor().Name
+			art := provider.ArtifactName(p, name)
 			_, src := provider.InfoFromInstance(name, p)
-			if IsProviderDenied(opts.DenyPolicy, name, src) {
-				return nil, fmt.Errorf("plugin %q: %w", name, plugin.ErrPluginDenied)
+			if IsProviderDenied(opts.DenyPolicy, name, src) || (art != name && IsProviderDenied(opts.DenyPolicy, art, src)) {
+				return nil, fmt.Errorf("plugin %q: %w", art, plugin.ErrPluginDenied)
 			}
 			return plugin.WrapAPISandboxedProvider(p), nil
 		},
@@ -298,11 +293,17 @@ func (p *RuntimeProviderPolicy) CheckProvider(provName, source string) error {
 				ErrProviderPolicy, plugin.ErrPluginDenied, provName, p.cfg.EffectiveDeniedSource(),
 			)
 		}
-		if len(p.allowedRaw) > 0 && !plugin.MatchesAllowedPlugins(p.allowedRaw, "", provName) {
-			return fmt.Errorf(
-				"%w: %w: provider %q is not in the allowed provider list (%s)",
-				ErrProviderPolicy, plugin.ErrPluginNotAllowed, provName, p.cfg.EffectiveAllowedSource(),
-			)
+		if len(p.allowedRaw) > 0 {
+			allowed := plugin.MatchesAllowedPlugins(p.allowedRaw, provider.SourceBuiltin, provName)
+			if !allowed && provider.IsRepatriatedBuiltinProvider(provName) {
+				allowed = plugin.MatchesAllowedPlugins(p.allowedRaw, official.CatalogName, provName)
+			}
+			if !allowed {
+				return fmt.Errorf(
+					"%w: %w: provider %q is not in the allowed provider list (%s)",
+					ErrProviderPolicy, plugin.ErrPluginNotAllowed, provName, p.cfg.EffectiveAllowedSource(),
+				)
+			}
 		}
 		return nil
 	}

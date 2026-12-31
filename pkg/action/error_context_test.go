@@ -138,6 +138,15 @@ func TestHTTPError(t *testing.T) {
 	assert.Equal(t, 404, err.StatusCode)
 }
 
+type fakeCommandExitErr struct {
+	err  error
+	code int
+}
+
+func (e *fakeCommandExitErr) Error() string        { return e.err.Error() }
+func (e *fakeCommandExitErr) Unwrap() error        { return e.err }
+func (e *fakeCommandExitErr) CommandExitCode() int { return e.code }
+
 func TestNewErrorContext_ExecError(t *testing.T) {
 	// Create a real exec error by running a command that exits with non-zero
 	ctx := context.Background()
@@ -150,4 +159,12 @@ func TestNewErrorContext_ExecError(t *testing.T) {
 		assert.Equal(t, 42, errCtx.ExitCode)
 		assert.Equal(t, 0, errCtx.StatusCode)
 	}
+
+	wrappedCodeErr := &fakeCommandExitErr{
+		err:  exitcode.WithCode(errors.New("exec: command exited with code 2: invalid flag"), 2),
+		code: 2,
+	}
+	errCtx := NewErrorContext(wrappedCodeErr, 1, 3)
+	assert.Equal(t, ErrorTypeExec, errCtx.Type)
+	assert.Equal(t, 2, errCtx.ExitCode)
 }

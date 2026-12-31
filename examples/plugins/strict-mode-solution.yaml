@@ -1,13 +1,13 @@
 # Strict Mode Example
 #
-# This solution uses official providers (exec, env) without declaring them in
-# bundle.plugins. It works fine in normal mode (auto-resolution fetches them)
+# This solution uses the official hcl provider without declaring it in
+# bundle.plugins. It works fine in normal mode (auto-resolution fetches it)
 # but fails with --strict, enforcing explicit dependency declarations.
 #
-# Normal mode (succeeds -- providers are auto-resolved):
+# Normal mode (succeeds -- provider is auto-resolved):
 #   scafctl run solution -f examples/plugins/strict-mode-solution.yaml
 #
-# Strict mode (fails -- undeclared providers are not auto-resolved):
+# Strict mode (fails -- undeclared official providers are not auto-resolved):
 #   scafctl run solution -f examples/plugins/strict-mode-solution.yaml --strict
 #
 # Fix for strict mode: uncomment the bundle.plugins section below.
@@ -31,17 +31,16 @@ metadata:
 # Uncomment this section to make the solution pass with --strict:
 # bundle:
 #   plugins:
-#     - name: exec
+#     - name: hcl
 #       kind: provider
 #       version: "latest"
 
 spec:
   resolvers:
-    greeting:
-      description: A greeting from exec
-      type: string
+    parsed:
+      description: Parsed HCL variable definition
       resolve:
         with:
-          - provider: exec
+          - provider: hcl
             inputs:
-              command: echo "Hello from strict mode demo"
+              content: 'variable "greeting" { default = "Hello from strict mode demo" }'
