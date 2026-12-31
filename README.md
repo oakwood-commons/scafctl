@@ -36,7 +36,7 @@
 - **Solution**: A YAML file that declares what data to gather and what work to do. Solutions are versionable, composable, and shareable via OCI registries.
 - **Resolver**: A named unit that gathers or computes a value using one or more providers. Resolvers can depend on each other and execute in parallel when possible.
 - **Action**: A side-effect operation (run a command, call an API, write a file) organized into a dependency graph with support for parallelism, retries, conditions, and `forEach` loops.
-- **Provider**: A pluggable backend that does the actual work (for example `http`, `exec`, `file`, `cel`). `scafctl` ships with 16 built-in providers and 8 official plugin providers that auto-resolve from OCI catalogs.
+- **Provider**: A pluggable backend that does the actual work (for example `http`, `exec`, `file`, `cel`). `scafctl` ships with 17 built-in providers and 7 official plugin providers that auto-resolve from OCI catalogs.
 
 ## Installation
 
@@ -122,7 +122,7 @@ Zsh users must have `compinit` loaded before the completion file is sourced.
 - **AI Agent Integration (`MCP`)**: Expose live schemas, CEL/template evaluation, linting, refactoring, and dry-run previews to AI coding tools via `scafctl mcp serve`
 - **Functional Testing**: Verify resolvers, validation rules, and workflows deterministically with `scafctl test functional`
 - **CEL Integration**: Use Common Expression Language for dynamic evaluation
-- **Providers**: 16 built-in + 8 official plugin providers (HTTP, exec, file, directory, git, github, hcl, kubeconfig, oci, cosign, CEL, and more)
+- **Providers**: 17 built-in + 7 official plugin providers (HTTP, exec, file, directory, git, github, hcl, kubeconfig, oci, cosign, CEL, and more)
 - **Catalog**: Publish, version, and share reusable solutions via OCI registries
 - **Secrets**: Encrypted secrets management with OS keyring integration
 - **Plugins**: Extend scafctl with custom providers via a plugin system
@@ -199,7 +199,7 @@ Run: `scafctl run solution -f deploy.yaml`
 
 ## Providers
 
-scafctl ships with 24 providers: 16 compiled in (built-in) and 8 distributed as auto-fetched plugins (official). Use `scafctl get provider <name>` to see full schema and examples.
+scafctl ships with 24 providers: 17 compiled in (built-in) and 7 distributed as auto-fetched plugins (official). Use `scafctl get provider <name>` to see full schema and examples.
 
 | Provider | Description |
 | ---------- | ------------- |
@@ -210,7 +210,7 @@ scafctl ships with 24 providers: 16 compiled in (built-in) and 8 distributed as 
 | `env` | Read environment variables |
 | `exec` | Execute shell commands |
 | `file` | Read and write files |
-| `git` | Query Git repository metadata |
+| `git` | Perform Git version control operations on local and remote repositories |
 | `github` | Interact with the GitHub API (repos, issues, PRs, releases, commits) |
 | `go-template` | Render Go templates |
 | `hcl` | Parse and evaluate HCL/Terraform configuration files |

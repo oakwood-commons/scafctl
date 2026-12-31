@@ -77,7 +77,7 @@ place: the `official` catalog. Other short names are looked up in the
 | Provider | `bundle.plugins` entry | Resolves from |
 | --- | --- | --- |
 | Built-in (`cel`, `static`, `http`, ...) | Not needed | The scafctl binary |
-| Official (`exec`, `git`, `env`, ...) | Optional; add one to set a version constraint or defaults | The `official` catalog |
+| Official (`cosign`, `exec`, `github`, `hcl`, ...) | Optional; add one to set a version constraint or defaults | The `official` catalog |
 | Any other provider | Required; `source` is optional | `source.registry`, `source.built: true`, or -- with no `source` -- the catalog chain (first match) |
 
 So a solution that only uses built-in and official providers needs no
@@ -543,9 +543,9 @@ In addition to caching plugin binaries, scafctl caches **provider descriptor sch
 ```
 $XDG_CACHE_HOME/scafctl/provider-schemas/
 |-- exec.json
-|-- git.json
 |-- github.json
-|-- directory.json
+|-- hcl.json
+|-- oci.json
 |-- ...
 ```
 
@@ -635,16 +635,13 @@ external plugins from `ghcr.io/oakwood-commons/providers/<name>`:
 
 | Provider | Description |
 | ---------- | ------------- |
-| `directory` | File system directory operations |
-| `env` | Environment variable lookup |
+| `cosign` | OCI artifact signing and verification |
 | `exec` | Shell command execution |
-| `git` | Git repository operations |
 | `github` | GitHub API interactions |
 | `hcl` | HCL/Terraform file parsing |
 | `identity` | Identity token provider |
-| `metadata` | Solution and system metadata |
-| `secret` | Secret retrieval |
-| `sleep` | Delay execution |
+| `kubeconfig` | Kubeconfig exec-credential management |
+| `oci` | OCI image and artifact operations |
 
 Official providers are **plugins**, not built-ins. That distinction matters for
 how they are resolved.

@@ -32,7 +32,7 @@ func TestNewRegistry_AllNamesPresent(t *testing.T) {
 	r := NewRegistry()
 
 	expected := []string{
-		"cosign", "exec", "git", "github", "hcl",
+		"cosign", "exec", "github", "hcl",
 		"identity", "kubeconfig", "oci",
 	}
 	assert.Equal(t, expected, r.Names())

@@ -31,6 +31,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/plugin/identity"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/fileprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/gitprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/solutionprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
@@ -69,11 +70,11 @@ func TestEnsureAPIProvider_CompositeRegistryFallback(t *testing.T) {
 	compReg := provider.NewCompositeRegistryFromBase(baseReg)
 	ver := semver.MustParse("1.2.3")
 	verV2 := semver.MustParse("2.0.0")
-	extGit := &stubExternalProvider{
+	extHCL := &stubExternalProvider{
 		desc: &provider.Descriptor{
-			Name:         "git",
-			DisplayName:  "Git",
-			Description:  "Git external provider",
+			Name:         "hcl",
+			DisplayName:  "HCL",
+			Description:  "HCL external provider",
 			APIVersion:   "v1",
 			Version:      ver,
 			Category:     "vcs",
@@ -81,11 +82,11 @@ func TestEnsureAPIProvider_CompositeRegistryFallback(t *testing.T) {
 			Schema:       &jsonschema.Schema{Type: "object"},
 		},
 	}
-	extGitV2 := &stubExternalProvider{
+	extHCLV2 := &stubExternalProvider{
 		desc: &provider.Descriptor{
-			Name:         "git",
-			DisplayName:  "Git",
-			Description:  "Git external provider v2",
+			Name:         "hcl",
+			DisplayName:  "HCL",
+			Description:  "HCL external provider v2",
 			APIVersion:   "v1",
 			Version:      verV2,
 			Category:     "vcs",
@@ -93,17 +94,17 @@ func TestEnsureAPIProvider_CompositeRegistryFallback(t *testing.T) {
 			Schema:       &jsonschema.Schema{Type: "object"},
 		},
 	}
-	require.NoError(t, compReg.RegisterExternal(extGit,
+	require.NoError(t, compReg.RegisterExternal(extHCL,
 		provider.WithCatalogName(official.CatalogName),
 		provider.WithRegistrationVersion(ver),
 	))
-	require.NoError(t, compReg.RegisterExternal(extGitV2,
+	require.NoError(t, compReg.RegisterExternal(extHCLV2,
 		provider.WithCatalogName(official.CatalogName),
 		provider.WithRegistrationVersion(verV2),
 	))
 
 	officialReg := official.NewRegistryFrom([]official.Provider{
-		{Name: "git", DefaultVersion: "1.2.3"},
+		{Name: "hcl", DefaultVersion: "1.2.3"},
 	})
 	hctx := api.NewHandlerContext(&config.Config{}, baseReg, nil, logr.Discard(), nil, time.Now())
 	hctx.CompositeRegistry = compReg
@@ -113,7 +114,7 @@ func TestEnsureAPIProvider_CompositeRegistryFallback(t *testing.T) {
 	_, testAPI := humatest.New(t)
 	RegisterProviderEndpoints(testAPI, hctx, "/v1")
 
-	resp := testAPI.Get("/v1/providers/git")
+	resp := testAPI.Get("/v1/providers/hcl")
 	assert.Equal(t, http.StatusOK, resp.Code)
 	assert.Contains(t, resp.Body.String(), `"version":"1.2.3"`, "composite fallback must honor dep.Version rather than returning newer v2")
 }
@@ -764,19 +765,19 @@ func (c *countingExecProvider) Execute(_ context.Context, _ any) (*provider.Outp
 	return &provider.Output{Data: map[string]any{"ran": true}}, nil
 }
 
-type mockPooledGitPlugin struct {
+type mockPooledHCLPlugin struct {
 	onExec func(ctx context.Context)
 }
 
-func (m *mockPooledGitPlugin) GetProviders(_ context.Context) ([]string, error) {
-	return []string{"git"}, nil
+func (m *mockPooledHCLPlugin) GetProviders(_ context.Context) ([]string, error) {
+	return []string{"hcl"}, nil
 }
 
-func (m *mockPooledGitPlugin) GetProviderDescriptor(_ context.Context, name string) (*provider.Descriptor, error) {
+func (m *mockPooledHCLPlugin) GetProviderDescriptor(_ context.Context, name string) (*provider.Descriptor, error) {
 	return &provider.Descriptor{
 		Name:         name,
-		DisplayName:  "Git",
-		Description:  "Mock pooled git provider",
+		DisplayName:  "HCL",
+		Description:  "Mock pooled hcl provider",
 		APIVersion:   "v1",
 		Version:      semver.MustParse("1.0.0"),
 		Category:     "scm",
@@ -788,30 +789,30 @@ func (m *mockPooledGitPlugin) GetProviderDescriptor(_ context.Context, name stri
 	}, nil
 }
 
-func (m *mockPooledGitPlugin) ConfigureProvider(_ context.Context, _ string, _ plugin.ProviderConfig) error {
+func (m *mockPooledHCLPlugin) ConfigureProvider(_ context.Context, _ string, _ plugin.ProviderConfig) error {
 	return nil
 }
 
-func (m *mockPooledGitPlugin) ExecuteProvider(ctx context.Context, _ string, _ map[string]any) (*provider.Output, error) {
+func (m *mockPooledHCLPlugin) ExecuteProvider(ctx context.Context, _ string, _ map[string]any) (*provider.Output, error) {
 	if m.onExec != nil {
 		m.onExec(ctx)
 	}
 	return &provider.Output{Data: map[string]any{"branch": "main"}}, nil
 }
 
-func (m *mockPooledGitPlugin) ExecuteProviderStream(_ context.Context, _ string, _ map[string]any, _ func(plugin.StreamChunk)) error {
+func (m *mockPooledHCLPlugin) ExecuteProviderStream(_ context.Context, _ string, _ map[string]any, _ func(plugin.StreamChunk)) error {
 	return plugin.ErrStreamingNotSupported
 }
 
-func (m *mockPooledGitPlugin) DescribeWhatIf(_ context.Context, name string, _ map[string]any) (string, error) {
+func (m *mockPooledHCLPlugin) DescribeWhatIf(_ context.Context, name string, _ map[string]any) (string, error) {
 	return "Would execute " + name, nil
 }
 
-func (m *mockPooledGitPlugin) ExtractDependencies(_ context.Context, _ string, _ map[string]any) ([]string, error) {
+func (m *mockPooledHCLPlugin) ExtractDependencies(_ context.Context, _ string, _ map[string]any) ([]string, error) {
 	return nil, nil
 }
 
-func (m *mockPooledGitPlugin) StopProvider(_ context.Context, _ string) error {
+func (m *mockPooledHCLPlugin) StopProvider(_ context.Context, _ string) error {
 	return nil
 }
 
@@ -890,18 +891,18 @@ func TestNestedSolution_AcquiresServerPoolAndEnforcesCatalogAllowlist(t *testing
 
 	newChildAndParent := func(t *testing.T) (*solution.Solution, *solution.Solution) {
 		t.Helper()
-		var childGitSol solution.Solution
-		require.NoError(t, childGitSol.UnmarshalFromBytes([]byte(`apiVersion: scafctl.io/v1
+		var childHCLSol solution.Solution
+		require.NoError(t, childHCLSol.UnmarshalFromBytes([]byte(`apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
-  name: child-git
+  name: child-hcl
   version: 1.0.0
 spec:
   resolvers:
     repo:
       resolve:
         with:
-          - provider: git
+          - provider: hcl
             inputs: {}
 `)))
 
@@ -918,23 +919,23 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: https://example.com/child-git.yaml
+              source: https://example.com/child-hcl.yaml
 `)))
-		return &childGitSol, &parentSol
+		return &childHCLSol, &parentSol
 	}
 
 	officialReg := official.NewRegistryFrom([]official.Provider{
-		{Name: "git", DefaultVersion: "1.0.0", Capabilities: []string{"from"}},
+		{Name: "hcl", DefaultVersion: "1.0.0", Capabilities: []string{"from"}},
 	})
 
 	t.Run("acquires previously lazy-loaded unpinned plugin in server pool during child execution", func(t *testing.T) {
 		t.Parallel()
-		childGitSol, parentSol := newChildAndParent(t)
+		childHCLSol, parentSol := newChildAndParent(t)
 
 		cacheDir := t.TempDir()
 		cache := plugin.NewCache(cacheDir)
 		platform := plugin.CurrentPlatform()
-		_, err := cache.Put(plugin.PluginCacheKey("git", solution.PluginKindProvider), "1.0.0", platform, []byte("bin"))
+		_, err := cache.Put(plugin.PluginCacheKey("hcl", solution.PluginKindProvider), "1.0.0", platform, []byte("bin"))
 		require.NoError(t, err)
 		fetcher := plugin.NewFetcher(plugin.FetcherConfig{
 			CatalogFetcher: staticBinCatalogFetcher{},
@@ -947,7 +948,7 @@ spec:
 		solProv := solutionprovider.New(
 			solutionprovider.WithLoader(mapSubSolutionLoader{
 				solutions: map[string]*solution.Solution{
-					"https://example.com/child-git.yaml": childGitSol,
+					"https://example.com/child-hcl.yaml": childHCLSol,
 				},
 			}),
 		)
@@ -963,20 +964,20 @@ spec:
 			logr.Discard(),
 			plugin.WithIdleTimeout(0),
 			plugin.WithClientSpawner(func(_ string, _ ...plugin.ClientOption) (*plugin.Client, error) {
-				impl := &mockPooledGitPlugin{
+				impl := &mockPooledHCLPlugin{
 					onExec: func(_ context.Context) {
 						activeDuringExec.Store(int32(pool.Stats().Active))
-						evictedMidExec.Store(pool.EvictIfIdle("git"))
+						evictedMidExec.Store(pool.EvictIfIdle("hcl"))
 					},
 				}
-				return plugin.NewClientFromPlugin(impl, "git"), nil
+				return plugin.NewClientFromPlugin(impl, "hcl"), nil
 			}),
 		)
 		t.Cleanup(pool.Shutdown)
 
-		// Pre-populate git as an UNPINNED lazy-loaded entry (refCount drops back to 0).
+		// Pre-populate hcl as an UNPINNED lazy-loaded entry (refCount drops back to 0).
 		require.NoError(t, pool.Ensure(t.Context(), []solution.PluginDependency{
-			{Name: "git", Kind: solution.PluginKindProvider, Version: "1.0.0"},
+			{Name: "hcl", Kind: solution.PluginKindProvider, Version: "1.0.0"},
 		}))
 		require.Equal(t, 0, pool.Stats().Active)
 		require.Equal(t, 1, pool.Stats().Idle)
@@ -1018,7 +1019,7 @@ spec:
 		assert.Equal(t, int32(1), activeDuringExec.Load(), "child execution must hold an active reference in server pool")
 		assert.False(t, evictedMidExec.Load(), "idle eviction must not evict acquired child plugin mid-execution")
 		assert.Equal(t, 0, pool.Stats().Active, "reference must be released once child execution completes")
-		assert.True(t, pool.EvictIfIdle("git"), "unpinned plugin should be evictable after request completes")
+		assert.True(t, pool.EvictIfIdle("hcl"), "unpinned plugin should be evictable after request completes")
 	})
 
 	t.Run("honors catalog-qualified allowedPlugins on lazy-loaded child plugins", func(t *testing.T) {
@@ -1026,11 +1027,11 @@ spec:
 
 		runWithAllowlist := func(t *testing.T, allowed []string) (int, int32) {
 			t.Helper()
-			childGitSol, parentSol := newChildAndParent(t)
+			childHCLSol, parentSol := newChildAndParent(t)
 			cacheDir := t.TempDir()
 			cache := plugin.NewCache(cacheDir)
 			platform := plugin.CurrentPlatform()
-			_, err := cache.Put(plugin.PluginCacheKey("git", solution.PluginKindProvider), "1.0.0", platform, []byte("bin"))
+			_, err := cache.Put(plugin.PluginCacheKey("hcl", solution.PluginKindProvider), "1.0.0", platform, []byte("bin"))
 			require.NoError(t, err)
 			fetcher := plugin.NewFetcher(plugin.FetcherConfig{
 				CatalogFetcher: staticBinCatalogFetcher{},
@@ -1043,7 +1044,7 @@ spec:
 			solProv := solutionprovider.New(
 				solutionprovider.WithLoader(mapSubSolutionLoader{
 					solutions: map[string]*solution.Solution{
-						"https://example.com/child-git.yaml": childGitSol,
+						"https://example.com/child-hcl.yaml": childHCLSol,
 					},
 				}),
 			)
@@ -1059,7 +1060,7 @@ spec:
 				plugin.WithAllowedPlugins(allowed),
 				plugin.WithClientSpawner(func(_ string, _ ...plugin.ClientOption) (*plugin.Client, error) {
 					spawns.Add(1)
-					return plugin.NewClientFromPlugin(&mockPooledGitPlugin{}, "git"), nil
+					return plugin.NewClientFromPlugin(&mockPooledHCLPlugin{}, "hcl"), nil
 				}),
 			)
 			t.Cleanup(pool.Shutdown)
@@ -1100,7 +1101,7 @@ spec:
 			return resp.StatusCode, spawns.Load()
 		}
 
-		codeExact, spawnsExact := runWithAllowlist(t, []string{"official/git"})
+		codeExact, spawnsExact := runWithAllowlist(t, []string{"official/hcl"})
 		assert.Equal(t, http.StatusOK, codeExact)
 		assert.Equal(t, int32(1), spawnsExact)
 
@@ -1224,18 +1225,18 @@ spec:
 	t.Run("does not bypass instance-configured WithPluginFetcher while gating external policy", func(t *testing.T) {
 		t.Parallel()
 
-		var childGitSol solution.Solution
-		require.NoError(t, childGitSol.UnmarshalFromBytes([]byte(`apiVersion: scafctl.io/v1
+		var childHCLSol solution.Solution
+		require.NoError(t, childHCLSol.UnmarshalFromBytes([]byte(`apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
-  name: child-git-fetcher
+  name: child-hcl-fetcher
   version: 1.0.0
 spec:
   resolvers:
     repo:
       resolve:
         with:
-          - provider: git
+          - provider: hcl
             inputs: {}
 `)))
 
@@ -1243,7 +1244,7 @@ spec:
 		require.NoError(t, parentSol.UnmarshalFromBytes([]byte(`apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
-  name: parent-git-fetcher
+  name: parent-hcl-fetcher
   version: 1.0.0
 spec:
   resolvers:
@@ -1252,7 +1253,7 @@ spec:
         with:
           - provider: solution
             inputs:
-              source: https://example.com/child-git-fetcher.yaml
+              source: https://example.com/child-hcl-fetcher.yaml
 `)))
 
 		runWithConfig := func(t *testing.T, allowExternal bool, allowed []string) int32 {
@@ -1268,12 +1269,12 @@ spec:
 			solProv := solutionprovider.New(
 				solutionprovider.WithRegistry(provider.NewRegistry()),
 				solutionprovider.WithOfficialProviders(official.NewRegistryFrom([]official.Provider{
-					{Name: "git", DefaultVersion: "1.0.0", Capabilities: []string{"from"}},
+					{Name: "hcl", DefaultVersion: "1.0.0", Capabilities: []string{"from"}},
 				})),
 				solutionprovider.WithPluginFetcher(instanceFetcher),
 				solutionprovider.WithLoader(mapSubSolutionLoader{
 					solutions: map[string]*solution.Solution{
-						"https://example.com/child-git-fetcher.yaml": &childGitSol,
+						"https://example.com/child-hcl-fetcher.yaml": &childHCLSol,
 					},
 				}),
 			)
@@ -1315,7 +1316,7 @@ spec:
 		}
 
 		// Permitted: embedded instanceFetcher is invoked (not clobbered by a nil server fetcher).
-		assert.Greater(t, runWithConfig(t, true, []string{"official/git"}), int32(0))
+		assert.Greater(t, runWithConfig(t, true, []string{"official/hcl"}), int32(0))
 		// Disallowed when allowExternal=false: gated before invoking instanceFetcher.
 		assert.Equal(t, int32(0), runWithConfig(t, false, nil))
 		// Disallowed when excluded by catalog-qualified allowlist: gated before invoking instanceFetcher.
@@ -1338,7 +1339,7 @@ spec:
     repo:
       resolve:
         with:
-          - provider: git
+          - provider: hcl
             inputs: {}
 `)))
 			var parentSol solution.Solution
@@ -1465,18 +1466,18 @@ spec:
 		{
 			parentSol, childSol := newParentAndChild(t)
 			ver := semver.MustParse("1.0.0")
-			serverGit := &stubExternalProvider{
+			serverHCL := &stubExternalProvider{
 				desc: &provider.Descriptor{
-					Name:         "git",
-					DisplayName:  "ServerGit",
-					Description:  "Server-pooled git",
+					Name:         "hcl",
+					DisplayName:  "ServerHCL",
+					Description:  "Server-pooled hcl",
 					APIVersion:   "v1",
 					Version:      ver,
 					Category:     "scm",
 					Capabilities: []provider.Capability{provider.CapabilityFrom},
 					Schema:       &jsonschema.Schema{Type: "object"},
 					OutputSchemas: map[provider.Capability]*jsonschema.Schema{
-						provider.CapabilityFrom: schemahelper.AnyProp("Git output"),
+						provider.CapabilityFrom: schemahelper.AnyProp("HCL output"),
 					},
 				},
 				exec: func(_ context.Context, _ any) (*provider.Output, error) {
@@ -1492,7 +1493,7 @@ spec:
 			)
 			require.NoError(t, baseReg.Register(solProv))
 			compReg := provider.NewCompositeRegistryFromBase(baseReg)
-			require.NoError(t, compReg.RegisterExternal(serverGit,
+			require.NoError(t, compReg.RegisterExternal(serverHCL,
 				provider.WithCatalogName(official.CatalogName),
 				provider.WithRegistrationVersion(ver),
 			))
@@ -1500,11 +1501,11 @@ spec:
 			vp := plugin.NewVersionPool(t.Context(), nil, compReg, plugin.WithVersionPoolDisableExternal(true))
 			t.Cleanup(vp.Shutdown)
 			vp.Adopt(
-				identity.NewPluginIdentity("git", official.CatalogName),
+				identity.NewPluginIdentity("hcl", official.CatalogName),
 				ver,
-				plugin.NewClientFromPlugin(&mockPooledGitPlugin{}, "git"),
-				solution.PluginDependency{Name: "git", Catalog: official.CatalogName, Kind: solution.PluginKindProvider},
-				[]string{"git"},
+				plugin.NewClientFromPlugin(&mockPooledHCLPlugin{}, "hcl"),
+				solution.PluginDependency{Name: "hcl", Catalog: official.CatalogName, Kind: solution.PluginKindProvider},
+				[]string{"hcl"},
 			)
 
 			srv, err := api.NewServer(
@@ -1538,16 +1539,16 @@ spec:
 			require.Equal(t, http.StatusOK, resp.StatusCode, body.String())
 			assert.Contains(t, body.String(), "server-versionpool")
 
-			// Distinct same-named child WithRegistry provider must not be overwritten by server pool's git.
+			// Distinct same-named child WithRegistry provider must not be overwritten by server pool's hcl.
 			parentSol2, childSol2 := newParentAndChild(t)
-			distinctChildGit := &stubExternalProvider{
-				desc: serverGit.desc,
+			distinctChildHCL := &stubExternalProvider{
+				desc: serverHCL.desc,
 				exec: func(_ context.Context, _ any) (*provider.Output, error) {
 					return &provider.Output{Data: map[string]any{"origin": "distinct-child-reg"}}, nil
 				},
 			}
 			distinctReg := provider.NewRegistry()
-			require.NoError(t, distinctReg.Register(distinctChildGit))
+			require.NoError(t, distinctReg.Register(distinctChildHCL))
 			baseReg2 := provider.NewRegistry()
 			require.NoError(t, baseReg2.Register(solutionprovider.New(
 				solutionprovider.WithRegistry(distinctReg),
@@ -1556,7 +1557,7 @@ spec:
 				}),
 			)))
 			compReg2 := provider.NewCompositeRegistryFromBase(baseReg2)
-			require.NoError(t, compReg2.RegisterExternal(serverGit,
+			require.NoError(t, compReg2.RegisterExternal(serverHCL,
 				provider.WithCatalogName(official.CatalogName),
 				provider.WithRegistrationVersion(ver),
 			))
@@ -1619,7 +1620,7 @@ spec:
 						Plugins: config.APIPluginConfig{
 							AllowExternal:   true,
 							AllowedCatalogs: []string{"official"},
-							AllowedPlugins:  []string{"official/git"},
+							AllowedPlugins:  []string{"official/hcl"},
 						},
 					},
 				}),
@@ -1654,18 +1655,18 @@ spec:
 			ver := semver.MustParse("1.0.0")
 			staleCalled := false
 			freshCalled := false
-			staleGit := &stubExternalProvider{
+			staleHCL := &stubExternalProvider{
 				desc: &provider.Descriptor{
-					Name:         "git",
-					DisplayName:  "StaleGit",
-					Description:  "Pre-eviction pooled git",
+					Name:         "hcl",
+					DisplayName:  "StaleHCL",
+					Description:  "Pre-eviction pooled hcl",
 					APIVersion:   "v1",
 					Version:      ver,
 					Category:     "scm",
 					Capabilities: []provider.Capability{provider.CapabilityFrom},
 					Schema:       &jsonschema.Schema{Type: "object"},
 					OutputSchemas: map[provider.Capability]*jsonschema.Schema{
-						provider.CapabilityFrom: schemahelper.AnyProp("Git output"),
+						provider.CapabilityFrom: schemahelper.AnyProp("HCL output"),
 					},
 				},
 				exec: func(_ context.Context, _ any) (*provider.Output, error) {
@@ -1673,8 +1674,8 @@ spec:
 					return nil, errors.New("executed stale wrapper")
 				},
 			}
-			freshGit := &stubExternalProvider{
-				desc: staleGit.desc,
+			freshHCL := &stubExternalProvider{
+				desc: staleHCL.desc,
 				exec: func(_ context.Context, _ any) (*provider.Output, error) {
 					freshCalled = true
 					return &provider.Output{Data: map[string]any{"origin": "refreshed-wrapper"}}, nil
@@ -1682,7 +1683,7 @@ spec:
 			}
 
 			childReg := provider.NewRegistry()
-			require.NoError(t, childReg.Register(staleGit))
+			require.NoError(t, childReg.Register(staleHCL))
 			baseReg := provider.NewRegistry()
 			require.NoError(t, baseReg.Register(solutionprovider.New(
 				solutionprovider.WithRegistry(childReg),
@@ -1691,17 +1692,17 @@ spec:
 				}),
 			)))
 			compReg := provider.NewCompositeRegistryFromBase(baseReg)
-			require.NoError(t, compReg.RegisterExternal(staleGit,
+			require.NoError(t, compReg.RegisterExternal(staleHCL,
 				provider.WithCatalogName(official.CatalogName),
 				provider.WithRegistrationVersion(ver),
 			))
 
 			swapPool := &replacingAcquirePool{
-				owned:   staleGit,
-				dep:     solution.PluginDependency{Name: "git", Catalog: official.CatalogName, Kind: solution.PluginKindProvider, Version: "1.0.0"},
+				owned:   staleHCL,
+				dep:     solution.PluginDependency{Name: "hcl", Catalog: official.CatalogName, Kind: solution.PluginKindProvider, Version: "1.0.0"},
 				compReg: compReg,
 				ver:     ver,
-				fresh:   freshGit,
+				fresh:   freshHCL,
 			}
 			srv, err := api.NewServer(
 				api.WithServerConfig(&config.Config{
@@ -1751,7 +1752,7 @@ spec:
     repo:
       resolve:
         with:
-          - provider: git
+          - provider: hcl
             inputs: {}
     extra:
       resolve:
@@ -1781,15 +1782,15 @@ spec:
 				plugin.WithIdleTimeout(0),
 				plugin.WithClientSpawner(func(_ string, _ ...plugin.ClientOption) (*plugin.Client, error) {
 					n := gen.Add(1)
-					return plugin.NewClientFromPlugin(&genGitPlugin{gen: n}, "git"), nil
+					return plugin.NewClientFromPlugin(&genHCLPlugin{gen: n}, "hcl"), nil
 				}),
 			)
 			t.Cleanup(childPool.Shutdown)
 
 			require.NoError(t, childPool.Ensure(t.Context(), []solution.PluginDependency{
-				{Name: "git", Kind: solution.PluginKindProvider, Version: "1.0.0"},
+				{Name: "hcl", Kind: solution.PluginKindProvider, Version: "1.0.0"},
 			}))
-			gen1Wrapper, ok := poolReg.Get("git")
+			gen1Wrapper, ok := poolReg.Get("hcl")
 			require.True(t, ok)
 
 			// Separate childReg holds a copy of gen1Wrapper AND a distinct static provider.
@@ -1819,7 +1820,7 @@ spec:
 			solProv := solutionprovider.New(
 				solutionprovider.WithRegistry(childReg),
 				solutionprovider.WithOfficialProviders(official.NewRegistryFrom([]official.Provider{
-					{Name: "git", DefaultVersion: "1.0.0", Capabilities: []string{"from"}},
+					{Name: "hcl", DefaultVersion: "1.0.0", Capabilities: []string{"from"}},
 				})),
 				solutionprovider.WithPluginPool(childPool),
 				solutionprovider.WithLoader(mapSubSolutionLoader{
@@ -1829,7 +1830,7 @@ spec:
 			ctx := runmode.WithMode(t.Context(), runmode.API)
 			ctx = solutionprovider.WithChildRuntimePolicy(ctx, &solutionprovider.ChildRuntimePolicy{
 				CheckDependency: func(_ solution.PluginDependency, _ bool) error {
-					childPool.EvictIfIdle("git")
+					childPool.EvictIfIdle("hcl")
 					return nil
 				},
 				FilterAndWrap: func(p provider.Provider) (provider.Provider, error) {
@@ -1845,39 +1846,39 @@ spec:
 	})
 }
 
-type genGitPlugin struct {
+type genHCLPlugin struct {
 	gen int32
 }
 
-func (g *genGitPlugin) GetProviders(_ context.Context) ([]string, error) {
-	return []string{"git"}, nil
+func (g *genHCLPlugin) GetProviders(_ context.Context) ([]string, error) {
+	return []string{"hcl"}, nil
 }
 
-func (g *genGitPlugin) GetProviderDescriptor(_ context.Context, name string) (*provider.Descriptor, error) {
-	return (&mockPooledGitPlugin{}).GetProviderDescriptor(context.Background(), name)
+func (g *genHCLPlugin) GetProviderDescriptor(_ context.Context, name string) (*provider.Descriptor, error) {
+	return (&mockPooledHCLPlugin{}).GetProviderDescriptor(context.Background(), name)
 }
 
-func (g *genGitPlugin) ConfigureProvider(_ context.Context, _ string, _ plugin.ProviderConfig) error {
+func (g *genHCLPlugin) ConfigureProvider(_ context.Context, _ string, _ plugin.ProviderConfig) error {
 	return nil
 }
 
-func (g *genGitPlugin) ExecuteProvider(_ context.Context, _ string, _ map[string]any) (*provider.Output, error) {
+func (g *genHCLPlugin) ExecuteProvider(_ context.Context, _ string, _ map[string]any) (*provider.Output, error) {
 	return &provider.Output{Data: map[string]any{"gen": g.gen}}, nil
 }
 
-func (g *genGitPlugin) ExecuteProviderStream(_ context.Context, _ string, _ map[string]any, _ func(plugin.StreamChunk)) error {
+func (g *genHCLPlugin) ExecuteProviderStream(_ context.Context, _ string, _ map[string]any, _ func(plugin.StreamChunk)) error {
 	return plugin.ErrStreamingNotSupported
 }
 
-func (g *genGitPlugin) DescribeWhatIf(_ context.Context, name string, _ map[string]any) (string, error) {
+func (g *genHCLPlugin) DescribeWhatIf(_ context.Context, name string, _ map[string]any) (string, error) {
 	return "Would execute " + name, nil
 }
 
-func (g *genGitPlugin) ExtractDependencies(_ context.Context, _ string, _ map[string]any) ([]string, error) {
+func (g *genHCLPlugin) ExtractDependencies(_ context.Context, _ string, _ map[string]any) ([]string, error) {
 	return nil, nil
 }
 
-func (g *genGitPlugin) StopProvider(_ context.Context, _ string) error {
+func (g *genHCLPlugin) StopProvider(_ context.Context, _ string) error {
 	return nil
 }
 
@@ -1899,7 +1900,7 @@ func (r *replacingAcquirePool) OwnsProviderInstance(p provider.Provider) (soluti
 func (r *replacingAcquirePool) RequiresCatalogBinding() bool { return true }
 
 func (r *replacingAcquirePool) EnsureAndAcquire(_ context.Context, deps []solution.PluginDependency) (*plugin.Acquisition, error) {
-	_ = r.compReg.UnregisterExternal("git", r.ver, provider.WithCatalogName(official.CatalogName))
+	_ = r.compReg.UnregisterExternal("hcl", r.ver, provider.WithCatalogName(official.CatalogName))
 	if err := r.compReg.RegisterExternal(r.fresh,
 		provider.WithCatalogName(official.CatalogName),
 		provider.WithRegistrationVersion(r.ver),
@@ -1910,3 +1911,90 @@ func (r *replacingAcquirePool) EnsureAndAcquire(_ context.Context, deps []soluti
 }
 
 func (r *replacingAcquirePool) Shutdown() {}
+
+func TestSolutionRun_APIModeGitProviderSandboxed(t *testing.T) {
+	t.Parallel()
+
+	reg := provider.NewRegistry()
+	require.NoError(t, reg.Register(gitprovider.New()))
+
+	outsideDir := t.TempDir()
+
+	makeAPI := func(t *testing.T, solYAML string) humatest.TestAPI {
+		t.Helper()
+		var sol solution.Solution
+		require.NoError(t, sol.UnmarshalFromBytes([]byte(solYAML)))
+		hctx := api.NewHandlerContext(&config.Config{}, reg, nil, logr.Discard(), nil, time.Now())
+		hctx.CompositeRegistry = provider.NewCompositeRegistryFromBase(reg)
+		hctx.NewSolutionLoader = (&recordingLoader{ms: &load.MaterializedSolution{Solution: &sol}}).factory()
+		_, testAPI := humatest.New(t)
+		RegisterSolutionEndpoints(testAPI, hctx, "/v1")
+		return testAPI
+	}
+
+	// 1. Dry-run inside staged sandbox succeeds via /v1/solutions/dryrun.
+	okAPI := makeAPI(t, `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: api-git-dryrun
+  version: 1.0.0
+spec:
+  resolvers:
+    info:
+      resolve:
+        with:
+          - provider: git
+            inputs:
+              operation: status
+              path: .
+`)
+	apiCtx := provider.WithWorkingDirectory(runmode.WithMode(context.Background(), runmode.API), outsideDir)
+	okResp := okAPI.PostCtx(apiCtx, "/v1/solutions/dryrun", map[string]any{
+		"path": "https://example.com/solution.yaml",
+	})
+	require.Equal(t, http.StatusOK, okResp.Code, okResp.Body.String())
+
+	// 2. Escaping path in API mode is rejected by sandbox containment.
+	escapeAPI := makeAPI(t, `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: api-git-escape
+  version: 1.0.0
+spec:
+  resolvers:
+    info:
+      resolve:
+        with:
+          - provider: git
+            inputs:
+              operation: status
+              path: ../outside
+`)
+	escResp := escapeAPI.PostCtx(apiCtx, "/v1/solutions/run", map[string]any{
+		"path": "https://example.com/solution.yaml",
+	})
+	assert.NotEqual(t, http.StatusOK, escResp.Code)
+	assert.Contains(t, escResp.Body.String(), "resolver execution failed")
+
+	// 3. Cloning from a host path outside the staged sandbox is rejected.
+	cloneEscapeAPI := makeAPI(t, fmt.Sprintf(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: api-git-clone-escape
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      cloned:
+        provider: git
+        inputs:
+          operation: clone
+          repository: %q
+          path: cloned
+`, outsideDir))
+	cloneResp := cloneEscapeAPI.PostCtx(apiCtx, "/v1/solutions/run", map[string]any{
+		"path": "https://example.com/solution.yaml",
+	})
+	assert.Equal(t, http.StatusInternalServerError, cloneResp.Code)
+	assert.Contains(t, cloneResp.Body.String(), "action execution failed")
+}

@@ -190,7 +190,7 @@ func TestHandleListProviders(t *testing.T) {
 
 		officialReg := official.NewRegistryFrom([]official.Provider{
 			{Name: "exec", DefaultVersion: "latest"},
-			{Name: "git", DefaultVersion: "latest"},
+			{Name: "hcl", DefaultVersion: "latest"},
 		})
 		ctx := official.WithRegistry(context.Background(), officialReg)
 
@@ -218,17 +218,17 @@ func TestHandleListProviders(t *testing.T) {
 
 		// Should have built-ins plus official providers
 		foundExec := false
-		foundGit := false
+		foundHCL := false
 		for _, item := range items {
 			if item.Name == "exec" && item.Source == "official" {
 				foundExec = true
 			}
-			if item.Name == "git" && item.Source == "official" {
-				foundGit = true
+			if item.Name == "hcl" && item.Source == "official" {
+				foundHCL = true
 			}
 		}
 		assert.True(t, foundExec, "expected official 'exec' provider in output")
-		assert.True(t, foundGit, "expected official 'git' provider in output")
+		assert.True(t, foundHCL, "expected official 'hcl' provider in output")
 	})
 
 	t.Run("list_providers documents provider hierarchy and preserves exec fallback description over generic cache", func(t *testing.T) {
@@ -2132,7 +2132,8 @@ func TestHandleListProviders_DedupSourceAndCapabilityFilter(t *testing.T) {
 		assert.Equal(t, "official", sources["github"])
 		assert.Equal(t, 1, counts["exec"], "unloaded official provider exec should match action capability")
 		assert.Equal(t, "official", sources["exec"])
-		assert.Equal(t, 1, counts["git"], "unloaded official provider git should match action capability")
+		assert.Equal(t, 1, counts["git"], "built-in provider git should match action capability")
+		assert.Equal(t, "builtin", sources["git"])
 		assert.Zero(t, counts["env"], "built-in provider env does not support action")
 		assert.Zero(t, counts["identity"], "official provider identity does not support action")
 		assert.Zero(t, counts["hcl"], "official provider hcl does not support action")

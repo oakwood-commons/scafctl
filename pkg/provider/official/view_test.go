@@ -32,7 +32,7 @@ func TestView_Lookup(t *testing.T) {
 		wantName  string
 	}{
 		{name: "zero view uses default set", view: View{}, lookup: "exec", wantAvail: Available, wantName: "exec"},
-		{name: "nil registry uses default set", view: NewView(nil, nil), lookup: "git", wantAvail: Available, wantName: "git"},
+		{name: "nil registry uses default set", view: NewView(nil, nil), lookup: "hcl", wantAvail: Available, wantName: "hcl"},
 		{name: "not official", view: NewView(nil, nil), lookup: "my-tool", wantAvail: NotOfficial},
 		{name: "custom registry replaces default", view: NewView(custom, nil), lookup: "exec", wantAvail: NotOfficial},
 		{name: "custom registry entry", view: NewView(custom, nil), lookup: "acme", wantAvail: Available, wantName: "acme"},
@@ -141,8 +141,8 @@ func TestView_Resolve(t *testing.T) {
 			wantDep: solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider, Version: "latest", Catalog: CatalogName},
 		},
 		{
-			name: "zero view", view: View{}, lookup: "git",
-			wantDep: solution.PluginDependency{Name: "git", Kind: solution.PluginKindProvider, Version: "latest", Catalog: CatalogName},
+			name: "zero view", view: View{}, lookup: "hcl",
+			wantDep: solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider, Version: "latest", Catalog: CatalogName},
 		},
 		{
 			name: "custom registry entry", view: NewView(custom, nil), lookup: "acme",

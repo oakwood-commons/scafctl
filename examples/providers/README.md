@@ -4,8 +4,8 @@ Full solution examples demonstrating each provider. Every file is a valid, self-
 
 Providers are split into two categories:
 
-- **Built-in**: Compiled into scafctl (cel, debug, directory, env, file, go-template, http, message, metadata, parameter, secret, sleep, solution, state, static, validation)
-- **Official**: Auto-fetched as plugins from the OCI catalog on first use (cosign, exec, git, github, hcl, identity, kubeconfig, oci)
+- **Built-in**: Compiled into scafctl (cel, debug, directory, env, file, git, go-template, http, message, metadata, parameter, secret, sleep, solution, state, static, validation)
+- **Official**: Auto-fetched as plugins from the OCI catalog on first use (cosign, exec, github, hcl, identity, kubeconfig, oci)
 
 Official provider examples include `bundle.plugins` declarations for reproducibility. Auto-fetch handles resolution transparently, but explicit declarations pin versions and make dependencies visible.
 

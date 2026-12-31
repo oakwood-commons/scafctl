@@ -26,9 +26,6 @@ bundle:
     - name: directory
       kind: provider
       version: latest
-    - name: git
-      kind: provider
-      version: latest
 spec:
   # ============================================================================
   # RESOLVERS: Data gathering, transformation, and validation

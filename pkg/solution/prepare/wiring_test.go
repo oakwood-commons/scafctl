@@ -184,7 +184,7 @@ func TestBuildPluginFetcherWithConfig_WarningAndStrictChainMode(t *testing.T) {
 
 	deps := []solution.PluginDependency{
 		{Name: "exec", Kind: solution.PluginKindProvider},
-		{Name: "git", Kind: solution.PluginKindProvider},
+		{Name: "hcl", Kind: solution.PluginKindProvider},
 	}
 
 	// Default (best-effort) emits warning to stderr safely across concurrent resolves, leaving stdout untouched.

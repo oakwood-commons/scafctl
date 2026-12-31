@@ -1126,7 +1126,7 @@ func TestRunInstall_MultiHandlerSharedArtifact_DoesNotCopySiblingMetadata(t *tes
 }
 
 func TestRunInstall_OfficialFlagAndBuiltinSkipping(t *testing.T) {
-	t.Run("official dry-run JSON includes 8 providers and 4 auth handlers", func(t *testing.T) {
+	t.Run("official dry-run JSON includes 7 providers and 4 auth handlers", func(t *testing.T) {
 		var outBuf, errBuf bytes.Buffer
 		ioStreams := terminal.NewIOStreams(nil, &outBuf, &errBuf, false)
 		cliParams := settings.NewCliParams()
@@ -1147,8 +1147,8 @@ func TestRunInstall_OfficialFlagAndBuiltinSkipping(t *testing.T) {
 		var env InstallResult
 		require.NoError(t, json.Unmarshal(outBuf.Bytes(), &env))
 		assert.True(t, env.DryRun)
-		assert.Equal(t, 12, env.Count)
-		assert.Len(t, env.Plugins, 12)
+		assert.Equal(t, 11, env.Count)
+		assert.Len(t, env.Plugins, 11)
 	})
 
 	t.Run("official kind filter and mutual exclusivity", func(t *testing.T) {
@@ -1171,7 +1171,7 @@ func TestRunInstall_OfficialFlagAndBuiltinSkipping(t *testing.T) {
 		require.NoError(t, runInstall(ctx, opts, nil))
 		var env InstallResult
 		require.NoError(t, json.Unmarshal(outBuf.Bytes(), &env))
-		assert.Equal(t, 8, env.Count)
+		assert.Equal(t, 7, env.Count)
 
 		// Positional args + --official fails with InvalidInput.
 		err := runInstall(ctx, &InstallOptions{CliParams: cliParams, IOStreams: ioStreams, Official: true}, []string{"exec"})

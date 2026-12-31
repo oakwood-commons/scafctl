@@ -15,6 +15,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/directoryprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/envprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/fileprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/gitprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/gotmplprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/httpprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/messageprovider"
@@ -64,6 +65,7 @@ func registerAllToRegistry(ctx context.Context, reg *provider.Registry) error {
 		metadataprovider.New(),
 		sleepprovider.New(),
 		directoryprovider.New(),
+		gitprovider.New(),
 		secretprovider.New(),
 		// solution provider is registered bare (no runtime deps). At execution
 		// time, callers inject a loader and registry via context (preferred) or
@@ -110,6 +112,7 @@ func ProviderNames() []string {
 		"metadata",
 		"sleep",
 		"directory",
+		"git",
 		"secret",
 		"solution",
 	}

@@ -21,7 +21,7 @@ func TestAttachAPIChildRuntimePolicy_DeniesAndEnforcesAllowlist(t *testing.T) {
 
 	deny := plugin.NewDenyPolicy(plugin.DeniedPlugin("official/exec"))
 	assert.True(t, IsProviderDenied(deny, "exec", official.CatalogName))
-	assert.False(t, IsProviderDenied(deny, "git", official.CatalogName))
+	assert.False(t, IsProviderDenied(deny, "hcl", official.CatalogName))
 
 	filtered := FilterOfficialProvidersForPolicy(official.NewRegistry(), deny)
 	_, hasExec := filtered.Get("exec")
@@ -30,7 +30,7 @@ func TestAttachAPIChildRuntimePolicy_DeniesAndEnforcesAllowlist(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.APIServer.Plugins.AllowExternal = true
 	cfg.APIServer.Plugins.AllowedCatalogs = []string{"official"}
-	cfg.APIServer.Plugins.AllowedPlugins = []string{"official/git"}
+	cfg.APIServer.Plugins.AllowedPlugins = []string{"official/hcl"}
 
 	ctx, release := AttachAPIChildRuntimePolicy(runmode.WithMode(context.Background(), runmode.API), APIChildPolicyOptions{
 		Config:     cfg,
@@ -46,7 +46,7 @@ func TestAttachAPIChildRuntimePolicy_DeniesAndEnforcesAllowlist(t *testing.T) {
 	err := pol.CheckDependency(solution.PluginDependency{Name: "exec", Kind: solution.PluginKindProvider}, true)
 	require.ErrorIs(t, err, plugin.ErrPluginDenied)
 
-	err = pol.CheckDependency(solution.PluginDependency{Name: "git", Kind: solution.PluginKindProvider}, false)
+	err = pol.CheckDependency(solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider}, false)
 	require.NoError(t, err)
 
 	err = pol.CheckDependency(solution.PluginDependency{Name: "other/git", Kind: solution.PluginKindProvider}, false)

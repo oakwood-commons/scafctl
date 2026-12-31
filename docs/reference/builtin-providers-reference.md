@@ -9,9 +9,9 @@ weight: 20
 
 Auto-generated offline schemas for all compiled-in providers (`pkg/provider/builtin`) alongside the official plugin provider and auth handler catalog manifests (`pkg/provider/official`, `pkg/auth/official`).
 
-For narrative guides, usage patterns, and detailed examples for the 8 official plugin providers, see [Provider Reference](provider-reference.md). For quick output field lookups, see [Provider Output Shapes](provider-output-shapes.md).
+For narrative guides, usage patterns, and detailed examples for the 7 official plugin providers, see [Provider Reference](provider-reference.md). For quick output field lookups, see [Provider Output Shapes](provider-output-shapes.md).
 
-## Built-In Providers (16)
+## Built-In Providers (17)
 
 Built-in providers are compiled into the `scafctl` binary and require zero network calls or plugin downloads.
 
@@ -22,6 +22,7 @@ Built-in providers are compiled into the `scafctl` binary and require zero netwo
 | [`directory`](#directory) | `1.0.0` | filesystem | `from`, `action` | Provider for directory operations: listing contents with filtering, creating, removing, copying, and moving directories |
 | [`env`](#env) | `1.0.0` | system | `from` | Provider for reading and setting environment variables |
 | [`file`](#file) | `1.0.0` | filesystem | `from`, `action`, `transform`, `state` | Provider for filesystem operations (read, write, merge, exists, delete) |
+| [`git`](#git) | `1.0.0` | vcs | `action`, `from` | Performs Git version control operations on local and remote repositories using the local git executable |
 | [`go-template`](#go-template) | `2.0.0` | data | `transform`, `action` | Transform and render data using Go text/template syntax with resolver data from context. Supports single template rendering (operation: render) and batch directory tree rendering (operation: render-tree). |
 | [`http`](#http) | `1.0.0` | network | `from`, `action`, `transform`, `state` | Makes HTTP/HTTPS requests to APIs and web services |
 | [`message`](#message) | `2.0.0` | utility | `action` | Outputs styled terminal messages or renders structured data using kvx during solution execution. Text mode supports message types (success, warning, error, info, debug, plain) with custom formatting. Data mode renders arrays and objects as tables, lists, trees, mermaid diagrams, or rich card-list/detail views via kvx DisplaySchema. Respects --quiet and --no-color flags. |
@@ -34,7 +35,7 @@ Built-in providers are compiled into the `scafctl` binary and require zero netwo
 | [`static`](#static) | `1.0.0` | Core | `from`, `transform`, `action` | Returns a static value without performing any operations. Useful for constants, defaults, and testing. |
 | [`validation`](#validation) | `1.0.0` | validation | `validation`, `transform` | Provider for validation using regex patterns (match/notMatch) and CEL expressions |
 
-## Official Plugin Providers Catalog (8)
+## Official Plugin Providers Catalog (7)
 
 Official plugin providers are distributed via `ghcr.io/oakwood-commons/providers/<name>` and resolved automatically on first use. Inspect live schemas once cached via `scafctl get provider <name>`.
 
@@ -42,7 +43,6 @@ Official plugin providers are distributed via `ghcr.io/oakwood-commons/providers
 |----------|-----------------|--------------|--------------|-------------|
 | [`cosign`](provider-reference.md#cosign) | `latest` | `action` | -- | Sign OCI artifacts using Sigstore/Cosign without external binaries |
 | [`exec`](provider-reference.md#exec) | `latest` | `action`, `from`, `transform` | -- | Fallback provider to execute external CLI commands without a dedicated provider (prefer http, git, github, directory, file, env, metadata, oci, or cosign first; disabled by default on the API server) |
-| [`git`](provider-reference.md#git) | `latest` | `action`, `from` | -- | Query Git repository information (branches, tags, commits, status) |
 | [`github`](provider-reference.md#github) | `latest` | `from`, `transform`, `action`, `state` | `github` | Interact with the GitHub API (repos, issues, PRs, releases, and more) |
 | [`hcl`](provider-reference.md#hcl) | `latest` | `from`, `transform` | -- | Parse and evaluate HCL/Terraform configuration files |
 | [`identity`](provider-reference.md#identity) | `latest` | `from` | -- | Retrieve authenticated identity claims and token metadata |
@@ -684,6 +684,215 @@ inputs:
     # build outputs
     dist/
     out/
+```
+
+### `git`
+
+Performs Git version control operations on local and remote repositories using the local git executable
+
+- **Version:** `1.0.0` (`v1`)
+- **Capabilities:** `action`, `from`
+- **Category:** vcs
+- **Sensitive Fields:** `password`
+- **Mutating Operations (disallowed in resolvers):** `add`, `checkout`, `clone`, `commit`, `pull`, `push`
+
+#### Inputs
+
+| Field | Type | Required | Default | Constraints | Description |
+|-------|------|----------|---------|-------------|-------------|
+| `operation` | `string` | Yes | -- | enum: clone, pull, status, add, commit, push, checkout, branch, log, tag, remote, diff, merge-check; maxLen: 50 | Git operation to perform |
+| `base` | `string` | No | -- | maxLen: 250 | Base Git revision or branch ref (optional for diff; required for merge-check) |
+| `branch` | `string` | No | -- | maxLen: 200 | Branch name |
+| `depth` | `integer` | No | -- | max: 10000 | Clone depth for shallow clone |
+| `files` | `array` | No | -- | maxItems: 100 | Files to add |
+| `force` | `boolean` | No | `false` | -- | Force the operation |
+| `head` | `string` | No | -- | maxLen: 250 | Head Git revision or branch ref (defaults to HEAD when omitted) |
+| `message` | `string` | No | -- | maxLen: 1000 | Commit message |
+| `password` | `string` | No | -- | maxLen: 500 | Password or token for authentication |
+| `path` | `string` | No | -- | maxLen: 500 | Local path for repository (defaults to "." for remote, diff, and merge-check) |
+| `remote` | `string` | No | `origin` | maxLen: 100 | Remote name |
+| `repository` | `string` | No | -- | maxLen: 1000 | Repository URL for clone operation |
+| `tag` | `string` | No | -- | maxLen: 200 | Tag name |
+| `three_dot` | `boolean` | No | `true` | -- | Compare against merge-base (base...head) instead of direct two-dot diff (base..head) when base is set |
+| `username` | `string` | No | -- | maxLen: 200 | Username for authentication |
+
+#### Output Schemas
+
+**Capability `action`:**
+
+| Field | Type | Required | Default | Constraints | Description |
+|-------|------|----------|---------|-------------|-------------|
+| `branches` | `array` | No | -- | -- | Local branch names (branch operation) |
+| `branches[]` | `string` | -- | -- | -- | Local branch name |
+| `changedFiles` | `integer` | No | -- | -- | Total number of changed files (diff operation) |
+| `clean` | `boolean` | No | -- | -- | Whether the 3-way merge succeeded without conflicts (merge-check operation) |
+| `conflictedFiles` | `array` | No | -- | -- | Sorted list of conflicted file paths when clean is false (merge-check operation) |
+| `conflictedFiles[]` | `string` | -- | -- | -- | Conflicted file path |
+| `currentBranch` | `string` | No | -- | -- | Checked-out local branch name, or empty string when HEAD is detached (branch operation) |
+| `detached` | `boolean` | No | -- | -- | Whether HEAD is detached (branch operation) |
+| `error` | `string` | No | -- | -- | Error message if operation failed |
+| `files` | `array` | No | -- | -- | Per-file change statistics (diff operation) |
+| `files[].additions` | `integer` | Yes | -- | -- | Number of added lines (0 for binary files) |
+| `files[].binary` | `boolean` | Yes | -- | -- | Whether the file was treated as binary by git diff |
+| `files[].deletions` | `integer` | Yes | -- | -- | Number of deleted lines (0 for binary files) |
+| `files[].path` | `string` | Yes | -- | -- | File path relative to repository root |
+| `files[].oldPath` | `string` | No | -- | -- | Previous file path when the file was renamed or copied |
+| `operation` | `string` | No | -- | -- | The operation that was performed |
+| `output` | `string` | No | -- | -- | Command output |
+| `path` | `string` | No | -- | -- | Repository path used |
+| `success` | `boolean` | No | -- | -- | Whether the operation succeeded |
+| `totalAdditions` | `integer` | No | -- | -- | Total added lines across non-binary files (diff operation) |
+| `totalDeletions` | `integer` | No | -- | -- | Total deleted lines across non-binary files (diff operation) |
+| `treeOid` | `string` | No | -- | -- | Resulting merged tree object ID when clean is true (merge-check operation) |
+
+**Capability `from`:**
+
+| Field | Type | Required | Default | Constraints | Description |
+|-------|------|----------|---------|-------------|-------------|
+| `branches` | `array` | No | -- | -- | Local branch names (branch operation) |
+| `branches[]` | `string` | -- | -- | -- | Local branch name |
+| `changedFiles` | `integer` | No | -- | -- | Total number of changed files (diff operation) |
+| `clean` | `boolean` | No | -- | -- | Whether the 3-way merge succeeded without conflicts (merge-check operation) |
+| `conflictedFiles` | `array` | No | -- | -- | Sorted list of conflicted file paths when clean is false (merge-check operation) |
+| `conflictedFiles[]` | `string` | -- | -- | -- | Conflicted file path |
+| `currentBranch` | `string` | No | -- | -- | Checked-out local branch name, or empty string when HEAD is detached (branch operation) |
+| `detached` | `boolean` | No | -- | -- | Whether HEAD is detached (branch operation) |
+| `error` | `string` | No | -- | -- | Error message if operation failed |
+| `files` | `array` | No | -- | -- | Per-file change statistics (diff operation) |
+| `files[].additions` | `integer` | Yes | -- | -- | Number of added lines (0 for binary files) |
+| `files[].binary` | `boolean` | Yes | -- | -- | Whether the file was treated as binary by git diff |
+| `files[].deletions` | `integer` | Yes | -- | -- | Number of deleted lines (0 for binary files) |
+| `files[].path` | `string` | Yes | -- | -- | File path relative to repository root |
+| `files[].oldPath` | `string` | No | -- | -- | Previous file path when the file was renamed or copied |
+| `host` | `string` | No | -- | -- | Remote host without userinfo or port (remote operation) |
+| `httpUrl` | `string` | No | -- | -- | Canonical HTTPS URL (remote operation) |
+| `operation` | `string` | No | -- | -- | The operation that was performed |
+| `org` | `string` | No | -- | -- | Owner, group, or namespace (remote operation) |
+| `output` | `string` | No | -- | -- | Command output |
+| `path` | `string` | No | -- | -- | Repository path used |
+| `repo` | `string` | No | -- | -- | Repository name without the .git suffix (remote operation) |
+| `sshUrl` | `string` | No | -- | -- | Canonical SSH URL (remote operation) |
+| `success` | `boolean` | No | -- | -- | Whether the operation succeeded |
+| `totalAdditions` | `integer` | No | -- | -- | Total added lines across non-binary files (diff operation) |
+| `totalDeletions` | `integer` | No | -- | -- | Total deleted lines across non-binary files (diff operation) |
+| `treeOid` | `string` | No | -- | -- | Resulting merged tree object ID when clean is true (merge-check operation) |
+| `url` | `string` | No | -- | -- | Raw remote URL (remote operation) |
+
+#### CLI Usage
+
+```shell
+scafctl run provider git operation=clone
+scafctl run provider git operation=clone --capability from
+scafctl run provider git @inputs.yaml
+```
+
+#### Examples
+
+**Clone repository** -- Clone a Git repository to a local path
+
+```yaml
+name: clone-repo
+provider: git
+inputs:
+  operation: clone
+  repository: "https://github.com/user/repo.git"
+  path: /tmp/repo
+```
+
+**Shallow clone** -- Clone only the latest commit for faster downloads
+
+```yaml
+name: shallow-clone
+provider: git
+inputs:
+  operation: clone
+  repository: "https://github.com/user/repo.git"
+  path: /tmp/repo
+  depth: 1
+```
+
+**Commit changes** -- Add files and commit changes to the repository
+
+```yaml
+name: commit-changes
+provider: git
+inputs:
+  operation: commit
+  path: /tmp/repo
+  message: "Update configuration files"
+  files:
+    - config.yaml
+    - settings.json
+```
+
+**Checkout branch** -- Switch to a different branch in the repository
+
+```yaml
+name: checkout-feature
+provider: git
+inputs:
+  operation: checkout
+  path: /tmp/repo
+  branch: feature-branch
+```
+
+**Push with authentication** -- Push changes to a remote repository with token authentication
+
+```yaml
+name: push-changes
+provider: git
+inputs:
+  operation: push
+  path: /tmp/repo
+  remote: origin
+  branch: main
+  username: user
+  password: ghp_secrettoken123
+```
+
+**Read remote metadata** -- Resolve a repository's remote URL into structured host, org, and repo fields
+
+```yaml
+name: read-remote
+provider: git
+inputs:
+  operation: remote
+  path: .
+  remote: origin
+```
+
+**Inspect branches** -- Read the checked-out branch, detached HEAD state, and local branch names
+
+```yaml
+name: inspect-branches
+provider: git
+inputs:
+  operation: branch
+  path: .
+```
+
+**Diff changes between refs** -- Read per-file line additions, deletions, binary status, and totals between two Git refs
+
+```yaml
+name: diff-changes
+provider: git
+inputs:
+  operation: diff
+  path: .
+  base: HEAD~1
+  head: HEAD
+```
+
+**Check 3-way merge conflicts** -- Verify whether a branch merges cleanly into a base ref without modifying the working tree
+
+```yaml
+name: check-merge
+provider: git
+inputs:
+  operation: merge-check
+  path: .
+  base: origin/main
+  head: HEAD
 ```
 
 ### `go-template`
