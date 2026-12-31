@@ -17,6 +17,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/fingerprint"
 	"github.com/oakwood-commons/scafctl/pkg/gotmpl"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/ociprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/schemahelper"
 	"github.com/oakwood-commons/scafctl/pkg/redact"
 	"github.com/oakwood-commons/scafctl/pkg/spec"
@@ -857,4 +858,11 @@ func TestBuildGraph_DeferredWorkflowEnvRecordedInDeferredInputs(t *testing.T) {
 		"WORK_DIR":   "/repo/work",
 		"CUSTOM_DIR": "/explicit",
 	}, capturedInputs["env"])
+}
+
+func TestDescriptorAcceptsWorkflowEnv_BuiltinOCIExcluded(t *testing.T) {
+	t.Parallel()
+
+	assert.False(t, DescriptorAcceptsWorkflowEnv(ociprovider.New().Descriptor()),
+		"oci inputs.env configures container image Config.Env and must not inherit workflow.env")
 }

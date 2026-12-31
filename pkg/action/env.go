@@ -31,7 +31,6 @@ var knownNonExecOfficialProviders = map[string]bool{
 	"github":     true,
 	"hcl":        true,
 	"kubeconfig": true,
-	"oci":        true,
 }
 
 // ValidateEnvVarName checks that name is a valid environment variable identifier.
@@ -83,6 +82,9 @@ func SchemaAcceptsWorkflowEnv(s *jsonschema.Schema) bool {
 // property whose schema accepts an object/map value.
 func DescriptorAcceptsWorkflowEnv(desc *provider.Descriptor) bool {
 	if desc == nil || desc.Schema == nil || len(desc.Schema.Properties) == 0 {
+		return false
+	}
+	if desc.Name == "oci" {
 		return false
 	}
 	envProp, ok := desc.Schema.Properties["env"]

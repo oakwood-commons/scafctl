@@ -163,12 +163,12 @@ func TestEffective(t *testing.T) {
 		},
 		{
 			name: "declared entries come first then implicit sorted",
-			sol:  solWith([]string{"oci", "hcl", "aws"}, providerDep("aws", "^1.0.0", corp)),
+			sol:  solWith([]string{"kubeconfig", "hcl", "aws"}, providerDep("aws", "^1.0.0", corp)),
 			reg:  reg,
 			want: []Dep{
 				{PluginDependency: providerDep("aws", "^1.0.0", corp)},
 				implicit("hcl", "latest"),
-				implicit("oci", "latest"),
+				implicit("kubeconfig", "latest"),
 			},
 		},
 		{
@@ -266,14 +266,14 @@ func TestEffective(t *testing.T) {
 		},
 		{
 			name: "multiple failures are joined and valid deps returned",
-			sol: solWith([]string{"aws", "github", "gcp", "oci"},
+			sol: solWith([]string{"aws", "github", "gcp", "cosign"},
 				chainDep("gcp"),
-				providerDep("oci", "latest", nil)),
+				providerDep("cosign", "latest", nil)),
 			reg:      reg,
 			disabled: true,
 			want: []Dep{
 				{PluginDependency: chainDep("gcp")},
-				{PluginDependency: providerDep("oci", "latest", nil)},
+				{PluginDependency: providerDep("cosign", "latest", nil)},
 			},
 			wantErr: []error{ErrUndeclaredProvider, ErrOfficialCatalogDisabled},
 		},
@@ -472,7 +472,7 @@ func TestClassifier_Classify(t *testing.T) {
 	t.Parallel()
 	reg := official.NewRegistry()
 	sol := solWith(nil, providerDep("hcl", "latest", nil), providerDep("aws", "latest", nil),
-		solution.PluginDependency{Name: "oci", Kind: solution.PluginKindAuthHandler, Version: "latest"})
+		solution.PluginDependency{Name: "cosign", Kind: solution.PluginKindAuthHandler, Version: "latest"})
 
 	tests := []struct {
 		name         string
@@ -487,7 +487,7 @@ func TestClassifier_Classify(t *testing.T) {
 		{name: "declared official", off: official.NewView(reg, nil), lookup: "hcl", strict: true, want: KindDeclared, wantOfficial: "hcl"},
 		{name: "declared official with providers disabled", off: view(reg, true, true), lookup: "hcl", want: KindDeclared, wantOfficial: "hcl"},
 		{name: "declared non-official", off: official.NewView(reg, nil), lookup: "aws", want: KindDeclared},
-		{name: "auth handler entry is not a provider declaration", off: official.NewView(reg, nil), lookup: "oci", want: KindImplicit, wantOfficial: "oci"},
+		{name: "auth handler entry is not a provider declaration", off: official.NewView(reg, nil), lookup: "cosign", want: KindImplicit, wantOfficial: "cosign"},
 		{name: "no official names makes names unknown", off: official.None(), lookup: "github", want: KindUnknown},
 		{name: "zero view is the default list", off: official.View{}, lookup: "github", want: KindImplicit, wantOfficial: "github"},
 		{name: "non-official is unknown", off: official.NewView(reg, nil), lookup: "gcp", want: KindUnknown},

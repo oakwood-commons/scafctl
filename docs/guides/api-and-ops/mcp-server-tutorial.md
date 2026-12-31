@@ -359,10 +359,11 @@ Here are the available solution providers:
 | identity    | builtin  | security    | from               |
 | kubeconfig  | official |             |                    |
 | metadata    | builtin  | core        | from               |
+| oci         | builtin  | container   | from, action       |
 | secret      | builtin  | security    | from               |
 | sleep       | builtin  | control     | from, transform, validation, authentication, action |
 
-24 providers available (19 built-in, 5 official). Use `get_provider_schema`
+24 providers available (20 built-in, 4 official). Use `get_provider_schema`
 with a specific provider name to see its full input schema and examples.
 Official providers are auto-fetched from the OCI catalog on first use.
 ~~~

@@ -9,9 +9,9 @@ weight: 20
 
 Auto-generated offline schemas for all compiled-in providers (`pkg/provider/builtin`) alongside the official plugin provider and auth handler catalog manifests (`pkg/provider/official`, `pkg/auth/official`).
 
-For narrative guides, usage patterns, and detailed examples for the 5 official plugin providers, see [Provider Reference](provider-reference.md). For quick output field lookups, see [Provider Output Shapes](provider-output-shapes.md).
+For narrative guides, usage patterns, and detailed examples for the 4 official plugin providers, see [Provider Reference](provider-reference.md). For quick output field lookups, see [Provider Output Shapes](provider-output-shapes.md).
 
-## Built-In Providers (19)
+## Built-In Providers (20)
 
 Built-in providers are compiled into the `scafctl` binary and require zero network calls or plugin downloads.
 
@@ -29,6 +29,7 @@ Built-in providers are compiled into the `scafctl` binary and require zero netwo
 | [`identity`](#identity) | `1.0.0` | security | `from` | Provides authentication identity information (claims, status, identity type) from auth handlers without exposing tokens or secrets |
 | [`message`](#message) | `2.0.0` | utility | `action` | Outputs styled terminal messages or renders structured data using kvx during solution execution. Text mode supports message types (success, warning, error, info, debug, plain) with custom formatting. Data mode renders arrays and objects as tables, lists, trees, mermaid diagrams, or rich card-list/detail views via kvx DisplaySchema. Respects --quiet and --no-color flags. |
 | [`metadata`](#metadata) | `3.2.0` | Core | `from` | Returns runtime metadata about the scafctl process and the currently-executing solution. Provides the scafctl version, CLI arguments, working directory, entrypoint type (cli/api), command path, solution metadata, and platform information (os, arch), and the user's default shell. Requires no inputs. |
+| [`oci`](#oci) | `1.0.0` | container | `from`, `action` | Daemonless OCI image and artifact operations using go-containerregistry |
 | [`parameter`](#parameter) | `1.0.0` | system | `from` | Provider for accessing CLI parameters passed via -r/--resolver flags |
 | [`secret`](#secret) | `1.0.0` | security | `from` | Retrieves encrypted secrets from the scafctl secrets store |
 | [`sleep`](#sleep) | `1.0.0` | Utility | `from`, `transform`, `validation`, `authentication`, `action` | Provides sleep/delay functionality for workflow control. Useful for rate limiting, waiting for external systems, or pacing workflow execution. |
@@ -37,7 +38,7 @@ Built-in providers are compiled into the `scafctl` binary and require zero netwo
 | [`static`](#static) | `1.0.0` | Core | `from`, `transform`, `action` | Returns a static value without performing any operations. Useful for constants, defaults, and testing. |
 | [`validation`](#validation) | `1.0.0` | validation | `validation`, `transform` | Provider for validation using regex patterns (match/notMatch) and CEL expressions |
 
-## Official Plugin Providers Catalog (5)
+## Official Plugin Providers Catalog (4)
 
 Official plugin providers are distributed via `ghcr.io/oakwood-commons/providers/<name>` and resolved automatically on first use. Inspect live schemas once cached via `scafctl get provider <name>`.
 
@@ -47,7 +48,6 @@ Official plugin providers are distributed via `ghcr.io/oakwood-commons/providers
 | [`github`](provider-reference.md#github) | `latest` | `from`, `transform`, `action`, `state` | `github` | Interact with the GitHub API (repos, issues, PRs, releases, and more) |
 | [`hcl`](provider-reference.md#hcl) | `latest` | `from`, `transform` | -- | Parse and evaluate HCL/Terraform configuration files |
 | [`kubeconfig`](provider-reference.md#kubeconfig) | `latest` | `kubeconfig` | -- | Write and manage kubeconfig exec-credential entries and probe cluster auth |
-| [`oci`](provider-reference.md#oci) | `latest` | `from`, `action` | -- | Perform daemonless OCI image and artifact operations |
 
 ## Official Auth Handlers Catalog (4)
 
@@ -1951,6 +1951,170 @@ name: runtime-meta
 type: metadata
 from:
   inputs: {}
+```
+
+### `oci`
+
+Daemonless OCI image and artifact operations using go-containerregistry
+
+- **Version:** `1.0.0` (`v1`)
+- **Capabilities:** `from`, `action`
+- **Category:** container
+- **Sensitive Fields:** `password`
+- **Mutating Operations (disallowed in resolvers):** `append`, `copy`, `delete`, `export`, `flatten`, `index`, `mutate`, `pull`, `push`, `push-artifact`, `rebase`, `tag`
+
+#### Inputs
+
+| Field | Type | Required | Default | Constraints | Description |
+|-------|------|----------|---------|-------------|-------------|
+| `operation` | `string` | Yes | -- | enum: digest, manifest, config, ls, catalog, pull, push, push-artifact, copy, append, mutate, tag, index, validate, blob, export, flatten, rebase, delete | The operation to perform |
+| `annotations` | `any` | No | -- | -- | OCI annotations (manifest-level metadata, distinct from Docker labels). Accepts a map or comma-separated key=value string |
+| `artifact_layers` | `array` | No | -- | -- | Raw-file layers for push-artifact. Each blob is the file bytes verbatim (no tar, no gzip), so the descriptor digest equals the file's own sha256 |
+| `artifact_layers[].media_type` | `string` | Yes | -- | -- | Layer descriptor media type |
+| `artifact_layers[].path` | `string` | Yes | -- | -- | File whose raw bytes become the layer blob |
+| `artifact_layers[].annotations` | `object` | No | -- | -- | Per-layer descriptor annotations (e.g. org.opencontainers.image.title) |
+| `artifact_type` | `string` | No | -- | -- | Top-level OCI 1.1 artifactType (push-artifact operation, required) |
+| `cmd` | `any` | No | -- | -- | Container command (convenience; overrides config.cmd). Accepts a string or array of strings |
+| `config` | `object` | No | -- | -- | Image configuration mutations (alternative to convenience inputs) |
+| `config.cmd` | `array` | No | -- | -- | Image command |
+| `config.cmd[]` | `string` | -- | -- | -- | cmd element |
+| `config.entrypoint` | `array` | No | -- | -- | Image entrypoint |
+| `config.entrypoint[]` | `string` | -- | -- | -- | entrypoint element |
+| `config.env` | `array` | No | -- | -- | Environment variables |
+| `config.env[]` | `string` | -- | -- | -- | VAR=value |
+| `config.labels` | `object` | No | -- | -- | Image labels as key-value map |
+| `config.user` | `string` | No | -- | -- | User to run as |
+| `config.workdir` | `string` | No | -- | -- | Working directory |
+| `config_inline` | `string` | No | -- | -- | Inline content for the config blob (push-artifact operation; mutually exclusive with config_path). Defaults to the OCI empty config {} |
+| `config_media_type` | `string` | No | -- | -- | Media type of the config descriptor (push-artifact operation). Required when config_path or config_inline is set; otherwise defaults to the OCI empty config application/vnd.oci.empty.v1+json |
+| `config_path` | `string` | No | -- | -- | File whose raw bytes become the config blob (push-artifact operation; mutually exclusive with config_inline) |
+| `digest` | `string` | No | -- | -- | Blob digest to read (blob operation) |
+| `dst` | `string` | No | -- | -- | Destination image reference to push the result to (copy, mutate, append, flatten, rebase). Defaults to ref if omitted. Required when ref is "scratch". Ignored when output is set (local tarball) |
+| `entrypoint` | `any` | No | -- | -- | Container entrypoint (convenience; overrides config.entrypoint). Accepts a string or array of strings |
+| `env` | `any` | No | -- | -- | Environment variables (convenience; overrides config.env). Accepts array of VAR=value strings, a map, or a comma-separated string. Values containing literal commas must use array or map form |
+| `exposed_ports` | `array` | No | -- | -- | Expose container ports (mutate operation, e.g., ["8080/tcp", "443/tcp"]) |
+| `exposed_ports[]` | `string` | -- | -- | -- | port/protocol |
+| `force` | `boolean` | No | -- | -- | For copy: set to false as the inverse of skipIfExists (force=false means skip when the destination digest already matches) |
+| `labels` | `any` | No | -- | -- | Image labels (convenience; overrides config.labels). Accepts a map or comma-separated key=value string |
+| `layer_mode` | `any` | No | -- | -- | Unix permission bits to apply to every regular file in appended layers. Accepts an octal string ("0755") or integer (0755 in YAML becomes 493). Required when cross-compiling on Windows because Go's os.FileInfo does not set execute bits. When absent, source file permissions are preserved |
+| `layer_root` | `string` | No | -- | -- | Destination prefix path for appended layers inside the container (e.g., /usr/local/bin). Raw files and directories are placed under this path |
+| `layers` | `array` | No | -- | -- | Layer paths to append (files, directories, or tarballs); supported in append and mutate operations |
+| `layers[]` | `string` | -- | -- | -- | Layer file path |
+| `manifests` | `array` | No | -- | -- | List of per-platform images for the index operation |
+| `manifests[].ref` | `string` | Yes | -- | -- | Image reference to include in the index |
+| `manifests[].platform` | `string` | No | -- | -- | Platform in os/arch[/variant] format (auto-detected from image if omitted) |
+| `new_base` | `string` | No | -- | -- | New base image reference (rebase operation) |
+| `old_base` | `string` | No | -- | -- | Old base image reference (rebase operation) |
+| `output` | `string` | No | -- | -- | Write result to local tarball instead of pushing (append and mutate operations) |
+| `path` | `string` | No | -- | -- | Local file path for pull/push/export/blob operations |
+| `platform` | `string` | No | -- | -- | Target platform (os/arch[/variant]) for pull, append, and mutate on multi-arch images. For copy, selects a single arch from a multi-arch index; use "all" (the default) to copy the full index |
+| `preserveReferrers` | `boolean` | No | -- | -- | For copy: also mirror referrers (cosign signatures, attestations, SBOMs) attached to the source. Defaults to true |
+| `ref` | `string` | No | -- | -- | Image reference (e.g., ghcr.io/org/repo:tag). Use "scratch" for an empty base image in append/mutate operations |
+| `registry` | `string` | No | -- | -- | Registry hostname for catalog operation |
+| `repository` | `string` | No | -- | -- | Repository path for ls operation (e.g., ghcr.io/org/repo) |
+| `retry` | `any` | No | -- | -- | Retry tuning for registry operations (pull/push/copy). Accepts true to enable defaults, an integer attempt count, or a map {attempts: int, backoff: "1s", maxBackoff: "30s"}. Defaults retry 408/429/5xx responses |
+| `set_platform` | `string` | No | -- | -- | Set platform os/arch[/variant] on image config (mutate operation) |
+| `skipIfExists` | `boolean` | No | -- | -- | For copy: skip the write when the destination already holds the same content (digest compare). Makes repeated mirrors fast and cheap |
+| `src` | `string` | No | -- | -- | Source image reference for copy operations |
+| `tag` | `string` | No | -- | -- | New tag name for the tag operation only (retags an existing image). To set the push destination for mutate/append, use dst instead |
+| `user` | `string` | No | -- | -- | User to run as (convenience; overrides config.user) |
+| `workdir` | `string` | No | -- | -- | Working directory (convenience; overrides config.workdir) |
+
+#### Output Schemas
+
+**Capability `action`:**
+
+| Field | Type | Required | Default | Constraints | Description |
+|-------|------|----------|---------|-------------|-------------|
+| `artifactType` | `string` | No | -- | -- | Top-level OCI 1.1 artifactType (push-artifact operation) |
+| `config` | `string` | No | -- | -- | Raw image config JSON (config operation) |
+| `digest` | `string` | No | -- | -- | Image digest (sha256:...) |
+| `dst` | `string` | No | -- | -- | Destination image reference (copy operation) |
+| `error` | `string` | No | -- | -- | Validation error message (validate operation) |
+| `layerCount` | `integer` | No | -- | -- | Number of layers (validate operation) |
+| `layerDigests` | `array` | No | -- | -- | Raw layer blob digests in manifest order (push-artifact operation) |
+| `layerDigests[]` | `string` | -- | -- | -- | sha256:... |
+| `manifest` | `string` | No | -- | -- | Raw manifest JSON (manifest operation) |
+| `mediaType` | `string` | No | -- | -- | Manifest media type |
+| `path` | `string` | No | -- | -- | Local file path (pull/export/output operations) |
+| `ref` | `string` | No | -- | -- | Image reference |
+| `referrersCopied` | `integer` | No | -- | -- | Number of referrer manifests (signatures/attestations) mirrored (copy operation) |
+| `registry` | `string` | No | -- | -- | Registry hostname |
+| `repositories` | `array` | No | -- | -- | List of repositories (catalog operation) |
+| `repositories[]` | `string` | -- | -- | -- | repository |
+| `repository` | `string` | No | -- | -- | Repository name |
+| `size` | `integer` | No | -- | -- | Image size in bytes |
+| `skipped` | `boolean` | No | -- | -- | Whether the copy was skipped because the destination already matched (skipIfExists) |
+| `src` | `string` | No | -- | -- | Source image reference (copy operation) |
+| `success` | `boolean` | No | -- | -- | Whether the operation succeeded |
+| `tag` | `string` | No | -- | -- | Applied tag reference (tag operation) |
+| `tags` | `array` | No | -- | -- | List of tags (ls operation) |
+| `tags[]` | `string` | -- | -- | -- | tag |
+
+**Capability `from`:**
+
+| Field | Type | Required | Default | Constraints | Description |
+|-------|------|----------|---------|-------------|-------------|
+| `config` | `string` | No | -- | -- | Raw image config JSON (config operation) |
+| `digest` | `string` | No | -- | -- | Image digest (sha256:...) |
+| `error` | `string` | No | -- | -- | Validation error message (validate operation) |
+| `layerCount` | `integer` | No | -- | -- | Number of layers (validate operation) |
+| `manifest` | `string` | No | -- | -- | Raw manifest JSON (manifest operation) |
+| `mediaType` | `string` | No | -- | -- | Manifest media type |
+| `path` | `string` | No | -- | -- | Local file path (pull operation) |
+| `ref` | `string` | No | -- | -- | Image reference |
+| `registry` | `string` | No | -- | -- | Registry hostname |
+| `repositories` | `array` | No | -- | -- | List of repositories (catalog operation) |
+| `repositories[]` | `string` | -- | -- | -- | repository |
+| `repository` | `string` | No | -- | -- | Repository name |
+| `size` | `integer` | No | -- | -- | Image size in bytes |
+| `success` | `boolean` | No | -- | -- | Whether the operation succeeded |
+| `tags` | `array` | No | -- | -- | List of tags (ls operation) |
+| `tags[]` | `string` | -- | -- | -- | tag |
+
+#### CLI Usage
+
+```shell
+scafctl run provider oci operation=digest
+scafctl run provider oci operation=digest --capability action
+scafctl run provider oci @inputs.yaml
+```
+
+#### Examples
+
+**Get image digest** -- Resolve the SHA-256 digest of a remote OCI image
+
+```yaml
+name: image-digest
+provider: oci
+inputs:
+  operation: digest
+  ref: ghcr.io/myorg/myapp:latest
+```
+
+**Copy image across registries** -- Mirror an image or multi-arch index with referrer preservation
+
+```yaml
+name: mirror-image
+provider: oci
+inputs:
+  operation: copy
+  src: ghcr.io/myorg/myapp:v1
+  dst: registry.example.com/myorg/myapp:v1
+  skipIfExists: true
+```
+
+**Build image tarball from scratch** -- Create an OCI image tarball locally without a container daemon
+
+```yaml
+name: build-tarball
+provider: oci
+inputs:
+  operation: mutate
+  ref: scratch
+  entrypoint: ["/app"]
+  user: "1001"
+  output: ./app.tar
 ```
 
 ### `parameter`

@@ -20,7 +20,7 @@ metadata:
   version: 1.0.0
 bundle:
   plugins:
-    - name: oci
+    - name: cosign
       kind: provider
       defaults:
         token:

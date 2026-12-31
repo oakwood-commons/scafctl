@@ -32,7 +32,7 @@ func TestView_Lookup(t *testing.T) {
 		wantName  string
 	}{
 		{name: "zero view uses default set", view: View{}, lookup: "hcl", wantAvail: Available, wantName: "hcl"},
-		{name: "nil registry uses default set", view: NewView(nil, nil), lookup: "oci", wantAvail: Available, wantName: "oci"},
+		{name: "nil registry uses default set", view: NewView(nil, nil), lookup: "cosign", wantAvail: Available, wantName: "cosign"},
 		{name: "not official", view: NewView(nil, nil), lookup: "my-tool", wantAvail: NotOfficial},
 		{name: "custom registry replaces default", view: NewView(custom, nil), lookup: "hcl", wantAvail: NotOfficial},
 		{name: "custom registry entry", view: NewView(custom, nil), lookup: "acme", wantAvail: Available, wantName: "acme"},

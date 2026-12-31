@@ -232,6 +232,9 @@ bundle:
     - name: secret
       kind: provider
       version: latest
+    - name: oci
+      kind: provider
+      version: latest
     - name: sleep
       kind: provider
       version: latest
@@ -316,23 +319,23 @@ func TestBuiltinLocalProviders_PluginsInstallOfficialAndEmbedder(t *testing.T) {
 
 	env := isolatedCatalogEnv(t)
 
-	// Verify --official --dry-run plans 5 official external providers + 4 official auth handlers.
+	// Verify --official --dry-run plans official external providers + official auth handlers.
 	out, errOut, exitCode := runScafctlWithEnv(t, env, "plugins", "install", "--official", "--dry-run", "-o", "json")
 	require.Equal(t, 0, exitCode, "plugins install --official --dry-run failed: %s", errOut)
 
 	var res pluginscmd.InstallResult
 	require.NoError(t, json.Unmarshal([]byte(out), &res))
 	assert.True(t, res.DryRun)
-	assert.Equal(t, 9, res.Count)
+	assert.Equal(t, len(official.DefaultProviders())+len(authofficial.DefaultAuthHandlers()), res.Count)
 
 	provOut, provErr, provExit := runScafctlWithEnv(t, env, "plugins", "install", "--official", "--kind", "provider", "--dry-run", "-o", "json")
 	require.Equal(t, 0, provExit, "stderr=%s", provErr)
 	var provRes pluginscmd.InstallResult
 	require.NoError(t, json.Unmarshal([]byte(provOut), &provRes))
-	assert.Equal(t, 5, provRes.Count)
+	assert.Equal(t, len(official.DefaultProviders()), provRes.Count)
 	for _, p := range provRes.Plugins {
 		assert.Equal(t, "provider", p.Kind)
-		assert.NotContains(t, []string{"env", "metadata", "sleep", "directory", "secret", "git", "identity", "exec"}, p.Name)
+		assert.NotContains(t, []string{"env", "metadata", "sleep", "directory", "secret", "git", "identity", "exec", "oci"}, p.Name)
 	}
 
 	// Verify RootOptions embedder integration with BinaryName "mycli" and custom official registries.

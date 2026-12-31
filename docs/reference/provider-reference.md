@@ -7,10 +7,10 @@ aliases:
 
 # Provider Reference
 
-This guide covers detailed usage patterns and examples for the **5 official plugin providers** plus narrative patterns (`http` pagination/polling, `go-template` directory fan-out and ignored blocks, `parameter` read modes, and `forEach`) for the **19 built-in providers**.
+This guide covers detailed usage patterns and examples for the **4 official plugin providers** plus narrative patterns (`http` pagination/polling, `go-template` directory fan-out and ignored blocks, `parameter` read modes, and `forEach`) for the **20 built-in providers**.
 
 > [!TIP]
-> **Auto-Generated Schemas:** Full input/output schemas, defaults, constraints, and CLI flags for all 19 compiled-in providers -- plus the official plugin provider and auth handler catalog manifests -- live in [Built-In Provider & Official Catalog Reference](builtin-providers-reference.md).
+> **Auto-Generated Schemas:** Full input/output schemas, defaults, constraints, and CLI flags for all 20 compiled-in providers -- plus the official plugin provider and auth handler catalog manifests -- live in [Built-In Provider & Official Catalog Reference](builtin-providers-reference.md).
 
 ## Overview
 
@@ -30,8 +30,8 @@ Providers are execution primitives used by resolvers and actions. Each provider 
 
 | Category | Description |
 |----------|-------------|
-| **Built-in (17)** | Compiled into the `scafctl` binary (`cel`, `debug`, `directory`, `env`, `file`, `git`, `go-template`, `http`, `message`, `metadata`, `parameter`, `secret`, `sleep`, `solution`, `state`, `static`, `validation`). Always available offline with zero plugins. |
-| **Official plugin (7)** | Distributed as external plugin binaries via `ghcr.io/oakwood-commons/providers/<name>` (`cosign`, `exec`, `github`, `hcl`, `identity`, `kubeconfig`, `oci`). Resolved implicitly from the `official` catalog; declare in `bundle.plugins` to pin versions or satisfy `--strict`. |
+| **Built-in (20)** | Compiled into the `scafctl` binary (`cel`, `debug`, `directory`, `env`, `exec`, `file`, `git`, `go-template`, `http`, `identity`, `message`, `metadata`, `oci`, `parameter`, `secret`, `sleep`, `solution`, `state`, `static`, `validation`). Always available offline with zero plugins. |
+| **Official plugin (4)** | Distributed as external plugin binaries via `ghcr.io/oakwood-commons/providers/<name>` (`cosign`, `github`, `hcl`, `kubeconfig`). Resolved implicitly from the `official` catalog; declare in `bundle.plugins` to pin versions or satisfy `--strict`. |
 
 Built-in providers are always available. Official plugin providers are external binaries fetched on first use: a solution that references one without a `bundle.plugins` entry resolves it from the `official` catalog at its default version. The `scafctl run provider <name>` command also fetches an official provider on demand. See [Plugin Auto-Fetching](../guides/packaging/plugin-auto-fetch-tutorial.md) for details and [Plugin Lock Modes](../guides/packaging/lock-modes-tutorial.md) for version pinning.
 
@@ -44,18 +44,18 @@ Built-in providers are always available. Official plugin providers are external 
 | [debug](#debug) | built-in | Yes | Yes | Yes | Yes |
 | [directory](#directory) | built-in | Yes | -- | -- | Yes |
 | [env](#env) | built-in | Yes | -- | -- | -- |
-| [exec](#exec) | official | Yes | Yes | -- | Yes |
+| [exec](#exec) | built-in | Yes | Yes | -- | Yes |
 | [file](#file) | built-in | Yes | Yes | -- | Yes |
 | [git](#git) | built-in | Yes | -- | -- | Yes |
 | [github](#github) | official | Yes | Yes | Yes | Yes\* |
 | [go-template](#go-template) | built-in | -- | Yes | -- | Yes |
 | [hcl](#hcl) | official | Yes | Yes | -- | -- |
 | [http](#http) | built-in | Yes | Yes | -- | Yes |
-| [identity](#identity) | official | Yes | -- | -- | -- |
+| [identity](#identity) | built-in | Yes | -- | -- | -- |
 | [kubeconfig](#kubeconfig) | official | -- | -- | -- | --\* |
 | [message](#message) | built-in | -- | -- | -- | Yes |
 | [metadata](#metadata) | built-in | Yes | -- | -- | -- |
-| [oci](#oci) | official | Yes | -- | -- | Yes |
+| [oci](#oci) | built-in | Yes | -- | -- | Yes |
 | [parameter](#parameter) | built-in | Yes | -- | -- | -- |
 | [secret](#secret) | built-in | Yes | -- | -- | -- |
 | [sleep](#sleep) | built-in | Yes | Yes | Yes | Yes |

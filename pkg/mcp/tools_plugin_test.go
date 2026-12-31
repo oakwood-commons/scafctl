@@ -269,7 +269,7 @@ func TestHandleListOfficialProviders(t *testing.T) {
 		}
 		assert.Equal(t, "cosign", names[0])
 		assert.Contains(t, names, "github")
-		assert.Equal(t, "oci", names[len(names)-1])
+		assert.Equal(t, "kubeconfig", names[len(names)-1])
 
 		// Verify structure
 		for _, item := range items {
@@ -310,7 +310,7 @@ func TestHandleListOfficialProviders(t *testing.T) {
 		assert.Equal(t, "custom-two", items[1].Name)
 	})
 
-	t.Run("returns default official providers including cosign and oci for custom embedder binary name", func(t *testing.T) {
+	t.Run("returns default official providers including cosign and hcl for custom embedder binary name", func(t *testing.T) {
 		srv, err := NewServer(WithServerName("mycli"), WithServerVersion("test"))
 		require.NoError(t, err)
 
@@ -334,7 +334,7 @@ func TestHandleListOfficialProviders(t *testing.T) {
 		}
 		assert.Equal(t, official.NewRegistry().Names(), gotNames)
 		assert.Contains(t, gotNames, "cosign")
-		assert.Contains(t, gotNames, "oci")
+		assert.Contains(t, gotNames, "hcl")
 	})
 }
 
