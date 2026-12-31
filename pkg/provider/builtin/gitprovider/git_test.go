@@ -736,6 +736,7 @@ func TestExecute_APIModeSandboxing(t *testing.T) {
 		assert.Equal(t, []string{
 			"-c", "core.fsmonitor=false",
 			"--config-env=core.hooksPath=" + apiEmptyHooksEnvVar,
+			"-c", "submodule.recurse=false",
 			"-c", "commit.gpgSign=false",
 			"-c", "tag.gpgSign=false",
 			"-c", "tag.forceSignAnnotated=false",
@@ -1486,5 +1487,72 @@ func TestExecute_SandboxSecurityAndCredentialHandling(t *testing.T) {
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), pw)
 		assert.Equal(t, u+":"+pw, authSeen)
+	})
+}
+
+func TestExecute_UpstreamSecurityAndRemoteCwd(t *testing.T) {
+	t.Run("rejects escaping loose-object fanout symlink in API mode", func(t *testing.T) {
+		sandboxRoot := t.TempDir()
+		repoDir := filepath.Join(sandboxRoot, "repo")
+		require.NoError(t, os.MkdirAll(repoDir, 0o755))
+		initTestRepo(t, repoDir)
+
+		outsideDir := t.TempDir()
+		fanoutLink := filepath.Join(repoDir, ".git", "objects", "22")
+		require.NoError(t, os.Symlink(outsideDir, fanoutLink))
+
+		apiCtx := provider.WithExecutionMode(
+			provider.WithSolutionDirectory(provider.WithWorkingDirectory(runmode.WithMode(t.Context(), runmode.API), sandboxRoot), sandboxRoot),
+			provider.CapabilityAction,
+		)
+		require.NoError(t, os.WriteFile(filepath.Join(repoDir, "file.txt"), []byte("hello\n"), 0o600))
+
+		p := New()
+		_, err := p.Execute(apiCtx, map[string]any{
+			"operation": "add",
+			"path":      "repo",
+			"files":     []any{"file.txt"},
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "escapes API server workspace sandbox")
+	})
+
+	t.Run("disables submodule recursion in API args and rejects submodule.recurse config", func(t *testing.T) {
+		args := withAPISafeGitArgs([]string{apiEmptyHooksEnvVar + "=/tmp/empty"}, []string{"checkout", "main"})
+		assert.Contains(t, args, "submodule.recurse=false")
+
+		sandboxRoot := t.TempDir()
+		repoDir := filepath.Join(sandboxRoot, "repo")
+		require.NoError(t, os.MkdirAll(repoDir, 0o755))
+		initTestRepo(t, repoDir)
+		cfgPath := filepath.Join(repoDir, ".git", "config")
+		existing, readErr := os.ReadFile(cfgPath)
+		require.NoError(t, readErr)
+		require.NoError(t, os.WriteFile(cfgPath, append(existing, []byte("\n[submodule]\n\trecurse = true\n")...), 0o600))
+
+		apiCtx := provider.WithSolutionDirectory(provider.WithWorkingDirectory(runmode.WithMode(t.Context(), runmode.API), sandboxRoot), sandboxRoot)
+		p := New()
+		_, err := p.Execute(apiCtx, map[string]any{
+			"operation": "status",
+			"path":      "repo",
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "prohibited in API server mode")
+	})
+
+	t.Run("remote defaults omitted path against WorkingDirectoryFromContext", func(t *testing.T) {
+		repoDir := t.TempDir()
+		initTestRepo(t, repoDir)
+		require.NoError(t, exec.CommandContext(t.Context(), "git", "-C", repoDir, "remote", "add", "origin", "https://github.com/octocat/hello-world.git").Run())
+
+		ctx := provider.WithWorkingDirectory(t.Context(), repoDir)
+		p := New()
+		out, err := p.Execute(ctx, map[string]any{
+			"operation": "remote",
+		})
+		require.NoError(t, err)
+		data := out.Data.(map[string]any)
+		assert.Equal(t, "https://github.com/octocat/hello-world.git", data["url"])
+		assert.Equal(t, repoDir, data["path"])
 	})
 }

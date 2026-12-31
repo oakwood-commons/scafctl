@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -935,7 +936,28 @@ func validateObjectsDirContained(sandboxRoot, objectsDir string) error {
 			return fmt.Errorf("git object store directory %q escapes API server workspace sandbox: %w", dir, err)
 		}
 	}
-	return nil
+	if _, lstatErr := os.Lstat(objectsDir); lstatErr != nil { // #nosec G703 //nolint:gosec // objectsDir is validated within sandboxRoot
+		if os.IsNotExist(lstatErr) {
+			return nil
+		}
+		return fmt.Errorf("inspecting git object store directory %q: %w", objectsDir, lstatErr)
+	}
+	return filepath.WalkDir(objectsDir, func(entryPath string, d os.DirEntry, walkErr error) error { // #nosec G703 //nolint:gosec // objectsDir is validated within sandboxRoot
+		if walkErr != nil {
+			return fmt.Errorf("inspecting git object store entry %q: %w", entryPath, walkErr)
+		}
+		if d.Type()&os.ModeSymlink == 0 {
+			return nil
+		}
+		canonicalEntry, evalErr := filepath.EvalSymlinks(entryPath)
+		if evalErr != nil {
+			return fmt.Errorf("resolving git object store entry %q: %w", entryPath, evalErr)
+		}
+		if err := provider.ValidatePathContainmentStrict(sandboxRoot, canonicalEntry); err != nil {
+			return fmt.Errorf("git object store entry %q escapes API server workspace sandbox: %w", entryPath, err)
+		}
+		return nil
+	})
 }
 
 func validateAlternatesFileContained(sandboxRoot, alternatesPath string) error {
@@ -1041,7 +1063,8 @@ func (p *GitProvider) inspectUntrustedRepoConfigFile(ctx context.Context, sandbo
 func isDangerousAPIGitConfigKey(key string) bool {
 	lower := strings.ToLower(strings.TrimSpace(key))
 	switch lower {
-	case "core.sshcommand",
+	case "submodule.recurse",
+		"core.sshcommand",
 		"core.askpass",
 		"core.fsmonitor",
 		"core.hookspath",
@@ -1770,7 +1793,7 @@ func (p *GitProvider) executeTag(ctx context.Context, baseEnv []string, override
 }
 
 func (p *GitProvider) executeRemote(ctx context.Context, baseEnv []string, overridePath string, inputs map[string]any) (*provider.Output, error) {
-	rawPath, err := optionalStringInput(inputs, fieldPath, "")
+	rawPath, err := optionalStringInput(inputs, fieldPath, ".")
 	if err != nil {
 		return nil, err
 	}
@@ -2192,15 +2215,13 @@ func withAPISafeGitArgs(env, args []string) []string {
 	safety := []string{
 		"-c", "core.fsmonitor=false",
 		"--config-env=core.hooksPath=" + apiEmptyHooksEnvVar,
+		"-c", "submodule.recurse=false",
 		"-c", "commit.gpgSign=false",
 		"-c", "tag.gpgSign=false",
 		"-c", "tag.forceSignAnnotated=false",
 		"-c", "log.showSignature=false",
 	}
-	prefixed := make([]string, 0, len(safety)+len(args))
-	prefixed = append(prefixed, safety...)
-	prefixed = append(prefixed, args...)
-	return prefixed
+	return slices.Concat(safety, args)
 }
 
 // createNetrcCredentials creates a temporary .netrc file for HTTPS git authentication
