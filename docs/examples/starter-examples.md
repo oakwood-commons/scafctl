@@ -1,67 +1,82 @@
 ---
-title: "Starter Recipes (get examples)"
+title: "Starter Examples (get examples)"
 weight: 10
+aliases:
+  - "/docs/cookbooks/starter-recipes/"
 ---
 
-# Starter Recipes (`scafctl get examples` and `scafctl new solution --from-example`)
+# Starter Examples (`scafctl get examples` and `scafctl new solution --from-example`)
 
 `scafctl` embeds a curated library of starter YAML solutions directly inside the CLI binary, so you can browse, inspect, and bootstrap working workflows offline without cloning the repository.
 
-## List and Filter Recipes
+## List and Filter Starter Examples
 
 ```shell
 # List all embedded examples
 scafctl get examples
+```
 
+```shell
 # Browse interactively with search and detail preview
 scafctl get examples -i
+```
 
+```shell
 # Filter by category (for example solutions, resolvers, actions)
 scafctl get examples --category solutions
-scafctl get examples --category resolvers
+```
 
+```shell
 # Emit structured JSON for tooling or CEL filtering
 scafctl get examples -o json
 ```
 
-## Bootstrap or Inspect a Recipe
+## Bootstrap or Inspect an Example
 
-Bootstrap a local solution directly with `scafctl new solution --from-example`, or print any embedded recipe to stdout with `scafctl get examples`:
+Bootstrap a local solution directly with `scafctl new solution --from-example`, or print any embedded example to stdout with `scafctl get examples`:
+
+```shell
+# Bootstrap a local file directly from a starter example
+scafctl new solution my-config --from-example render-config --output-file my-config.yaml
+```
+
+```shell
+# Validate the bootstrapped solution
+scafctl validate -f my-config.yaml
+```
+
+```shell
+# Run the bootstrapped solution
+scafctl run solution -f my-config.yaml
+```
+
+```shell
+# Print any embedded example to stdout
+scafctl get examples resolvers/hello-world.yaml
+```
 
 {{< shell-toggle >}}
 {{< shell-pane "bash" >}}
 ```bash
-# Bootstrap a local file directly from a starter recipe
-scafctl new solution my-config --from-example render-config --output-file my-config.yaml
-scafctl validate -f my-config.yaml
-scafctl run solution -f my-config.yaml
-
-# Or inspect and save any embedded example via stdout
-scafctl get examples resolvers/hello-world.yaml
+# Save an embedded example to a local file via stdout redirection
 scafctl get examples cel-basics > cel-basics.yaml
 ```
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
 ```powershell
-# Bootstrap a local file directly from a starter recipe
-scafctl new solution my-config --from-example render-config --output-file my-config.yaml
-scafctl validate -f my-config.yaml
-scafctl run solution -f my-config.yaml
-
-# Or inspect and save any embedded example via stdout
-scafctl get examples resolvers/hello-world.yaml
+# Save an embedded example to a local file via stdout
 scafctl get examples cel-basics | Set-Content -Path cel-basics.yaml
 ```
 {{< /shell-pane >}}
 {{< /shell-toggle >}}
 
-When a `scafctl get examples` query matches multiple recipes (such as `hello-world`), `scafctl` prints the matching candidate paths so you can pick the exact one you want. Passing `--name` / a positional name, `-d`/`--description`, or `--version` with `--from-example` updates `metadata` while preserving the recipe's inline copy-and-customize comments.
+When a `scafctl get examples` query matches multiple examples (such as `child`), `scafctl` prints the matching candidate paths so you can pick the exact one you want. Passing `--name` / a positional name, `-d`/`--description`, or `--version` with `--from-example` updates `metadata` while preserving the example's inline copy-and-customize comments.
 
-## Curated Starter Recipes
+## Curated Starter Examples
 
-These multi-concept recipes replace common 30-80 line shell and scripting wrappers with declarative, testable YAML:
+These multi-concept starter examples replace common 30-80 line shell and scripting wrappers with declarative, testable YAML:
 
-| Recipe | Replaces | Key Features & Providers | Bootstrap Command |
+| Starter Example | Replaces | Key Features & Providers | Bootstrap Command |
 | --- | --- | --- | --- |
 | `render-config` | `envsubst`, `jq --arg`, cross-OS `sed -i` | Typed `parameter` + `env` fallbacks, `validation`, `go-template`, idempotent `file` write | `scafctl new solution my-config --from-example render-config --output-file my-config.yaml` |
 | `deep-merge-config` | Recursive `jq` merges and `yq` scripts | `file` `operation: merge` (`json`, `yaml`, `lines`) with `.bak` backups and `onConflict: skip` | `scafctl new solution my-merge --from-example deep-merge-config --output-file my-merge.yaml` |
@@ -70,9 +85,9 @@ These multi-concept recipes replace common 30-80 line shell and scripting wrappe
 | `layered-app-config` | Ad-hoc env overlay merge scripts | CEL `map.merge`, environment-gated `validation` (`when:`), `render solution --snapshot` diffing | `scafctl new solution my-layers --from-example layered-app-config --output-file my-layers.yaml` |
 | `parallel-repo-checks` | Platform-specific `Makefile`/bash CI wrappers | `actions.yaml` parallel embedded-shell (`shell: auto`) DAG with `when:` and `finally` cleanup | `scafctl new solution --from-example parallel-repo-checks --output-file actions.yaml` |
 
-## Hands-On Lab Tracks vs. Starter Recipes
+## Hands-On Lab Tracks vs. Starter Examples
 
-- **`scafctl get examples` / `scafctl new solution --from-example`** inspect and materialize curated starter YAML recipes embedded in the binary.
+- **`scafctl get examples` / `scafctl new solution --from-example`** inspect and materialize curated single-file YAML examples embedded in the binary.
 - **`scafctl run solution scafctl-tutorials`** materializes complete multi-file hands-on lab workspaces (`README.md`, fixtures, templates, and functional tests) synced with the [Getting Started](../getting-started/_index.md) and [How-To Guides](../guides/_index.md) tracks.
 
 ## Next Steps

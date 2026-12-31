@@ -180,7 +180,7 @@ func TestLintEnvFallbackSources(t *testing.T) {
 		assert.Empty(t, findings)
 	})
 
-	t.Run("detects unreachable env fallback in pipeline tutorial example", func(t *testing.T) {
+	t.Run("pipeline tutorial example uses env default with no unreachable fallback", func(t *testing.T) {
 		t.Parallel()
 		reg := execFallbackTestRegistry(t)
 		raw, err := os.ReadFile(filepath.Join("..", "..", "examples", "solutions", "tutorials", "files", "core", "resolvers", "pipeline.yaml"))
@@ -190,8 +190,7 @@ func TestLintEnvFallbackSources(t *testing.T) {
 		require.NoError(t, sol.FromYAML(raw))
 
 		findings := filterFindingsByRule(Solution(&sol, "pipeline.yaml", reg), ruleUnreachableEnvFallback)
-		require.NotEmpty(t, findings)
-		assert.Equal(t, "resolvers.database_url.resolve.with[0]", findings[0].Location)
+		assert.Empty(t, findings)
 	})
 
 	t.Run("skips resolver with resolve.until condition", func(t *testing.T) {

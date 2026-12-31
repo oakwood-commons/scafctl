@@ -10,10 +10,8 @@ This lab folder contains progressive solutions and file bundles for packaging, v
 ## Package, Run, and Inspect
 
 ~~~{{ .shell }}
-# Goal: package greeting.yaml into your local OCI catalog
+# Goal: package greeting.yaml into your local OCI catalog and inspect usage
 {{ .bin }} package solution -f greeting.yaml
-
-# Goal: inspect consumer usage and run the packaged solution by catalog name
 {{ .bin }} get solution greeting --usage
 {{ .bin }} run resolver -s greeting -r name=Alice
 
@@ -38,8 +36,9 @@ Takeaway: `package solution` stores an immutable versioned OCI artifact in your 
 # Goal: list bundle contents without extracting to disk
 {{ .bin }} extract bundle deploy-app@1.0.0 --list-only
 
-# Goal: export greeting@1.0.0 as a portable tar archive for air-gapped transfer
+# Goal: export greeting@1.0.0 and import it back as a portable tar archive
 {{ .bin }} catalog save greeting@1.0.0 --output-file greeting-v1.tar
+{{ .bin }} catalog load --input greeting-v1.tar
 ~~~
 
 Takeaway: `bundle.include` packages static and template files alongside your solution, while `diff bundle` and `catalog save` let you review changes and transfer artifacts offline.

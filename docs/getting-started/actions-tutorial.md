@@ -14,6 +14,16 @@ aliases:
 
 In `scafctl`, **actions** execute side effects after all resolvers finish. Actions form a DAG ordered by `dependsOn` and implicit `__actions.<name>` references, run independent steps in parallel, and support guaranteed `finally` teardown.
 
+### Why `scafctl` Splits Resolvers and Actions
+
+| Dimension | `spec.resolvers` | `spec.workflow.actions` |
+| --- | --- | --- |
+| **Purpose & side effects** | Read-only data discovery, shaping, and validation | Mutations, writes, deploys, commands, and API side effects |
+| **`--dry-run` behavior** | Executes for real so plans use live read-only state | Never executes mutations; prints planned `WhatIf` summaries |
+| **Validation barrier** | `validate` checks all rules before any action runs | Never starts if any required resolver fails validation |
+| **Standalone CLI inspection** | `scafctl run resolver` / `scafctl validate resolver` | `scafctl run action` / `scafctl render solution --action-graph` |
+| **Flow & error recovery** | `resolve.with` fallback chains, `transform`, `when` | `dependsOn`, `exclusive`, `forEach`, `retry`, `continueOnError`, `finally` |
+
 Materialize the 8 progressive workflow labs into `./scafctl-tutorials/`:
 
 ~~~shell
@@ -71,8 +81,8 @@ Resolvers run first to produce `_.greeting`, and `greet` passes that value safel
 
 Actions sharing the same `dependsOn` prerequisite run concurrently, and downstream actions wait for all declared parents:
 
-<!-- tutorial-file: core/actions/parallel-pipeline.yaml -->
-```yaml {hl_lines=[19,26,33]}
+<!-- tutorial-file: core/actions/parallel-pipeline.yaml hl="dependsOn:" -->
+```yaml {hl_lines=[22,30,38]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -117,12 +127,11 @@ spec:
 ```
 <!-- /tutorial-file -->
 
+Run `parallel-pipeline.yaml` normally, then render the phased execution graph statically (`-o graph`) for CI logs or inspect it live with `-o graph -i`:
+
 ~~~shell
 # Goal: run the diamond DAG so build and test execute in parallel
 scafctl run solution -f parallel-pipeline.yaml
-
-# Goal: watch live phased execution in the interactive graph TUI (requires a terminal)
-scafctl run solution -f parallel-pipeline.yaml -o graph -i
 ~~~
 
 ```output
@@ -132,7 +141,29 @@ Testing...
 Deploying...
 ```
 
-![Interactive action dependency graph explorer](/images/tutorials/actions-graph-explorer.svg)
+~~~shell
+# Goal: render the completed phased execution DAG statically
+scafctl run solution -f parallel-pipeline.yaml -o graph
+~~~
+
+```output
+   Action Phase 1     ->     Action Phase 2     ->     Action Phase 3
+╭───────────────────╮     ╭───────────────────╮     ╭───────────────────╮
+│ ✓ init            │ ──▶ │ ✓ build           │ ──▶ │ ✓ deploy          │
+│ succeeded · 238µs │     │ succeeded · 173µs │     │ succeeded · 134µs │
+╰───────────────────╯     │ [<- init]         │     │ [<- build, test]  │
+                          ╰───────────────────╯     ╰───────────────────╯
+                          ╭───────────────────╮
+                          │ ✓ test            │
+                          │ succeeded · 107µs │
+                          │ [<- init]         │
+                          ╰───────────────────╯
+```
+
+~~~shell
+# Goal: watch live phased execution in the interactive graph TUI (requires a terminal)
+scafctl run solution -f parallel-pipeline.yaml -o graph -i
+~~~
 
 `build` and `test` executed in the same parallel phase after `init`, and `deploy` waited until both finished.
 
@@ -140,8 +171,8 @@ Deploying...
 
 Use `when` to gate actions by resolver state, and mark manual/operational actions `explicit: true` so they only run when named via `scafctl run action <name>` (`conditional-demo.yaml`):
 
-<!-- tutorial-file: core/actions/conditional-demo.yaml -->
-```yaml {hl_lines=[29,30,38,39,55]}
+<!-- tutorial-file: core/actions/conditional-demo.yaml hl="block:when:" hl="explicit: true" -->
+```yaml {hl_lines=[34,35,44,45,62]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -215,12 +246,6 @@ spec:
 ~~~shell
 # Goal: run with environment=prod so prod-deploy runs and staging-deploy skips
 scafctl run solution -f conditional-demo.yaml -r environment=prod
-
-# Goal: list default and explicit actions without executing anything
-scafctl run action --list -f conditional-demo.yaml
-
-# Goal: run the opt-in rollback action by name or alias
-scafctl run action rollback -f conditional-demo.yaml -r environment=prod
 ~~~
 
 ```output
@@ -229,14 +254,24 @@ Deploying to production...
 Deployment to prod complete
 ```
 
+~~~shell
+# Goal: list default and explicit actions without executing anything
+scafctl run action --list -f conditional-demo.yaml
+~~~
+
+~~~shell
+# Goal: run the opt-in rollback action by name or alias
+scafctl run action rollback -f conditional-demo.yaml -r environment=prod
+~~~
+
 `rollback` stayed dormant during `run solution` because `explicit: true` reserves it for targeted `scafctl run action` calls.
 
 ## 4. Iterating with `forEach` (`foreach-demo.yaml`)
 
 Expand one action across an array with bounded concurrency (`concurrency`) and per-item failure tolerance (`continueOnError`):
 
-<!-- tutorial-file: core/actions/foreach-demo.yaml -->
-```yaml {hl_lines=[39,40,41,42,43]}
+<!-- tutorial-file: core/actions/foreach-demo.yaml hl="block:forEach:" -->
+```yaml {hl_lines=[44,45,46,47,48]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -301,13 +336,70 @@ spec:
 ```
 <!-- /tutorial-file -->
 
+Run `foreach-demo.yaml` or inspect its expanded action topology statically with `--action-graph`:
+
 ~~~shell
 # Goal: execute bounded concurrent deployments across all targets
 scafctl run solution -f foreach-demo.yaml
+~~~
 
-# Goal: preview the expanded action graph without executing side effects
+~~~shell
+# Goal: preview the static expanded action dependency graph without running actions
+scafctl render solution -f foreach-demo.yaml --action-graph
+~~~
+
+```output
+  Action Phase 1   ->    Action Phase 2   ->            Action Phase 3
+╭────────────────╮     ╭────────────────╮     ╭────────────────────────────────╮
+│ build          │ ──▶ │ deploy[0]      │ ──▶ │ verify                         │
+│ exec           │     │ exec · forEach │     │ exec                           │
+╰────────────────╯     │ [<- build]     │     │ [<- deploy[0], deploy[1], ...] │
+                       ╰────────────────╯     ╰────────────────────────────────╯
+                       ╭────────────────╮
+                       │ deploy[1]      │
+                       │ exec · forEach │
+                       │ [<- build]     │
+                       ╰────────────────╯
+                       ╭────────────────╮
+                       │ deploy[2]      │
+                       │ exec · forEach │
+                       │ [<- build]     │
+                       ╰────────────────╯
+```
+
+In a terminal, launch the interactive graph explorer (`--action-graph -i`) and press `s` to open the split detail pane and inspect expanded `deploy[0]`..`deploy[2]` `Materialized Inputs`:
+
+~~~shell
+# Goal: explore expanded forEach nodes and materialized inputs interactively (requires a terminal)
 scafctl render solution -f foreach-demo.yaml --action-graph -i
 ~~~
+
+```output
+╭─────────────── Execution Graph ────────────────╮╭────────────────── deploy[0] ───────────────────╮
+│Action Phase 1                                  ││Overview                                        │
+│╭────────────────────────────────────────────╮  ││ID        deploy[0]                             │
+││   build                                    │  ││Kind      action                                │
+││ exec                                       │  ││Phase     2                                     │
+│╰────────────────────────────────────────────╯  ││Provider  exec                                  │
+│                      │                         ││Section   actions                               │
+│                      ▼                         ││                                                │
+│Action Phase 2                                  ││Dependencies                                    │
+│╭────────────────────────────────────────────╮  ││ build                                          │
+││ ▸ deploy[0]                                │  ││                                                │
+││ exec · forEach                             │  ││Execution                                       │
+││ [<- build]                                 │  ││ForEach Source  deploy                          │
+│╰────────────────────────────────────────────╯  ││                                                │
+│╭────────────────────────────────────────────╮  ││Inputs                                          │
+││   deploy[1]                                │  ││Materialized Inputs                             │
+││ exec · forEach                             │  ││  args     [Deploying v1.2.3 to server1.exa...  │
+││ [<- build]                                 │  ││  command  echo                                 │
+│╰────────────────────────────────────────────╯  ││                                                │
+│╭────────────────────────────────────────────╮  ││                                                │
+││   deploy[2]                                │  ││                                                │
+││ exec · forEach                             │  ││                                                │
+╰──────────────────────────────────── graph: 2/5 ╯╰──────────────────────────────────────── detail ╯
+? help / search f filter v view s split p output q quit
+```
 
 `deploy` runs up to two target iterations in parallel using `__item`, and `verify` waits until all targets finish.
 
@@ -315,8 +407,8 @@ scafctl render solution -f foreach-demo.yaml --action-graph -i
 
 Downstream actions read prior outputs via `__actions.<name>.results` (or an action's short `alias`), as well as resolver wave timing/status via `__execution`:
 
-<!-- tutorial-file: core/actions/results-demo.yaml -->
-```yaml {hl_lines=[27,39,40,41]}
+<!-- tutorial-file: core/actions/results-demo.yaml hl="alias: config" hl="config.results.cluster" hl="__actions['fetch-configuration']" hl="__execution" -->
+```yaml {hl_lines=[6,31,39,46,47,48]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -383,8 +475,8 @@ Deploying to staging-cluster in us-east-1 (resolver phases: 2)
 
 Combine `continueOnError` (for non-fatal steps), `retry` (`fixed`, `linear`, or `exponential` backoff with optional `retryIf` / `until`), and `timeout`:
 
-<!-- tutorial-file: core/actions/retry-error-demo.yaml -->
-```yaml {hl_lines=[16,23,24,25,26,27,28]}
+<!-- tutorial-file: core/actions/retry-error-demo.yaml hl="continueOnError: true" hl="timeout: 30s" hl="block:retry:" -->
+```yaml {hl_lines=[16,20,21,22,23,24,25,26,27,28,29,30,31]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -438,8 +530,8 @@ Even though `optional-cleanup` exited `1`, `continueOnError: true` allowed `fetc
 
 Prevent two actions that touch shared state from running concurrently using `exclusive`:
 
-<!-- tutorial-file: core/actions/exclusive-demo.yaml -->
-```yaml {hl_lines=[11,12]}
+<!-- tutorial-file: core/actions/exclusive-demo.yaml hl="block:exclusive:" -->
+```yaml {hl_lines=[12,13]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -482,8 +574,8 @@ scafctl run solution -f exclusive-demo.yaml
 
 Actions under `spec.workflow.finally` always execute after regular actions finish -- even on failure -- and `spec.workflow.outputs` exposes a clean return contract to parent solutions or callers:
 
-<!-- tutorial-file: core/actions/finally-demo.yaml -->
-```yaml {hl_lines=[35,48,49,50,51,52,53]}
+<!-- tutorial-file: core/actions/finally-demo.yaml hl="block:finally:" hl="block:outputs:" -->
+```yaml {hl_lines=[37,38,39,40,41,42,43,44,46,47,48,49,50,51,52,54,55,56,57,58,59,60]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:

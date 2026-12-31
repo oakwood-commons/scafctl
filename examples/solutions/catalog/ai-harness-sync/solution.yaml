@@ -6,9 +6,9 @@ metadata:
   version: 0.1.0
   displayName: AI Harness MCP Config Sync
   description: Resolve OS-appropriate AI agent configuration paths across Windows, macOS, and Linux and deep-merge team MCP servers with .bak backups.
-  category: cookbooks
+  category: developer-tools
   tags:
-    - cookbook
+    - catalog
     - mcp
     - ai-agents
     - config-sync
@@ -34,18 +34,6 @@ metadata:
         command: scafctl run solution ai-harness-sync -r harness=claude-code
       - description: Select harness, scope, and server entries interactively
         command: scafctl run solution ai-harness-sync --interactive-params
-
-bundle:
-  plugins:
-    - name: env
-      kind: provider
-      version: ">=0.1.1"
-    - name: metadata
-      kind: provider
-      version: ">=0.3.0"
-    - name: secret
-      kind: provider
-      version: ">=0.1.1"
 
 spec:
   resolvers:

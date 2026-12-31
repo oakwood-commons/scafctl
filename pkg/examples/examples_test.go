@@ -257,11 +257,11 @@ func TestResolveExample_ExactPathToNonSolutionFile(t *testing.T) {
 
 func TestResolveExample_Ambiguous(t *testing.T) {
 	t.Parallel()
-	// "hello-world" is a basename shared by several examples.
-	_, err := ResolveExample("hello-world")
+	// "child" is a basename shared by two nested examples.
+	_, err := ResolveExample("child")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrAmbiguousExample)
-	assert.Contains(t, err.Error(), "actions/hello-world.yaml")
+	assert.Contains(t, err.Error(), "solutions/composition/child.yaml")
 }
 
 func TestMatchExamples_UniqueName(t *testing.T) {
@@ -275,19 +275,16 @@ func TestMatchExamples_UniqueName(t *testing.T) {
 
 func TestMatchExamples_MultipleReturnsAll(t *testing.T) {
 	t.Parallel()
-	// "hello-world" matches all four hello-world examples across file basenames
-	// and <dir>/solution.yaml directory slugs.
-	got, err := MatchExamples("hello-world")
+	// "child" matches both child examples via Tier 3 slug lookup.
+	got, err := MatchExamples("child")
 	require.NoError(t, err)
 	paths := make([]string, len(got))
 	for i, m := range got {
 		paths[i] = m.Path
 	}
 	assert.Equal(t, []string{
-		"actions/hello-world.yaml",
-		"catalog/hello-world/solution.yaml",
-		"resolvers/hello-world.yaml",
-		"solutions/hello-world/solution.yaml",
+		"solutions/composition/child.yaml",
+		"solutions/nested-bundle/sub/child.yaml",
 	}, paths)
 }
 
@@ -342,6 +339,11 @@ func TestMatchExamples_Tiers(t *testing.T) {
 			query:     "validation-example",
 			wantPaths: []string{"resolvers/validation.yaml"},
 		},
+		{
+			name:      "tier 2 exact metadata.name hello-world beats sibling slugs",
+			query:     "hello-world",
+			wantPaths: []string{"solutions/hello-world/solution.yaml"},
+		},
 		// Tier 3: exact folder/file slug (case-insensitive), wins over substring
 		{
 			name:      "tier 3 directory slug state-fingerprint",
@@ -369,13 +371,11 @@ func TestMatchExamples_Tiers(t *testing.T) {
 			wantPaths: []string{"solutions/hello-world/solution.yaml"},
 		},
 		{
-			name:  "tier 3 hello-world returns all four examples",
-			query: "hello-world",
+			name:  "tier 3 child returns both child examples",
+			query: "child",
 			wantPaths: []string{
-				"actions/hello-world.yaml",
-				"catalog/hello-world/solution.yaml",
-				"resolvers/hello-world.yaml",
-				"solutions/hello-world/solution.yaml",
+				"solutions/composition/child.yaml",
+				"solutions/nested-bundle/sub/child.yaml",
 			},
 		},
 		// Tier 4: case-insensitive substring over Name and extension-stripped Path
@@ -864,7 +864,7 @@ func TestExamplesFSFromAcceptsPopulatedFS(t *testing.T) {
 	assert.NotNil(t, fsys)
 }
 
-func TestScan_ExcludesTutorialsAndCookbooksSubtreesWhileKeepingExactPathRead(t *testing.T) {
+func TestScan_ExcludesTutorialsAndCatalogSubtreesWhileKeepingExactPathRead(t *testing.T) {
 	t.Parallel()
 
 	allItems, err := Scan("")
@@ -881,8 +881,8 @@ func TestScan_ExcludesTutorialsAndCookbooksSubtreesWhileKeepingExactPathRead(t *
 	for _, it := range allItems {
 		assert.False(t, it.Path == tutorialsDir || strings.HasPrefix(it.Path, tutorialsDir+"/"),
 			"tutorial subtree must not be listed by Scan: %s", it.Path)
-		assert.False(t, it.Path == cookbooksDir || strings.HasPrefix(it.Path, cookbooksDir+"/"),
-			"cookbook subtree must not be listed by Scan: %s", it.Path)
+		assert.False(t, it.Path == catalogSolutionsDir || strings.HasPrefix(it.Path, catalogSolutionsDir+"/"),
+			"catalog subtree must not be listed by Scan: %s", it.Path)
 		for _, moved := range movedFixtures {
 			assert.NotContains(t, it.Path, moved,
 				"moved test fixture must not appear in examples listing: %s", it.Path)
@@ -899,11 +899,11 @@ func TestScan_ExcludesTutorialsAndCookbooksSubtreesWhileKeepingExactPathRead(t *
 
 	// Synthetic FS verification covering both excluded subtrees and directory-backed actions.yaml.
 	synItems, err := scanFromFS(fstest.MapFS{
-		"solutions/tutorials/solution.yaml":         {Data: []byte("kind: Solution\nmetadata:\n  name: tutorials\n")},
-		"solutions/tutorials/files/hello.yaml":      {Data: []byte("kind: Solution\nmetadata:\n  name: hello-tut\n")},
-		"solutions/cookbooks/starter/solution.yaml": {Data: []byte("kind: Solution\nmetadata:\n  name: starter-cb\n")},
-		"solutions/render-config/solution.yaml":     {Data: []byte("kind: Solution\nmetadata:\n  name: render-config\n  description: Render config\n")},
-		"solutions/parallel-checks/actions.yaml":    {Data: []byte("kind: Solution\nmetadata:\n  name: parallel-checks\n  description: Parallel checks\n")},
+		"solutions/tutorials/solution.yaml":       {Data: []byte("kind: Solution\nmetadata:\n  name: tutorials\n")},
+		"solutions/tutorials/files/hello.yaml":    {Data: []byte("kind: Solution\nmetadata:\n  name: hello-tut\n")},
+		"solutions/catalog/starter/solution.yaml": {Data: []byte("kind: Solution\nmetadata:\n  name: starter-cat\n")},
+		"solutions/render-config/solution.yaml":   {Data: []byte("kind: Solution\nmetadata:\n  name: render-config\n  description: Render config\n")},
+		"solutions/parallel-checks/actions.yaml":  {Data: []byte("kind: Solution\nmetadata:\n  name: parallel-checks\n  description: Parallel checks\n")},
 	}, ".", "")
 	require.NoError(t, err)
 	require.Len(t, synItems, 2)

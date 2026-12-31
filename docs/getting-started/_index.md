@@ -10,9 +10,16 @@ aliases:
 
 Follow this six-lesson onboarding track in order to install `scafctl`, run premade catalog solutions safely, author resolvers and workflows, validate and test your solutions, share them through OCI catalogs, and connect your AI coding agent.
 
+## Choose Your On-Ramp
+
+Both entry paths converge on the same six-lesson Core Onboarding Track:
+
+- **Start from the CLI:** Begin at [Lesson 01: Run Your First Solution](getting-started.md) to run `hello-world` from the official catalog (`scafctl run solution hello-world`) and learn the execution model hands-on.
+- **Start with AI:** Jump to [Lesson 06: Connect Your AI Agent](connect-ai-agent.md) to register `scafctl mcp serve` with `scafctl mcp init`, then follow Lessons 01-05 to review, validate, and test the Solutions your agent generates.
+
 ## Core Onboarding Track
 
-1. [Run Your First Solution](getting-started.md) -- Install `scafctl`, run a catalog solution with `--dry-run` and `-o graph -i`, and author `hello.yaml` (`STEP 01 OF 06`, ~10 min)
+1. [Run Your First Solution](getting-started.md) -- Install `scafctl`, run `hello-world` from the official catalog with `--dry-run` and `-o graph`, and author `hello.yaml` (`STEP 01 OF 06`, ~10 min)
 2. [Resolvers](resolver-tutorial.md) -- Master the 3-stage resolver pipeline (`resolve -> transform -> validate`), dependencies, fallbacks, and HTTP lookups (`STEP 02 OF 06`, ~20 min)
 3. [Actions](actions-tutorial.md) -- Orchestrate parallel workflows, `forEach`, retries, and guaranteed `finally` cleanup (`STEP 03 OF 06`, ~20 min)
 4. [Scaffold, Lint & Test](scaffold-lint-test.md) -- Generate solutions with `scafctl new solution`, catch issues with `validate --fix`, and run sandboxed tests (`STEP 04 OF 06`, ~15 min)
@@ -46,5 +53,6 @@ scafctl run solution scafctl-tutorials -a clean
 
 - [Concepts](../concepts/_index.md) -- Mental model, execution lifecycle, and glossary
 - [How-To Guides](../guides/_index.md) -- Deep-dive guides for CEL expressions, Go templates, output formatting, auth, state, and API mode
-- [Cookbooks](../cookbooks/_index.md) -- Curated starter recipes (`scafctl get examples`) and catalog solutions
+- [Multi-Auth & Keyless Workflows](../guides/auth/multi-auth-keyless-workflows.md) -- Combine GitHub, GCP, Entra, `scrt:` secrets, and keyless Cosign signing
+- [Examples](../examples/_index.md) -- Curated starter examples (`scafctl get examples`) and catalog solutions
 - [Reference](../reference/_index.md) -- Auto-generated CLI, schema, provider, function, and lint rule catalogs

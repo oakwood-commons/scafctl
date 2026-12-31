@@ -8,16 +8,16 @@ spec:
   resolvers:
     api_token:
       description: Fixed demo API token, redacted in table output
+      type: string
       sensitive: true
       resolve:
         with:
           - provider: static
             inputs:
-              value:
-                value: demo-token
+              value: demo-token
 
     api_data:
-      description: Read-only HTTP GET request returning parsed response metadata
+      description: Read-only HTTP GET request returning projected status metadata
       type: any
       resolve:
         with:
@@ -29,8 +29,13 @@ spec:
               headers:
                 Accept: application/json
                 Authorization:
-                  tmpl: "Bearer {{ .api_token.value }}"
+                  tmpl: "Bearer {{ .api_token }}"
               timeout: 10
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: '{"statusCode": __self.statusCode, "success": __self.success}'
 
     optional_resource:
       description: Read-only lookup treating 404 Not Found as a normal result
@@ -43,3 +48,8 @@ spec:
               method: GET
               acceptableStatusCodes: [200, 404]
               timeout: 10
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: '{"statusCode": __self.statusCode, "success": __self.success}'

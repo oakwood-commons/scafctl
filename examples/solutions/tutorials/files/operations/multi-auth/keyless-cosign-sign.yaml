@@ -1,0 +1,48 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: keyless-cosign-sign
+  version: 1.0.0
+  displayName: Keyless OIDC Cosign Signing
+  description: Inspect an OCI artifact digest with GitHub credentials and sign it using ambient OIDC keyless Cosign.
+
+spec:
+  resolvers:
+    artifact_digest:
+      description: Immutable OCI artifact digest produced by the build stage
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: digest
+              default: ghcr.io/my-org/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+
+  workflow:
+    actions:
+      inspect-manifest:
+        description: Inspect remote OCI manifest using GitHub token authentication
+        provider: exec
+        inputs:
+          command: echo
+          args:
+            - expr: "'Inspecting ' + _.artifact_digest"
+          env:
+            GH_TOKEN:
+              tkn: github
+
+      sign-artifact:
+        description: Sign the digest using keyless OIDC via an ambient Sigstore or GitHub Actions token and Fulcio
+        dependsOn:
+          - inspect-manifest
+        provider: cosign
+        inputs:
+          operation: sign
+          ref:
+            rslvr: artifact_digest
+          keyless: true
+          fulcio_url: https://fulcio.sigstore.dev
+          rekor_url: https://rekor.sigstore.dev
+          referrers_mode: oci-1-1
+          annotations:
+            workflow: multi-auth-release

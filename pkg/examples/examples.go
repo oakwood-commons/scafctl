@@ -58,18 +58,18 @@ const (
 	genericActionsBasename  = "actions"
 )
 
-// tutorialsDir and cookbooksDir hold catalog-materialized tutorial and
-// cookbook bundles embedded in the example tree. Scan skips both subtrees so
-// catalog lab fixtures do not clutter `get examples` while exact-path
-// Read/MatchExamples lookups continue to resolve files inside them.
+// tutorialsDir and catalogSolutionsDir hold catalog-materialized tutorial and
+// catalog solution bundles embedded in the example tree. Scan skips both
+// subtrees so catalog lab fixtures do not clutter `get examples` while
+// exact-path Read/MatchExamples lookups continue to resolve files inside them.
 const (
-	tutorialsDir = "solutions/tutorials"
-	cookbooksDir = "solutions/cookbooks"
+	tutorialsDir        = "solutions/tutorials"
+	catalogSolutionsDir = "solutions/catalog"
 )
 
 func isExcludedScanSubtree(relPath string) bool {
 	return relPath == tutorialsDir || strings.HasPrefix(relPath, tutorialsDir+"/") ||
-		relPath == cookbooksDir || strings.HasPrefix(relPath, cookbooksDir+"/")
+		relPath == catalogSolutionsDir || strings.HasPrefix(relPath, catalogSolutionsDir+"/")
 }
 
 func isGenericSolutionBasename(base string) bool {
@@ -117,7 +117,7 @@ type exampleMeta struct {
 
 // Scan walks the examples filesystem and returns matching example solutions.
 // Only kind: Solution files are returned; non-solution YAML (configs, partials,
-// templates) and excluded tutorial/cookbook subtrees are skipped. If category
+// templates) and excluded tutorial/catalog subtrees are skipped. If category
 // is non-empty, only examples in that category are returned. Metadata is read
 // from each solution's own metadata block.
 func Scan(category string) ([]Example, error) {

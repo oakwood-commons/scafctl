@@ -1,0 +1,7 @@
+# Curated catalog solutions published to ghcr.io/<owner>/solutions/<name>.
+# Format: <artifact-name> <solution-yaml-path>
+hello-world examples/solutions/hello-world/solution.yaml
+scafctl-tutorials examples/solutions/tutorials/solution.yaml
+dev-bootstrap examples/solutions/catalog/dev-bootstrap/solution.yaml
+repo-drift-audit examples/solutions/catalog/repo-drift-audit/solution.yaml
+ai-harness-sync examples/solutions/catalog/ai-harness-sync/solution.yaml

@@ -28,17 +28,17 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const cookbookTestTimeout = 2 * time.Minute
+const catalogSolutionTestTimeout = 2 * time.Minute
 
-type cookbookManifestEntry struct {
+type catalogManifestEntry struct {
 	Name string
 	Path string
 }
 
-func parseCookbookManifest(t *testing.T, raw []byte) []cookbookManifestEntry {
+func parseCatalogManifest(t *testing.T, raw []byte) []catalogManifestEntry {
 	t.Helper()
 
-	var entries []cookbookManifestEntry
+	var entries []catalogManifestEntry
 	for lineNum, rawLine := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -46,7 +46,7 @@ func parseCookbookManifest(t *testing.T, raw []byte) []cookbookManifestEntry {
 		}
 		fields := strings.Fields(line)
 		require.Len(t, fields, 2, "manifest line %d must have '<name> <path>': %q", lineNum+1, rawLine)
-		entries = append(entries, cookbookManifestEntry{
+		entries = append(entries, catalogManifestEntry{
 			Name: fields[0],
 			Path: fields[1],
 		})
@@ -66,13 +66,13 @@ func isolatedCatalogEnvWithPluginCache(t *testing.T) map[string]string {
 	return env
 }
 
-// offlineCookbookTestEnv verifies every locked plugin for solName is already
-// pre-cached on the host (skipping cleanly on clean offline runners) and returns
-// an isolated test environment with remote catalog lookups disabled.
-func offlineCookbookTestEnv(t *testing.T, root, solName string) map[string]string {
+// offlineCatalogSolutionTestEnv verifies every locked plugin for solRelDir is
+// already pre-cached on the host (skipping cleanly on clean offline runners)
+// and returns an isolated test environment with remote catalog lookups disabled.
+func offlineCatalogSolutionTestEnv(t *testing.T, root, solRelDir string) map[string]string {
 	t.Helper()
 
-	lockPath := filepath.Join(root, "examples", "solutions", "cookbooks", solName, bundler.DefaultLockFileName)
+	lockPath := filepath.Join(root, filepath.FromSlash(solRelDir), bundler.DefaultLockFileName)
 	lock, err := bundler.LoadLockFile(lockPath)
 	require.NoError(t, err)
 
@@ -84,7 +84,7 @@ func offlineCookbookTestEnv(t *testing.T, root, solName string) map[string]strin
 			continue
 		}
 		if _, ok := cache.Get(p.Name, p.Version, platform, ""); !ok {
-			t.Skipf("skipping %s offline test: locked plugin %s@%s is not pre-cached in %s", solName, p.Name, p.Version, cacheDir)
+			t.Skipf("skipping %s offline test: locked plugin %s@%s is not pre-cached in %s", solRelDir, p.Name, p.Version, cacheDir)
 		}
 	}
 
@@ -117,16 +117,17 @@ func assertWorkflowNoInlineExpressions(t *testing.T, wfPath string, wfDoc map[st
 	}
 }
 
-func TestCookbooksManifestAndWorkflows(t *testing.T) {
+func TestCatalogSolutionsManifestAndWorkflows(t *testing.T) {
 	t.Parallel()
 
 	root := findProjectRoot()
 	rootFS := os.DirFS(root)
-	manifestBytes, err := fs.ReadFile(rootFS, "examples/solutions/cookbooks/catalog-manifest.txt")
+	manifestBytes, err := fs.ReadFile(rootFS, "examples/solutions/catalog/catalog-manifest.txt")
 	require.NoError(t, err)
-	entries := parseCookbookManifest(t, manifestBytes)
+	entries := parseCatalogManifest(t, manifestBytes)
 
 	expectedNames := []string{
+		"hello-world",
 		"scafctl-tutorials",
 		"dev-bootstrap",
 		"repo-drift-audit",
@@ -156,9 +157,10 @@ func TestCookbooksManifestAndWorkflows(t *testing.T) {
 
 	publishText := string(publishBytes)
 	for _, marker := range []string{
-		"examples/solutions/cookbooks/**",
+		"examples/solutions/hello-world/**",
+		"examples/solutions/catalog/**",
 		"examples/solutions/tutorials/**",
-		"examples/solutions/cookbooks/catalog-manifest.txt",
+		"examples/solutions/catalog/catalog-manifest.txt",
 		"plugins install --if-missing -f",
 		"validate --strict -f",
 		"test -f",
@@ -190,7 +192,7 @@ func TestCookbooksManifestAndWorkflows(t *testing.T) {
 
 	releaseText := string(releaseBytes)
 	for _, marker := range []string{
-		"examples/solutions/cookbooks/catalog-manifest.txt",
+		"examples/solutions/catalog/catalog-manifest.txt",
 		"plugins install --if-missing -f",
 		"fromJSON(needs.publish-tutorials.outputs.image-refs)",
 		"id: publish-refs",
@@ -204,30 +206,45 @@ func TestCookbooksManifestAndWorkflows(t *testing.T) {
 	assert.NotContains(t, releaseText, `if [ "$SOL_NAME" = "tutorials" ]; then`)
 }
 
-func TestCookbooksValidateTestUsageAndPackage(t *testing.T) {
+func TestCatalogSolutionsValidateTestUsageAndPackage(t *testing.T) {
 	t.Parallel()
 
 	root := findProjectRoot()
 
 	cases := []struct {
-		name           string
-		expectedParams []string
-		expectedAction string
+		name             string
+		relDir           string
+		expectedCategory string
+		expectedParams   []string
+		expectedAction   string
 	}{
 		{
-			name:           "dev-bootstrap",
-			expectedParams: []string{"envExampleFile", "envFile", "strict", "syncEnv", "tools"},
-			expectedAction: "sync-env",
+			name:             "hello-world",
+			relDir:           "examples/solutions/hello-world",
+			expectedCategory: "getting-started",
+			expectedParams:   []string{"greeting"},
+			expectedAction:   "displayGreeting",
 		},
 		{
-			name:           "repo-drift-audit",
-			expectedParams: []string{"backup", "compareLevel", "devcontainerPath", "dockerfilePath", "failOnDrift", "goModFile", "targetVersion", "workflowsDir"},
-			expectedAction: "fix",
+			name:             "dev-bootstrap",
+			relDir:           "examples/solutions/catalog/dev-bootstrap",
+			expectedCategory: "developer-tools",
+			expectedParams:   []string{"customTools", "envExampleFile", "envFile", "strict", "syncEnv", "tools"},
+			expectedAction:   "sync-env",
 		},
 		{
-			name:           "ai-harness-sync",
-			expectedParams: []string{"backup", "configPath", "harness", "overwriteExisting", "scope", "serverSecrets", "servers", "targetOS"},
-			expectedAction: "sync-mcp-config",
+			name:             "repo-drift-audit",
+			relDir:           "examples/solutions/catalog/repo-drift-audit",
+			expectedCategory: "developer-tools",
+			expectedParams:   []string{"backup", "compareLevel", "devcontainerPath", "dockerfilePath", "failOnDrift", "goModFile", "targetVersion", "workflowsDir"},
+			expectedAction:   "fix",
+		},
+		{
+			name:             "ai-harness-sync",
+			relDir:           "examples/solutions/catalog/ai-harness-sync",
+			expectedCategory: "developer-tools",
+			expectedParams:   []string{"backup", "configPath", "harness", "overwriteExisting", "scope", "serverSecrets", "servers", "targetOS"},
+			expectedAction:   "sync-mcp-config",
 		},
 	}
 
@@ -235,26 +252,27 @@ func TestCookbooksValidateTestUsageAndPackage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			solDir := filepath.Join(root, "examples", "solutions", "cookbooks", tc.name)
+			solDir := filepath.Join(root, filepath.FromSlash(tc.relDir))
 			solPath := filepath.Join(solDir, "solution.yaml")
 			require.FileExists(t, solPath)
 			require.FileExists(t, filepath.Join(solDir, "solution.lock"))
 
-			rawSol, err := os.ReadFile(solPath) //nolint:gosec // reading cookbook solution fixture
+			rawSol, err := os.ReadFile(solPath) //nolint:gosec // reading catalog solution fixture
 			require.NoError(t, err)
 			var sol solution.Solution
 			require.NoError(t, sol.UnmarshalFromBytes(rawSol))
 			assert.Equal(t, tc.name, sol.Metadata.Name)
 			assert.NotEmpty(t, sol.Metadata.DisplayName)
-			assert.Equal(t, "cookbooks", sol.Metadata.Category)
+			assert.Equal(t, tc.expectedCategory, sol.Metadata.Category)
 			assert.NotEmpty(t, sol.Metadata.Tags)
+			assert.NotContains(t, sol.Metadata.Tags, "cookbook")
 			require.NotNil(t, sol.Metadata.Version)
 			require.NotNil(t, sol.Metadata.Usage)
 			assert.NotEmpty(t, sol.Metadata.Usage.Synopsis)
 			assert.NotEmpty(t, sol.Metadata.Usage.Details)
 			assert.NotEmpty(t, sol.Metadata.Usage.Examples)
 
-			env := offlineCookbookTestEnv(t, root, tc.name)
+			env := offlineCatalogSolutionTestEnv(t, root, tc.relDir)
 
 			// 1. Strict validation emits zero errors and zero warnings.
 			lintOut, lintErr, lintCode := runScafctlWithEnvInDir(t, t.TempDir(), env, "validate", "--strict", "-f", solPath, "-o", "json")
@@ -268,7 +286,7 @@ func TestCookbooksValidateTestUsageAndPackage(t *testing.T) {
 			assert.Zero(t, lintReport.WarnCount)
 
 			// 2. Functional test suite runs cleanly offline.
-			testOut, testErr, testCode := runScafctlWithTimeout(t, cookbookTestTimeout, t.TempDir(), nil, env, "test", "-f", solPath)
+			testOut, testErr, testCode := runScafctlWithTimeout(t, catalogSolutionTestTimeout, t.TempDir(), nil, env, "test", "-f", solPath)
 			require.Equal(t, exitcode.Success, testCode, "functional tests failed for %s:\n%s\n%s", tc.name, testOut, testErr)
 
 			// 3. Usage output exposes parameters, actions, and curated examples.
@@ -349,16 +367,37 @@ func TestCookbooksValidateTestUsageAndPackage(t *testing.T) {
 	}
 }
 
-func TestCookbooksEndToEnd(t *testing.T) {
+func TestCatalogSolutionsEndToEnd(t *testing.T) {
 	t.Parallel()
 
 	root := findProjectRoot()
 
+	t.Run("hello-world runs from any directory via local catalog with zero plugin fetches", func(t *testing.T) {
+		t.Parallel()
+
+		solPath := filepath.Join(root, "examples", "solutions", "hello-world", "solution.yaml")
+		env := maps.Clone(isolatedCatalogEnv(t))
+		emptyCache := t.TempDir()
+		env["XDG_CACHE_HOME"] = emptyCache
+
+		pkgOut, pkgErr, pkgCode := runScafctlWithEnvInDir(t, t.TempDir(), env, "package", "solution", "-f", solPath, "--strict", "--skip-lint", "--skip-tests", "--no-vendor")
+		require.Equal(t, exitcode.Success, pkgCode, "package hello-world failed:\n%s\n%s", pkgOut, pkgErr)
+
+		foreignDir := t.TempDir()
+		runOut, runErr, runCode := runScafctlWithEnvInDir(t, foreignDir, env, "run", "solution", "hello-world")
+		require.Equal(t, exitcode.Success, runCode, "run solution hello-world failed:\n%s\n%s", runOut, runErr)
+		assert.Contains(t, runOut, "Hello, World!")
+
+		customOut, customErr, customCode := runScafctlWithEnvInDir(t, foreignDir, env, "run", "solution", "hello-world", "-r", "greeting=Hi!")
+		require.Equal(t, exitcode.Success, customCode, "run solution hello-world custom greeting failed:\n%s\n%s", customOut, customErr)
+		assert.Contains(t, customOut, "Hi!")
+	})
+
 	t.Run("dev-bootstrap preserves overrides and aggregates missing tool remediation", func(t *testing.T) {
 		t.Parallel()
 
-		solPath := filepath.Join(root, "examples", "solutions", "cookbooks", "dev-bootstrap", "solution.yaml")
-		env := offlineCookbookTestEnv(t, root, "dev-bootstrap")
+		solPath := filepath.Join(root, "examples", "solutions", "catalog", "dev-bootstrap", "solution.yaml")
+		env := offlineCatalogSolutionTestEnv(t, root, "examples/solutions/catalog/dev-bootstrap")
 		workDir := t.TempDir()
 
 		require.NoError(t, os.WriteFile(filepath.Join(workDir, ".env.example"), []byte("PORT=8080\nLOG_LEVEL=info\nAPI_KEY=changeme\nTEMPLATE_SECRET=super-secret-template-value\n"), 0o600))
@@ -399,21 +438,23 @@ func TestCookbooksEndToEnd(t *testing.T) {
 			"-f",
 			solPath,
 			"-r",
-			`tools=[{"name":"missing-one","minVersion":"1.0.0","brew":"one-brew","apt":"one-apt","winget":"Example.One"},{"name":"missing-two","minVersion":"2.0.0","brew":"two-brew","apt":"two-apt","winget":"Example.Two"}]`,
+			`tools=["missing-one>=1.0.0"]`,
+			"-r",
+			`customTools=[{"name":"missing-two","minVersion":"2.0.0","brew":"two-brew","apt":"two-apt","winget":"Example.Two"}]`,
 		)
 		require.NotEqual(t, exitcode.Success, failCode)
 		assert.Contains(t, failErr, "missing-one")
 		assert.Contains(t, failErr, "missing-two")
-		assert.Contains(t, failErr, "brew install one-brew two-brew")
-		assert.Contains(t, failErr, "apt-get install -y one-apt two-apt")
-		assert.Contains(t, failErr, "winget install --exact --id Example.One")
+		assert.Contains(t, failErr, "brew install missing-one two-brew")
+		assert.Contains(t, failErr, "apt-get install -y missing-one two-apt")
+		assert.Contains(t, failErr, "winget install --exact --id Example.Two")
 	})
 
 	t.Run("repo-drift-audit reports drift and remediates with -a fix", func(t *testing.T) {
 		t.Parallel()
 
-		solPath := filepath.Join(root, "examples", "solutions", "cookbooks", "repo-drift-audit", "solution.yaml")
-		env := offlineCookbookTestEnv(t, root, "repo-drift-audit")
+		solPath := filepath.Join(root, "examples", "solutions", "catalog", "repo-drift-audit", "solution.yaml")
+		env := offlineCatalogSolutionTestEnv(t, root, "examples/solutions/catalog/repo-drift-audit")
 		workDir := t.TempDir()
 
 		require.NoError(t, os.MkdirAll(filepath.Join(workDir, ".devcontainer"), 0o750))
@@ -556,8 +597,8 @@ func TestCookbooksEndToEnd(t *testing.T) {
 	t.Run("ai-harness-sync resolves OS paths and deep-merges with backup", func(t *testing.T) {
 		t.Parallel()
 
-		solPath := filepath.Join(root, "examples", "solutions", "cookbooks", "ai-harness-sync", "solution.yaml")
-		env := offlineCookbookTestEnv(t, root, "ai-harness-sync")
+		solPath := filepath.Join(root, "examples", "solutions", "catalog", "ai-harness-sync", "solution.yaml")
+		env := offlineCatalogSolutionTestEnv(t, root, "examples/solutions/catalog/ai-harness-sync")
 		workDir := t.TempDir()
 		userHome := filepath.Join(workDir, "user-home")
 		require.NoError(t, os.MkdirAll(userHome, 0o700))

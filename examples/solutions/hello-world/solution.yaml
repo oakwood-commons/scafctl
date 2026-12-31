@@ -1,24 +1,39 @@
 # A minimal hello-world solution for the official catalog.
-# Run: scafctl run solution -f examples/solutions/hello-world/solution.yaml
+# Run: scafctl run solution hello-world
 
 apiVersion: scafctl.io/v1
 kind: Solution
 
 metadata:
-  name: hello-world-solution
-  displayName: Hello World (Solution)
-  description: |
-    A minimal hello-world solution that demonstrates the basic structure
-    of a scafctl solution. Use this as a starting point for building
-    your own solutions.
+  name: hello-world
+  version: 0.1.0
+  displayName: Hello World
+  description: A minimal starter solution that prints a customizable greeting with zero external dependencies.
   category: getting-started
-  tags: [hello-world, example, starter]
+  tags: [hello-world, example, starter, getting-started]
+  usage:
+    synopsis: Print a customizable greeting message using built-in parameter and message providers.
+    details: |
+      Demonstrates the core structure of a scafctl Solution with one
+      parameterized resolver and one message action. Runs anywhere with zero
+      external plugins or configuration files.
+    examples:
+      - description: Inspect usage and parameters
+        command: scafctl get solution hello-world --usage
+      - description: Run with the default greeting
+        command: scafctl run solution hello-world
+      - description: Override the greeting parameter
+        command: scafctl run solution hello-world -r greeting="Hello, team!"
+      - description: Preview planned actions without executing
+        command: scafctl run solution hello-world --dry-run
 
 spec:
   resolvers:
     greeting:
-      description: The greeting message to display
+      displayName: Greeting Message
+      description: Greeting message printed by the workflow
       type: string
+      example: Hello, World!
       resolve:
         with:
           - provider: parameter
@@ -29,11 +44,33 @@ spec:
   workflow:
     actions:
       displayGreeting:
-        description: Display the greeting message
+        description: Print the resolved greeting message
         provider: message
         inputs:
+          type: success
           message:
-            tmpl: "{{ .greeting }}"
-          style:
-            icon: "\U0001F44B"
-            color: green
+            rslvr: greeting
+
+  testing:
+    cases:
+      default-greeting:
+        description: Verify default greeting prints Hello, World!
+        command: [run, solution]
+        assertions:
+          - expression: __exitCode == 0
+          - contains: "Hello, World!"
+
+      custom-greeting:
+        description: Verify custom greeting parameter overrides the default
+        command: [run, solution]
+        args: ["-r", "greeting=Hello, team!"]
+        assertions:
+          - expression: __exitCode == 0
+          - contains: "Hello, team!"
+
+      dry-run-preview:
+        description: Verify dry-run previews planned actions cleanly
+        command: [run, solution]
+        args: ["--dry-run"]
+        assertions:
+          - expression: __exitCode == 0

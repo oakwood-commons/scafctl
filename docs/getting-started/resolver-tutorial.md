@@ -16,7 +16,7 @@ Every resolver runs up to three ordered **stages** before its value is finalized
 
 ```mermaid
 flowchart LR
-  R["1. resolve<br/>Gather value from provider chain"] --> T["2. transform<br/>Shape __self in-place"] --> V["3. validate<br/>Enforce rules against __self"]
+  R["Stage 1: resolve<br/>Gather value from provider chain"] --> T["Stage 2: transform<br/>Shape __self in-place"] --> V["Stage 3: validate<br/>Enforce rules against __self"]
 ```
 
 - **Resolver stages vs. DAG phases:** `resolve`, `transform`, and `validate` are the stages *inside* a single resolver; **DAG phases** (waves) are the parallel execution batches *across* resolvers computed from dependencies.
@@ -27,7 +27,9 @@ Inspect the `transform` schema and list providers that support it right from the
 ~~~shell
 # Goal: inspect the schema for a resolver's transform stage
 scafctl explain resolver.transform
+~~~
 
+~~~shell
 # Goal: list built-in and official providers supporting the transform capability
 scafctl get provider --capability=transform
 ~~~
@@ -104,8 +106,8 @@ scafctl run resolver -f hello.yaml
 
 Parameters let callers supply inputs from CLI flags, parameter files, stdin, or interactive forms (`greet.yaml`):
 
-<!-- tutorial-file: core/resolvers/greet.yaml -->
-```yaml {hl_lines=[11,12,13,14,15]}
+<!-- tutorial-file: core/resolvers/greet.yaml hl="provider: parameter" hl="key: user_name" hl='default: "World"' -->
+```yaml {hl_lines=[13,15,16]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -138,7 +140,9 @@ Run with the default parameter, then pass `-r user_name=Alice`:
 ~~~shell
 # Goal: run greet.yaml using its inline default parameter value
 scafctl run resolver -f greet.yaml
+~~~
 
+~~~shell
 # Goal: override user_name from the CLI
 scafctl run resolver -f greet.yaml -r user_name=Alice
 ~~~
@@ -194,8 +198,8 @@ scafctl run resolver -f greet.yaml --interactive-params
 
 Resolvers infer DAG edges automatically whenever one resolver references another via `_.name`, `rslvr:`, or `tmpl:` (`config.yaml`):
 
-<!-- tutorial-file: core/resolvers/config.yaml -->
-```yaml {hl_lines=[29,30,31,37,38,39,40,41,42]}
+<!-- tutorial-file: core/resolvers/config.yaml hl="_.environment" hl="_.port" hl="_.base_url" -->
+```yaml {hl_lines=[34,36,46,47,48,49]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -254,9 +258,6 @@ Run `config.yaml` and notice how `-o auto` automatically switches from a flat ta
 ~~~shell
 # Goal: run config.yaml with stderr wave progress and observe -o auto render a tree
 scafctl run resolver -f config.yaml --progress=plain
-
-# Goal: inspect the resolver dependency DAG interactively in a terminal
-scafctl run resolver -f config.yaml -o graph -i
 ~~~
 
 ```output
@@ -271,6 +272,11 @@ scafctl run resolver -f config.yaml -o graph -i
 └── port: 8080
 ```
 
+~~~shell
+# Goal: render the resolver dependency DAG statically or interactively with -i
+scafctl run resolver -f config.yaml -o graph -i
+~~~
+
 `environment` and `port` ran in Phase 1, `base_url` ran in Phase 2, and `config` assembled them in Phase 3 without any manual `dependsOn` boilerplate.
 
 ---
@@ -279,8 +285,8 @@ scafctl run resolver -f config.yaml -o graph -i
 
 The `transform` stage shapes a resolver's value in place after `resolve` succeeds. Inside `transform`, `__self` holds the current value, and each step receives the output of the step before it (`transform.yaml`):
 
-<!-- tutorial-file: core/resolvers/transform.yaml -->
-```yaml {hl_lines=[17,18,19,20,21,22,23,35,36,37,38,39,40,41]}
+<!-- tutorial-file: core/resolvers/transform.yaml hl="block:transform:" -->
+```yaml {hl_lines=[18,19,20,21,22,23,24,25,37,38,39,40,41,42,43,44]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -333,9 +339,6 @@ Run `transform.yaml` with `-o auto`, or request `-o json` when piping exact JSON
 ~~~shell
 # Goal: observe chained __self string trimming and map.merge enrichment in -o auto tree output
 scafctl run resolver -f transform.yaml
-
-# Goal: emit exact JSON types for downstream machine consumption
-scafctl run resolver -f transform.yaml -o json
 ~~~
 
 ```output
@@ -349,6 +352,11 @@ scafctl run resolver -f transform.yaml -o json
 └── raw_input: hello world
 ```
 
+~~~shell
+# Goal: emit exact JSON types for downstream machine consumption
+scafctl run resolver -f transform.yaml -o json
+~~~
+
 Each `transform.with` step refined `__self` in place without introducing intermediate helper resolvers.
 
 ---
@@ -357,8 +365,8 @@ Each `transform.with` step refined `__self` in place without introducing interme
 
 The `validate` stage runs after `transform` and checks all rules on `__self`, aggregating every failure rather than stopping at the first error. Individual rules inside `validate.with` can also carry their own `when` condition (`validation.yaml`):
 
-<!-- tutorial-file: core/resolvers/validation.yaml -->
-```yaml {hl_lines=[27,28,29,30,31,42,43,44,45,46,47,48,49,64,65,66]}
+<!-- tutorial-file: core/resolvers/validation.yaml hl="block:validate:" -->
+```yaml {hl_lines=[28,29,30,31,32,33,44,45,46,47,48,49,50,51,52,53,64,65,66,67,68,69,70,71,72,73,74,75]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -442,9 +450,6 @@ By default, `scafctl run resolver` uses `--on-validation-error=warn`: it prints 
 ~~~shell
 # Goal: observe aggregated multi-rule validation warnings under default --on-validation-error=warn
 scafctl run resolver -f validation.yaml -r email=not-an-email.test
-
-# Goal: enforce validation strictly (exits with code 2 on failure)
-scafctl validate resolver -f validation.yaml -r env=production -r appName=my-app
 ~~~
 
 ```output
@@ -463,6 +468,11 @@ scafctl validate resolver -f validation.yaml -r env=production -r appName=my-app
 ╰ _ ───────────────── map: 1/4 ╯
 ```
 
+~~~shell
+# Goal: enforce validation strictly (exits with code 2 on failure)
+scafctl validate resolver -f validation.yaml -r env=production -r appName=my-app
+~~~
+
 `run resolver` lets you inspect bad values safely, while `validate resolver` enforces validation gates in CI.
 
 ---
@@ -471,8 +481,8 @@ scafctl validate resolver -f validation.yaml -r env=production -r appName=my-app
 
 Attach `when` at the resolver level to skip an entire resolver, or on an individual `transform.with` / `resolve.with` step to gate one step (`conditional.yaml`):
 
-<!-- tutorial-file: core/resolvers/conditional.yaml -->
-```yaml {hl_lines=[19,20,39,40]}
+<!-- tutorial-file: core/resolvers/conditional.yaml hl="block:when:" -->
+```yaml {hl_lines=[22,23,44,45]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -528,9 +538,6 @@ Compare default (`development`) vs. `production`:
 ~~~shell
 # Goal: run with default development env (prod_config is skipped)
 scafctl run resolver -f conditional.yaml
-
-# Goal: switch to production to include prod_config
-scafctl run resolver -f conditional.yaml -r env=production
 ~~~
 
 ```output
@@ -541,6 +548,11 @@ scafctl run resolver -f conditional.yaml -r env=production
     └── transformed: true
 ```
 
+~~~shell
+# Goal: switch to production to include prod_config
+scafctl run resolver -f conditional.yaml -r env=production
+~~~
+
 Skipped resolvers are omitted from the resolved output map, while `-r env=production` includes `prod_config`.
 
 ---
@@ -549,8 +561,8 @@ Skipped resolvers are omitted from the resolved output map, while `-r env=produc
 
 `resolve.with` acts as a fallback chain: sources are tried top-to-bottom until one succeeds. Set `continueOnError` to a boolean or a CEL expression inspecting `__error` to recover selectively, and use `messages.error` to format user-friendly errors (`fallback.yaml`):
 
-<!-- tutorial-file: core/resolvers/fallback.yaml -->
-```yaml {hl_lines=[15,16,32,33,34]}
+<!-- tutorial-file: core/resolvers/fallback.yaml hl="block:continueOnError:" hl="block:messages:" -->
+```yaml {hl_lines=[16,17,31,32,33]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -604,9 +616,6 @@ Run `fallback.yaml` to see conditional recovery fall through to static defaults,
 ~~~shell
 # Goal: verify file-not-found recovery falls back to static defaults
 scafctl run resolver -f fallback.yaml
-
-# Goal: trigger the custom messages.error template on port validation failure
-scafctl validate resolver -f fallback.yaml -r port=80
 ~~~
 
 ```output
@@ -616,6 +625,11 @@ scafctl validate resolver -f fallback.yaml -r port=80
 │   └── timeout: 30
 └── port: 8080
 ```
+
+~~~shell
+# Goal: trigger the custom messages.error template on port validation failure
+scafctl validate resolver -f fallback.yaml -r port=80
+~~~
 
 Conditional `continueOnError` recovers only on expected missing-file errors rather than masking unexpected parse or permission failures.
 
@@ -629,7 +643,7 @@ Resolvers support read-only HTTP calls via the `http` provider, including `accep
 > **Resolvers run during `--dry-run`:** Because `scafctl run solution --dry-run` and `scafctl render solution` execute all resolvers to build the action plan, keep `spec.resolvers` strictly **read-only** (`GET` or GraphQL `query` lookups). Place mutating HTTP requests (`POST`/`PUT`/`PATCH`/`DELETE`) in `spec.workflow.actions` -- enforced by the `http-mutating-in-resolver` and `write-operation-in-resolver` lint rules.
 
 <!-- tutorial-file: core/resolvers/http-lookup.yaml -->
-```yaml {hl_lines=[11,33,43]}
+```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -640,16 +654,16 @@ spec:
   resolvers:
     api_token:
       description: Fixed demo API token, redacted in table output
+      type: string
       sensitive: true
       resolve:
         with:
           - provider: static
             inputs:
-              value:
-                value: demo-token
+              value: demo-token
 
     api_data:
-      description: Read-only HTTP GET request returning parsed response metadata
+      description: Read-only HTTP GET request returning projected status metadata
       type: any
       resolve:
         with:
@@ -661,8 +675,13 @@ spec:
               headers:
                 Accept: application/json
                 Authorization:
-                  tmpl: "Bearer {{ .api_token.value }}"
+                  tmpl: "Bearer {{ .api_token }}"
               timeout: 10
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: '{"statusCode": __self.statusCode, "success": __self.success}'
 
     optional_resource:
       description: Read-only lookup treating 404 Not Found as a normal result
@@ -675,17 +694,33 @@ spec:
               method: GET
               acceptableStatusCodes: [200, 404]
               timeout: 10
+      transform:
+        with:
+          - provider: cel
+            inputs:
+              expression: '{"statusCode": __self.statusCode, "success": __self.success}'
 ```
 <!-- /tutorial-file -->
 
-Run `http-lookup.yaml` and project the status codes using `-e`:
+Run `http-lookup.yaml` directly with no filter flags:
 
 ~~~shell
-# Goal: execute read-only HTTP lookups and project both status codes
-scafctl run resolver -f http-lookup.yaml -e '{"getStatus": _.api_data.statusCode, "optionalStatus": _.optional_resource.statusCode}'
+# Goal: execute read-only HTTP lookups and observe transformed status alongside [REDACTED] api_token
+scafctl run resolver -f http-lookup.yaml
 ~~~
 
-Both `200` and `404` succeeded (`success: true`) while `api_token` stayed redacted in human table output.
+```output
+.
+├── api_data
+│   ├── statusCode: 200
+│   └── success: true
+├── api_token: [REDACTED]
+└── optional_resource
+    ├── statusCode: 404
+    └── success: true
+```
+
+Both `200` and `404` succeeded (`success: true`) while `api_token` stayed `[REDACTED]` in human output.
 
 ---
 
@@ -694,7 +729,7 @@ Both `200` and `404` succeeded (`success: true`) while `api_token` stayed redact
 Combine `resolve -> transform -> validate` with `forEach` iteration and `sensitive: true` redaction in one pipeline (`pipeline.yaml`):
 
 <!-- tutorial-file: core/resolvers/pipeline.yaml -->
-```yaml {hl_lines=[21,55,56,57,58,59,60]}
+```yaml
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -724,12 +759,11 @@ spec:
               operation: get
               name: DATABASE_URL
               raw: true
-          - provider: cel
-            inputs:
-              expression: |
-                _.environment == 'production'
-                  ? 'postgres://prod-db.internal:5432/app'
-                  : 'postgres://localhost:5432/app_dev'
+              default:
+                expr: >-
+                  _.environment == 'production'
+                    ? 'postgres://prod-db.internal:5432/app'
+                    : 'postgres://localhost:5432/app_dev'
 
     raw_users:
       description: Source user inventory
@@ -782,12 +816,6 @@ Items where `when` evaluates to `false` are removed from the output array by def
 ~~~shell
 # Goal: run pipeline.yaml and observe forEach filtering alongside [REDACTED] sensitive values
 scafctl run resolver -f pipeline.yaml
-
-# Goal: reveal sensitive values in human output when explicitly needed
-scafctl run resolver -f pipeline.yaml --show-sensitive
-
-# Goal: extract only active_user_labels as JSON for downstream scripting
-scafctl run resolver active_user_labels -f pipeline.yaml -o json
 ~~~
 
 ```output
@@ -810,6 +838,25 @@ scafctl run resolver active_user_labels -f pipeline.yaml -o json
         └── name: Carol
 ```
 
+Pass `--show-sensitive` when you explicitly want to inspect redacted values locally:
+
+~~~shell
+# Goal: reveal sensitive values in human output when explicitly needed
+scafctl run resolver -f pipeline.yaml --show-sensitive
+~~~
+
+```output
+.
+├── active_user_labels: [0:Alice, 2:Carol]
+├── database_url: postgres://localhost:5432/app_dev
+...
+```
+
+~~~shell
+# Goal: extract only active_user_labels as JSON for downstream scripting
+scafctl run resolver active_user_labels -f pipeline.yaml -o json
+~~~
+
 `sensitive: true` keeps `database_url` redacted in human table/tree output unless `--show-sensitive` or `-o json`/`-o yaml` is requested, while `forEach` filtered out inactive user `Bob` before `validate` checked `size(__self) > 0`.
 
 ---
@@ -823,4 +870,4 @@ scafctl run resolver active_user_labels -f pipeline.yaml -o json
 ## Next Step
 
 - **STEP 03 OF 06:** [Actions](actions-tutorial.md) -- Orchestrate parallel workflows, `forEach`, retries, and guaranteed `finally` cleanup.
-- **Related:** [CLI Output Formats & Filtering](../guides/authoring/output-formats-and-filtering.md), [Solution YAML Schema Reference](../reference/solution-schema-reference.md#resolver), [Built-In Provider Reference](../reference/builtin-providers-reference.md)
+- **Related:** [Multi-Auth & Keyless Workflows](../guides/auth/multi-auth-keyless-workflows.md), [CLI Output Formats & Filtering](../guides/authoring/output-formats-and-filtering.md), [Solution YAML Schema Reference](../reference/solution-schema-reference.md#resolver), [Built-In Provider Reference](../reference/builtin-providers-reference.md)

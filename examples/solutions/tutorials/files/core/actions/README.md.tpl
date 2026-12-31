@@ -40,6 +40,12 @@ This lab folder contains 8 progressive workflow solutions covering dependencies,
 
 # Goal: run workflow.finally cleanup and inspect workflow.outputs
 {{ .bin }} run solution -f finally-demo.yaml
+
+# Goal: render the completed diamond DAG statically
+{{ .bin }} run solution -f parallel-pipeline.yaml -o graph
+
+# Goal: preview the expanded action dependency graph statically
+{{ .bin }} render solution -f foreach-demo.yaml --action-graph
 ~~~
 
 Takeaway: `spec.workflow.actions` orders work by `dependsOn` and `__actions` references while `finally` guarantees teardown even when main actions fail.
@@ -50,7 +56,7 @@ Takeaway: `spec.workflow.actions` orders work by `dependsOn` and `__actions` ref
 # Goal: watch live phased DAG execution in an interactive terminal
 {{ .bin }} run solution -f parallel-pipeline.yaml -o graph -i
 
-# Goal: preview the static action dependency graph without executing actions
+# Goal: explore expanded forEach nodes and materialized inputs interactively
 {{ .bin }} render solution -f foreach-demo.yaml --action-graph -i
 
 # Goal: browse declared actions interactively

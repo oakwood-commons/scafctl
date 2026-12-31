@@ -42,7 +42,10 @@ This lab folder contains 9 progressive solutions covering the 3-stage resolver p
 # Goal: verify fallback recovery from a missing local file to static defaults
 {{ .bin }} run resolver -f fallback.yaml
 
-# Goal: inspect forEach filtering and sensitive redaction in table vs JSON output
+# Goal: run read-only HTTP lookups without extra projection flags
+{{ .bin }} run resolver -f http-lookup.yaml
+
+# Goal: inspect forEach filtering and sensitive redaction in table vs revealed output
 {{ .bin }} run resolver -f pipeline.yaml
 {{ .bin }} run resolver -f pipeline.yaml --show-sensitive
 ~~~

@@ -255,7 +255,7 @@ jobs:
           GIT_REF_NAME: ${{ github.ref_name }}
           RUN_NUMBER: ${{ github.run_number }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
-          MANIFEST_FILE: examples/solutions/cookbooks/catalog-manifest.txt
+          MANIFEST_FILE: examples/solutions/catalog/catalog-manifest.txt
         run: |
           set -euo pipefail
           export XDG_CONFIG_HOME="${RUNNER_TEMP}/catalog-xdg-config"
