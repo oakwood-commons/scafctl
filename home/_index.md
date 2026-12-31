@@ -125,7 +125,7 @@ type: docs
       <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
       <h3>Provider</h3>
     </div>
-    <p>A stateless execution primitive that powers resolvers and actions. Ships with 17 built-in providers and 7 official plugin providers auto-fetched from OCI catalogs.</p>
+    <p>A stateless execution primitive that powers resolvers and actions. Ships with 19 built-in providers and 5 official plugin providers auto-fetched from OCI catalogs.</p>
   </div>
 </div>
 
@@ -133,7 +133,7 @@ type: docs
 
 ## Providers
 
-`scafctl` ships with 17 built-in providers and 7 official plugin providers (24 total, auto-resolved on first use):
+`scafctl` ships with 19 built-in providers and 5 official plugin providers (24 total, auto-resolved on first use):
 
 `cel` | `cosign` | `debug` | `directory` | `env` | `exec` | `file` | `git` | `github` | `go-template` | `hcl` | `http` | `identity` | `kubeconfig` | `message` | `metadata` | `oci` | `parameter` | `secret` | `sleep` | `solution` | `state` | `static` | `validation`
 

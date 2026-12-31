@@ -7,10 +7,10 @@ aliases:
 
 # Provider Reference
 
-This guide covers detailed usage patterns and examples for the **7 official plugin providers** plus narrative patterns (`http` pagination/polling, `go-template` directory fan-out and ignored blocks, `parameter` read modes, and `forEach`) for the **17 built-in providers**.
+This guide covers detailed usage patterns and examples for the **5 official plugin providers** plus narrative patterns (`http` pagination/polling, `go-template` directory fan-out and ignored blocks, `parameter` read modes, and `forEach`) for the **19 built-in providers**.
 
 > [!TIP]
-> **Auto-Generated Schemas:** Full input/output schemas, defaults, constraints, and CLI flags for all 17 compiled-in providers -- plus the official plugin provider and auth handler catalog manifests -- live in [Built-In Provider & Official Catalog Reference](builtin-providers-reference.md).
+> **Auto-Generated Schemas:** Full input/output schemas, defaults, constraints, and CLI flags for all 19 compiled-in providers -- plus the official plugin provider and auth handler catalog manifests -- live in [Built-In Provider & Official Catalog Reference](builtin-providers-reference.md).
 
 ## Overview
 
