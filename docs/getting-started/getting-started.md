@@ -257,17 +257,17 @@ scafctl run solution -f action-deps.yaml -o graph
 ~~~
 
 ```output
-   Action Phase 1     ->     Action Phase 2     ->         Action Phase 3
-╭───────────────────╮     ╭───────────────────╮     ╭──────────────────────────╮
-│ ✓ prepare         │ ──▶ │ ✓ lint            │ ──▶ │ ✓ package                │
-│ succeeded · 733µs │     │ succeeded · 875µs │     │ succeeded · 121µs        │
-╰───────────────────╯     │ [<- prepare]      │     │ [<- lint, prepare, test] │
-                          ╰───────────────────╯     ╰──────────────────────────╯
-                          ╭───────────────────╮
-                          │ ✓ test            │
-                          │ succeeded · 762µs │
-                          │ [<- prepare]      │
-                          ╰───────────────────╯
+   Action Phase 1     ->      Action Phase 2     ->            Action Phase 3
+╭───────────────────╮     ╭────────────────────╮     ╭────────────────────────────────╮
+│ ✓ prepare         │ ──▶ │ ✓ lint             │ ──▶ │ ✓ package                      │
+│ succeeded · 467µs │     │ succeeded · 149µs  │     │ succeeded · 97µs               │
+╰───────────────────╯     │ dependsOn: prepare │     │ dependsOn: lint, prepare, test │
+                          ╰────────────────────╯     ╰────────────────────────────────╯
+                          ╭────────────────────╮
+                          │ ✓ test             │
+                          │ succeeded · 170µs  │
+                          │ dependsOn: prepare │
+                          ╰────────────────────╯
 ```
 
 ~~~shell

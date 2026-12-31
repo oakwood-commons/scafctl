@@ -162,7 +162,7 @@ func TestLockSchema_DetailCardAndSnapshot(t *testing.T) {
 			kvx.WithAppName("mycli lock update"),
 		)
 		require.NoError(t, err, "dims=%dx%d", dims[0], dims[1])
-		assert.Contains(t, snap, "mycli lock update", "dims=%dx%d", dims[0], dims[1])
+		assert.Contains(t, snap, "🔒 Lock Update", "dims=%dx%d", dims[0], dims[1])
 		assert.Contains(t, snap, "Summary", "dims=%dx%d", dims[0], dims[1])
 		assert.Contains(t, snap, "Updates", "dims=%dx%d", dims[0], dims[1])
 		assert.Contains(t, snap, "Dependencies", "dims=%dx%d", dims[0], dims[1])

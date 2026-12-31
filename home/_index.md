@@ -336,35 +336,35 @@ scafctl run solution -f pipeline.yaml -o graph
 Action Phase 1
 ╭────────────────────────────────────────────╮
 │ ✓ build                                    │
-│ succeeded · 236µs                          │
+│ succeeded · 223µs                          │
 ╰────────────────────────────────────────────╯
                       │
                       ▼
 Action Phase 2
 ╭────────────────────────────────────────────╮
 │ ✓ test                                     │
-│ succeeded · 122µs                          │
-│ [<- build]                                 │
+│ succeeded · 108µs                          │
+│ dependsOn: build                           │
 ╰────────────────────────────────────────────╯
                       │
                       ▼
 Action Phase 3
 ╭────────────────────────────────────────────╮
 │ ✓ deploy[0]                                │
-│ succeeded · 149µs                          │
-│ [<- test]                                  │
+│ succeeded · 152µs                          │
+│ dependsOn: test                            │
 ╰────────────────────────────────────────────╯
 ╭────────────────────────────────────────────╮
 │ ✓ deploy[1]                                │
-│ succeeded · 96µs                           │
-│ [<- test]                                  │
+│ succeeded · 98µs                           │
+│ dependsOn: test                            │
 ╰────────────────────────────────────────────╯
                       │
                       ▼
 Finally
 ╭────────────────────────────────────────────╮
 │ ✓ notify                                   │
-│ succeeded · finally · 88µs                 │
+│ succeeded · finally · 77µs                 │
 ╰────────────────────────────────────────────╯
 ```
 

@@ -155,7 +155,7 @@ func TestGetProviderDetail_ResizeSnapshots(t *testing.T) {
 			kvx.WithDisplaySchemaJSON(providerDetailSchemaJSON),
 		)
 		require.NoError(t, err)
-		assert.Contains(t, snap, "http")
+		assert.Contains(t, snap, "📦 http")
 		assert.Contains(t, snap, "Input Schema")
 		for _, ln := range strings.Split(strings.TrimRight(snap, "\n"), "\n") {
 			assert.LessOrEqual(t, lipgloss.Width(ln), width, "provider detail line exceeds width %d: %q", width, ln)
@@ -177,7 +177,7 @@ func TestGetProviderDetail_ResizeSnapshots(t *testing.T) {
 		cfg.NoColor = true
 		cfg.DisplaySchema = dsOp
 		snap := tui.RenderSnapshot(rootObj, cfg)
-		assert.Contains(t, snap, "send_request")
+		assert.Contains(t, snap, "⚡ send_request")
 		assert.Contains(t, snap, "Input Schema")
 		for _, ln := range strings.Split(strings.TrimRight(snap, "\n"), "\n") {
 			assert.LessOrEqual(t, lipgloss.Width(ln), width, "operation detail line exceeds width %d: %q", width, ln)

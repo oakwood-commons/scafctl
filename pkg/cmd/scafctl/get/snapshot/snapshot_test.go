@@ -336,7 +336,7 @@ func TestRunShow_GraphOutputAndInteractive(t *testing.T) {
 		assert.Contains(t, out, "Phase 2")
 		assert.Contains(t, out, "env")
 		assert.Contains(t, out, "endpoint")
-		assert.Contains(t, out, "[<- env]")
+		assert.Contains(t, out, "dependsOn: env")
 	})
 
 	t.Run("-o graph supports --where node filtering", func(t *testing.T) {

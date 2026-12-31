@@ -180,18 +180,17 @@ func TestBuildRunFormSchema_SensitiveBoolObjectDefaultsAndRuntimeRequired(t *tes
 	initOverride := formschema.PrepareInitialFormValues(map[string]any{"objCfg": map[string]any{"k": "custom"}}, params)
 	assert.JSONEq(t, `{"k":"custom"}`, initOverride["objCfg"].(string))
 
-	cfg := tui.DefaultConfig()
-	cfg.Width = 90
-	cfg.Height = 24
-	cfg.NoColor = true
-	cfg.StartKeys = []string{"<Ctrl+s>"}
-	res, runErr := tui.RunForm(
+	res, runErr := skvx.RunForm(
 		map[string]any{"runtimeReq": "provided", "secretFlag": "true"},
 		schemaJSON,
-		cfg,
-		tea.WithoutRenderer(),
-		tea.WithInput(bytes.NewReader(nil)),
-		tea.WithWindowSize(90, 24),
+		skvx.WithDimensions(90, 24),
+		skvx.WithNoColor(true),
+		skvx.WithStartKeys([]string{"<Ctrl+s>"}),
+		skvx.WithProgramOptions(
+			tea.WithoutRenderer(),
+			tea.WithInput(bytes.NewReader(nil)),
+			tea.WithWindowSize(90, 24),
+		),
 	)
 	require.NoError(t, runErr)
 	require.True(t, res.Submitted)

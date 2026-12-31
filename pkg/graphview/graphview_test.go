@@ -207,7 +207,7 @@ func TestFromResolverGraph(t *testing.T) {
 		assert.Contains(t, out, "Phase 2")
 		assert.Contains(t, out, "env")
 		assert.Contains(t, out, "url")
-		assert.Contains(t, out, "[<- env, host]")
+		assert.Contains(t, out, "dependsOn: env, host")
 	})
 }
 
@@ -493,6 +493,7 @@ func TestFromActionGraph(t *testing.T) {
 		)
 		require.NoError(t, err)
 		assert.Regexp(t, `Action Phase 1\s+->\s+Action Phase 2\s+->\s+Finally`, wideSnap)
+		assert.Contains(t, wideSnap, "dependsOn: build")
 
 		narrowSnap, err := kvx.Snapshot(view,
 			kvx.WithAppName("scafctl render solution"),
@@ -506,6 +507,32 @@ func TestFromActionGraph(t *testing.T) {
 		assert.Contains(t, narrowSnap, "Finally")
 		assert.Contains(t, narrowSnap, "▼")
 	})
+}
+
+func TestGraphView_FooterNavigationHints(t *testing.T) {
+	// Not parallelized: direct tui.RenderSnapshot mutates package-level kvx expression state.
+	graph := &action.Graph{
+		ExecutionOrder: [][]string{{"build"}, {"deploy"}},
+		Actions: map[string]*action.ExpandedAction{
+			"build":  {Action: &action.Action{Name: "build", Provider: "exec"}, ExpandedName: "build", Section: "actions"},
+			"deploy": {Action: &action.Action{Name: "deploy", Provider: "exec"}, ExpandedName: "deploy", Section: "actions", Dependencies: []string{"build"}},
+		},
+	}
+	view := FromActionGraph(graph)
+	root, err := core.LoadObject(view)
+	require.NoError(t, err)
+	_, ds, err := tui.ParseSchemaWithDisplay(SchemaJSON())
+	require.NoError(t, err)
+
+	cfg := tui.DefaultConfig()
+	cfg.AppName = "scafctl render solution"
+	cfg.Width = 140
+	cfg.Height = 24
+	cfg.NoColor = true
+	cfg.DisplaySchema = ds
+	snap := tui.RenderSnapshot(root, cfg)
+	assert.Contains(t, snap, "←/→ phase")
+	assert.Contains(t, snap, "↑/↓ node")
 }
 
 func TestFromSnapshot(t *testing.T) {
@@ -819,8 +846,8 @@ func TestFromSnapshot_RoundTripDependencyEdges(t *testing.T) {
 	assert.Contains(t, rendered, "Phase 1")
 	assert.Contains(t, rendered, "Phase 2")
 	assert.Contains(t, rendered, "Phase 3")
-	assert.Contains(t, rendered, "[<- a]")
-	assert.Contains(t, rendered, "[<- a, b]")
+	assert.Contains(t, rendered, "dependsOn: a")
+	assert.Contains(t, rendered, "dependsOn: a, b")
 }
 
 func TestFormatCompletionBanner(t *testing.T) {
