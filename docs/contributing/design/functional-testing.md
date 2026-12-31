@@ -15,59 +15,59 @@ This is the primary mechanism for validating solutions in CI and during developm
 
 ---
 
-## Implementation Status
+## Architecture Concerns
 
-| Feature | Status | Notes |
-| ------- | ------ | ----- |
-| `test functional` CLI command | ✅ Done | `pkg/cmd/scafctl/test/functional.go` |
-| `test list` CLI subcommand | ✅ Done | `pkg/cmd/scafctl/test/list.go` |
-| Test spec types | ✅ Done | `pkg/solution/soltesting/types.go` |
-| Builtin tests | ✅ Done | Parse, resolve, render, lint in `builtins.go` |
-| Command-based test execution | ✅ Done | In-process cobra execution via `CommandBuilder` |
-| CEL assertions | ✅ Done | `pkg/solution/soltesting/assertions.go` |
-| Regex assertions | ✅ Done | |
-| Contains assertions | ✅ Done | |
-| Negation assertions | ✅ Done | `notContains`, `notRegex` |
-| Golden file snapshots | ✅ Done | `pkg/solution/soltesting/snapshot.go` |
-| Init scripts (exec provider) | ✅ Done | `InitStep` with exec provider schema |
-| Test file includes | ✅ Done | `TestInclude` discovery source in bundler |
-| Temp directory sandbox | ✅ Done | `pkg/solution/soltesting/sandbox.go` |
-| JUnit XML reporting | ✅ Done | `pkg/solution/soltesting/junit.go` |
-| Compose support for tests | ✅ Done | `mergeTests()` and `mergeTestConfig()` in compose |
-| Parallel test execution | ✅ Done | Semaphore-based concurrency control |
-| CEL assertion diagnostics | ✅ Done | `pkg/solution/soltesting/diagnostics.go` |
-| Suite-level setup | ✅ Done | `testing.config.setup` with base sandbox copy |
-| Test tags and filtering | ✅ Done | `--tag` flag, `tags` field on test cases |
-| Per-test environment variables | ✅ Done | `env` field on test cases |
-| Cleanup steps | ✅ Done | `cleanup` field, runs even on failure |
-| Test inheritance (extends) | ✅ Done | `pkg/solution/soltesting/inheritance.go` |
-| Assertion target (stderr) | ✅ Done | `target` field: `stdout`, `stderr`, `combined` |
-| File assertions (`__files`) | ✅ Done | Diff-based sandbox file change detection |
-| Fail-fast (per-solution) | ✅ Done | `--fail-fast` stops remaining tests per solution |
-| Test name validation | ✅ Done | Enforced in `TestCase.Validate()` |
-| Selective builtin skip | ✅ Done | `SkipBuiltinsValue` with custom unmarshal |
-| In-process command execution | ✅ Done | `Root()` with `*RootOptions`, `CommandBuilder` |
-| Concurrency control | ✅ Done | `-j` flag, `--sequential` as sugar for `-j 1` |
-| Conditional skip (CEL `skip` expression) | ✅ Done | CEL-based runtime skip evaluation |
-| Test retries | ✅ Done | `retries` field for flaky test resilience |
-| Suite-level cleanup | ✅ Done | `testing.config.cleanup` for teardown after all tests |
-| File size guard | ✅ Done | Cap `files[].content` at 10MB to prevent OOM |
-| In-process execution safety | ✅ Done | `Root()` accepts `*RootOptions`, no package-level state |
-| Unused template lint warning | ✅ Done | `unused-template` lint rule |
-| Solution filtering (`--solution`) | ✅ Done | Glob-based solution name filtering |
-| `--filter` solution/test format | ✅ Done | `--filter "solution/test-name"` glob support |
-| `--dry-run` flag | ✅ Done | Validate test definitions without executing |
-| Suite-level `env` | ✅ Done | `testing.config.env` shared across all tests |
-| Binary file content guard | ✅ Done | Non-UTF-8 files get `content` set to `"<binary file>"` |
-| Test execution ordering | ✅ Done | Alphabetical by name; builtins first |
-| Field max limits | ✅ Done | `assertions: 100`, `files: 50`, `tags: 20`, extends depth: 10 |
-| Glob zero-match error | ✅ Done | Test `files` globs matching zero files produce `error` |
-| Environment precedence chain | ✅ Done | process → `testing.config.env` → `TestCase.env` → `InitStep.env` |
-| `TestCase.Validate()` | ✅ Done | Comprehensive test case validation method |
-| Extends non-existent error | ✅ Done | `extends` referencing non-existent test names is a parse-time error |
-| Tests per solution limit | ✅ Done | Max 500 tests per solution |
-| Watch mode (`--watch`) | ✅ Done | `fsnotify`-based file watcher in `soltesting/watch.go` |
-| Auto-generated tests (`-o test`) | ✅ Done | `pkg/solution/soltesting/generate.go`; wired into `render solution`, `run resolver`, `run solution` |
+| Feature | Notes |
+| ------- | ----- |
+| `test functional` CLI command | `pkg/cmd/scafctl/test/functional.go` |
+| `test list` CLI subcommand | `pkg/cmd/scafctl/test/list.go` |
+| Test spec types | `pkg/solution/soltesting/types.go` |
+| Builtin tests | Parse, resolve, render, lint in `builtins.go` |
+| Command-based test execution | In-process cobra execution via `CommandBuilder` |
+| CEL assertions | `pkg/solution/soltesting/assertions.go` |
+| Regex assertions | |
+| Contains assertions | |
+| Negation assertions | `notContains`, `notRegex` |
+| Golden file snapshots | `pkg/solution/soltesting/snapshot.go` |
+| Init scripts (exec provider) | `InitStep` with exec provider schema |
+| Test file includes | `TestInclude` discovery source in bundler |
+| Temp directory sandbox | `pkg/solution/soltesting/sandbox.go` |
+| JUnit XML reporting | `pkg/solution/soltesting/junit.go` |
+| Compose support for tests | `mergeTests()` and `mergeTestConfig()` in compose |
+| Parallel test execution | Semaphore-based concurrency control |
+| CEL assertion diagnostics | `pkg/solution/soltesting/diagnostics.go` |
+| Suite-level setup | `testing.config.setup` with base sandbox copy |
+| Test tags and filtering | `--tag` flag, `tags` field on test cases |
+| Per-test environment variables | `env` field on test cases |
+| Cleanup steps | `cleanup` field, runs even on failure |
+| Test inheritance (extends) | `pkg/solution/soltesting/inheritance.go` |
+| Assertion target (stderr) | `target` field: `stdout`, `stderr`, `combined` |
+| File assertions (`__files`) | Diff-based sandbox file change detection |
+| Fail-fast (per-solution) | `--fail-fast` stops remaining tests per solution |
+| Test name validation | Enforced in `TestCase.Validate()` |
+| Selective builtin skip | `SkipBuiltinsValue` with custom unmarshal |
+| In-process command execution | `Root()` with `*RootOptions`, `CommandBuilder` |
+| Concurrency control | `-j` flag, `--sequential` as sugar for `-j 1` |
+| Conditional skip (CEL `skip` expression) | CEL-based runtime skip evaluation |
+| Test retries | `retries` field for flaky test resilience |
+| Suite-level cleanup | `testing.config.cleanup` for teardown after all tests |
+| File size guard | Cap `files[].content` at 10MB to prevent OOM |
+| In-process execution safety | `Root()` accepts `*RootOptions`, no package-level state |
+| Unused template lint warning | `unused-template` lint rule |
+| Solution filtering (`--solution`) | Glob-based solution name filtering |
+| `--filter` solution/test format | `--filter "solution/test-name"` glob support |
+| `--dry-run` flag | Validate test definitions without executing |
+| Suite-level `env` | `testing.config.env` shared across all tests |
+| Binary file content guard | Non-UTF-8 files get `content` set to `"<binary file>"` |
+| Test execution ordering | Alphabetical by name; builtins first |
+| Field max limits | `assertions: 100`, `files: 50`, `tags: 20`, extends depth: 10 |
+| Glob zero-match error | Test `files` globs matching zero files produce `error` |
+| Environment precedence chain | process → `testing.config.env` → `TestCase.env` → `InitStep.env` |
+| `TestCase.Validate()` | Comprehensive test case validation method |
+| Extends non-existent error | `extends` referencing non-existent test names is a parse-time error |
+| Tests per solution limit | Max 500 tests per solution |
+| Watch mode (`--watch`) | `fsnotify`-based file watcher in `soltesting/watch.go` |
+| Auto-generated tests (`-o test`) | `pkg/solution/soltesting/generate.go`; wired into `render solution`, `run resolver`, `run solution` |
 
 ---
 
@@ -479,7 +479,7 @@ bundle:
 | ----- | -------- |
 | **Development** | `files` paths are resolved relative to the solution directory. The runner copies them into the sandbox before init/command execution |
 | **Build** | `scafctl package` auto-discovers files referenced in `spec.testing.cases[*].files` and includes them in the bundle artifact as a `TestInclude` discovery source |
-| **Lint** | `scafctl lint` produces an **error** if test files are not covered by `bundle.include` patterns. Tests must work from remote catalog artifacts |
+| **Lint** | `scafctl validate` produces an **error** if test files are not covered by `bundle.include` patterns. Tests must work from remote catalog artifacts |
 | **Bundle extraction** | Test files are extracted alongside solution files when a bundled solution is unpacked |
 
 Files are copied into the sandbox maintaining their relative directory structure. Path traversal above the solution root (`..`) is rejected. Symlinks are not supported and are rejected.
@@ -490,7 +490,7 @@ Globs in the `files` field (e.g., `testdata/**/*.json`) are resolved at **sandbo
 
 - Globs are expanded against the solution source directory (or the suite-level base sandbox if `testing.config.setup` is defined)
 - **Zero-match globs produce a test `error`**, not a silent no-op. This catches typos and missing test data early
-- Glob patterns are validated at lint time — `scafctl lint` warns on syntactically invalid glob patterns
+- Glob patterns are validated at lint time — `scafctl validate` warns on syntactically invalid glob patterns
 - Resolved paths are logged in verbose output for debugging
 
 ---
@@ -503,7 +503,7 @@ Tests can inherit from template tests using the `extends` field. This reduces du
 
 Test names starting with `_` are **templates** — they are not executed directly and do not appear in test output. They exist only to be inherited by other tests.
 
-`scafctl lint` produces a **warning** for templates that are never referenced by any `extends` field. Template-only compose files (containing only `_`-prefixed tests) are valid.
+`scafctl validate` produces a **warning** for templates that are never referenced by any `extends` field. Template-only compose files (containing only `_`-prefixed tests) are valid.
 
 ### Extends Rules
 
@@ -512,7 +512,7 @@ Test names starting with `_` are **templates** — they are not executed directl
 - Circular extends chains are detected and rejected
 - Templates can extend other templates
 - **Extends chain depth is limited to 10 levels**. Chains deeper than 10 are rejected with a validation error
-- **Referencing a non-existent test name** in `extends` is a validation error at parse time. `scafctl lint` also reports this as an error
+- **Referencing a non-existent test name** in `extends` is a validation error at parse time. `scafctl validate` also reports this as an error
 
 ### Field Merge Strategy
 
@@ -1210,7 +1210,7 @@ This ensures test files are included in the bundle artifact and available when t
 
 ### Lint Rule
 
-`scafctl lint` produces an **error** when files referenced in `spec.testing.cases[*].files` are not covered by `bundle.include` patterns. Tests must work when the solution is fetched from a remote catalog, so all test files must be bundled.
+`scafctl validate` produces an **error** when files referenced in `spec.testing.cases[*].files` are not covered by `bundle.include` patterns. Tests must work when the solution is fetched from a remote catalog, so all test files must be bundled.
 
 ---
 
@@ -1437,7 +1437,7 @@ const (
 
 ### Auto-Generated Tests (`-o test`)
 
-✅ **Implemented.** An output type for commands that support `-o`. When used, scafctl captures the command and its arguments, executes it, and generates a complete test definition with assertions derived from the actual output.
+ **Implemented.** An output type for commands that support `-o`. When used, scafctl captures the command and its arguments, executes it, and generates a complete test definition with assertions derived from the actual output.
 
 ~~~bash
 scafctl render solution -f solution.yaml -r env=prod -o test
@@ -1486,13 +1486,13 @@ scafctl pipeline test --catalog https://catalog.example.com --solutions "terrafo
 
 Would fetch matching solutions, extract bundled test files, run `test functional` against each, and report aggregate results.
 
-This is the primary use case for requiring test files to be bundled and why `scafctl lint` errors on unbundled test files.
+This is the primary use case for requiring test files to be bundled and why `scafctl validate` errors on unbundled test files.
 
 ---
 
 ### Test Scaffolding (`scafctl test init`)
 
-✅ **Implemented.** Generates a starter test suite for an existing solution by analyzing its structure:
+ **Implemented.** Generates a starter test suite for an existing solution by analyzing its structure:
 
 ~~~bash
 scafctl test init -f solution.yaml
@@ -1573,7 +1573,7 @@ The example solution at `examples/solutions/tested-solution/` should include:
 - **Test inheritance**: multi-extends via `extends: [base1, base2]`, applied left-to-right. Template tests prefixed with `_` are not executed
 - **Test tags**: `tags` field for categorization, `--tag` flag for filtering. Match if test has any specified tag
 - **Test name validation**: must match `^[a-zA-Z0-9][a-zA-Z0-9_-]*$` for JUnit/CLI compatibility. Templates match `^_[a-zA-Z0-9][a-zA-Z0-9_-]*$`
-- **Test files in bundle**: `scafctl package` auto-discovers test file references; `scafctl lint` errors if not in `bundle.include`. Required for remote catalog testing
+- **Test files in bundle**: `scafctl package` auto-discovers test file references; `scafctl validate` errors if not in `bundle.include`. Required for remote catalog testing
 - **Parallel by default**: each test has its own sandbox. `--sequential` opt-out for debugging
 - **Fail-fast per-solution**: `--fail-fast` stops remaining tests for the current solution on first failure. Other solutions continue
 - **kvx + JUnit XML reporting**: kvx for consistency; JUnit for CI integration. JUnit distinguishes `<failure>` (assertion) from `<error>` (setup/infrastructure)

@@ -9,25 +9,25 @@ aliases:
 
 > **Superseded.** In-process token delegation (`pkg/authdelegation`, `pkg/serveridentity`) was replaced by auth-handler plugin server mode (`ActivateServerMode` RPC), configured under `apiServer.auth.handlers.<name>`. See [API Mode Authentication](../../guides/api-and-ops/api-authentication.md) for the current architecture and configuration schema. This document is retained for historical context only.
 
-## Implementation Status
+## Architecture Concerns
 
-| Feature | Status | Notes |
-|---------|--------|-------|
-| OBO flow (user -> downstream) | [done] Implemented | `pkg/authdelegation/flows.go` |
-| Client credentials flow (machine -> downstream) | [done] Implemented | `pkg/authdelegation/flows.go` |
-| WIF server credential | [done] Implemented | Projected federated token file |
-| Secret server credential | [done] Implemented | Static client secret via `SecretRef` |
-| LRU + TTL token cache | [done] Implemented | `pkg/authdelegation/tokencache.go` |
-| Singleflight deduplication (go-flight Manager) | [done] Implemented | Prevents thundering herd |
-| Flow registry (allow-list) | [done] Implemented | Only explicitly permitted flows execute |
-| Cache key generation (SHA-256 hashing) | [done] Implemented | `pkg/authdelegation/keygen.go` |
-| Delegator registry (multi-provider) | [done] Implemented | `pkg/authdelegation/registry.go` |
-| OpenTelemetry tracing | [done] Implemented | Spans + events for cache hits/misses |
-| TokenPassthrough middleware | [done] Implemented | Extracts configured `X-Authorization-*` headers into request context |
-| PassThroughDelegator | [done] Implemented | Returns request-scoped provider tokens without exchange |
-| HTTP provider delegator resolution | [done] Implemented | Exact `authProvider` lookup first, then `passThrough:<provider>` fallback |
-| Passing delegated tokens downstream to providers | [done] Implemented | HTTP provider injects `Authorization: Bearer <token>` |
-| Google / other IdP support | [planned] Future | Currently Entra-only |
+| Feature | Notes |
+|---------|-------|
+| OBO flow (user -> downstream) | `pkg/authdelegation/flows.go` |
+| Client credentials flow (machine -> downstream) | `pkg/authdelegation/flows.go` |
+| WIF server credential | Projected federated token file |
+| Secret server credential | Static client secret via `SecretRef` |
+| LRU + TTL token cache | `pkg/authdelegation/tokencache.go` |
+| Singleflight deduplication (go-flight Manager) | Prevents thundering herd |
+| Flow registry (allow-list) | Only explicitly permitted flows execute |
+| Cache key generation (SHA-256 hashing) | `pkg/authdelegation/keygen.go` |
+| Delegator registry (multi-provider) | `pkg/authdelegation/registry.go` |
+| OpenTelemetry tracing | Spans + events for cache hits/misses |
+| TokenPassthrough middleware | Extracts configured `X-Authorization-*` headers into request context |
+| PassThroughDelegator | Returns request-scoped provider tokens without exchange |
+| HTTP provider delegator resolution | Exact `authProvider` lookup first, then `passThrough:<provider>` fallback |
+| Passing delegated tokens downstream to providers | HTTP provider injects `Authorization: Bearer <token>` |
+| Google / other IdP support | Currently Entra-only |
 
 ---
 

@@ -264,6 +264,6 @@ If the browser doesn't open automatically, check the terminal output for a URL y
 
 ## Next Steps
 
-- [Authentication Tutorial](auth-tutorial.md) — Full authentication guide for all providers
+- [Authentication](auth-tutorial.md) — Full authentication guide for all providers
 - [Provider Reference](../../reference/provider-reference.md) — Using auth tokens in HTTP providers
-- [Config Tutorial](../api-and-ops/config-tutorial.md) — Managing scafctl configuration
+- [Config](../api-and-ops/config-tutorial.md) — Managing scafctl configuration

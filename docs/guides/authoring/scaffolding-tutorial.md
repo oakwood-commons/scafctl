@@ -1,11 +1,11 @@
 ---
-title: "Solution Scaffolding Tutorial"
+title: "Solution Scaffolding"
 weight: 10
 aliases:
   - "/docs/tutorials/scaffolding-tutorial/"
 ---
 
-# Solution Scaffolding Tutorial
+# Solution Scaffolding
 
 This tutorial covers using `scafctl new solution` to quickly scaffold new solution files with the correct structure, providers, and best practices.
 
@@ -15,7 +15,14 @@ The `new solution` command generates a complete, valid solution YAML file based 
 
 ```mermaid
 flowchart LR
-  A["Parameters<br/>(name, etc)"] --> B["scafctl<br/>new solution"] --> C["Solution<br/>YAML File"]
+  A["<b>Parameters</b><br/>name, features"] --> B["<b>Generator</b><br/>scafctl new solution"] --> C["<b>Scaffold</b><br/>Solution YAML file"]
+
+  classDef primary fill:#0b2547,stroke:#00e9f2,stroke-width:1.5px,color:#eff7ff
+  classDef accent fill:#0d2e57,stroke:#a4f6c5,stroke-width:1.5px,color:#eff7ff
+  classDef subtle fill:#071e3d,stroke:#2e5a88,stroke-width:1px,color:#b0d0ec
+  class A subtle
+  class B primary
+  class C accent
 ```
 
 ## 1. Quick Start
@@ -35,7 +42,9 @@ Prefer guided prompts over memorizing flags? Launch the interactive scaffolding 
 ```shell
 # Open the interactive scaffold form
 scafctl new solution -i
+```
 
+```shell
 # Or pre-fill a name and customize the rest interactively
 scafctl new solution my-app -i
 ```
@@ -182,13 +191,13 @@ Not sure which providers to use? List them in a table or browse interactively wi
 
 ```shell
 scafctl get provider
-scafctl get provider -i
+scafctl get provider http
 ```
 
-Or get details on a specific provider:
+Browse providers interactively with `/` search and detail drill-down (`Right`):
 
 ```shell
-scafctl get provider http
+scafctl get provider -i
 ```
 
 ## 3. Starting from Examples
@@ -198,9 +207,8 @@ Instead of scaffolding from scratch, you can also start from an existing example
 {{< shell-toggle >}}
 {{< shell-pane "bash" >}}
 ```bash
-# Browse available solution examples (or explore interactively with -i)
+# Browse available solution examples
 scafctl get examples --category solutions
-scafctl get examples --category solutions -i
 
 # Download one as a starting point
 scafctl get examples solutions/email-notifier/solution.yaml > my-solution.yaml
@@ -212,12 +220,17 @@ scafctl validate -f my-solution.yaml
 {{< shell-pane "powershell" >}}
 ```powershell
 scafctl get examples --category solutions
-scafctl get examples --category solutions -i
-scafctl get examples solutions/email-notifier/solution.yaml > my-solution.yaml
+scafctl get examples solutions/email-notifier/solution.yaml | Out-File -FilePath my-solution.yaml -Encoding utf8
 scafctl validate -f my-solution.yaml
 ```
 {{< /shell-pane >}}
 {{< /shell-toggle >}}
+
+Or browse available solution examples interactively:
+
+```shell
+scafctl get examples --category solutions -i
+```
 
 This is useful when you want a more complete starting point with real patterns (parameters, validation, actions, composition).
 
@@ -406,5 +419,5 @@ The recommended scaffolding workflow:
 - [Resolver Tutorial](../../getting-started/resolver-tutorial.md) -- Deep dive into resolvers
 - [Actions Tutorial](../../getting-started/actions-tutorial.md) -- Build workflow actions
 - [Provider Reference](../../reference/provider-reference.md) -- All available providers
-- [Functional Testing Tutorial](functional-testing.md) -- Add automated tests
-- [Eval Tutorial](eval-tutorial.md) -- Test expressions before adding to solutions
+- [Functional Testing](functional-testing.md) -- Add automated tests
+- [Expression Evaluation](eval-tutorial.md) -- Test expressions before adding to solutions

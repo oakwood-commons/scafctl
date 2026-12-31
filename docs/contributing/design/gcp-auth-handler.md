@@ -774,5 +774,5 @@ This is comparable to the Entra handler (~1,500 LOC prod, ~3,500 LOC test) plus 
 - [IAM Credentials API (Impersonation)](https://cloud.google.com/iam/docs/reference/credentials/rest/v1/projects.serviceAccounts/generateAccessToken)
 - [Token Revocation](https://developers.google.com/identity/protocols/oauth2/web-server#tokenrevoke)
 - [Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect)
-- [Entra Handler (reference implementation)](../../../pkg/auth/entra/)
-- [GitHub Handler (reference implementation)](../../../pkg/auth/github/)
+- [Entra Auth Design](entra-auth-implementation.md)
+- [GitHub Auth Handler Design](github-auth-handler.md)

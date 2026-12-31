@@ -9,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	authofficial "github.com/oakwood-commons/scafctl/pkg/auth/official"
+	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin"
 	"github.com/oakwood-commons/scafctl/pkg/provider/official"
 	"github.com/stretchr/testify/assert"
@@ -198,4 +200,30 @@ func TestMarkdownAnchorAndReferenceSelfLinks(t *testing.T) {
 			idx = anchorStart + end + 1
 		}
 	}
+}
+
+func TestSanitizeCommandExamples_Rewrites(t *testing.T) {
+	in := "cat template.tmpl | scafctl eval template\nSCAFCTL_MCP_AUTH_TOKEN=<secret> scafctl mcp serve --log-file /tmp/scafctl-mcp.log\n"
+	out := sanitizeCommandExamples(in)
+	assert.Contains(t, out, "echo '{{ ._.config.host }}' | scafctl eval template")
+	assert.Contains(t, out, "./scafctl-mcp.log")
+	assert.NotContains(t, out, "/tmp/scafctl-mcp.log")
+	assert.Contains(t, out, "# Set SCAFCTL_MCP_AUTH_TOKEN in your environment first")
+	assert.NotContains(t, out, "SCAFCTL_MCP_AUTH_TOKEN=<secret> scafctl")
+}
+
+func TestBuildSafeProviderCLIExamples_SingleQuoteFallback(t *testing.T) {
+	desc := &provider.Descriptor{
+		Name: "demo",
+		Schema: &jsonschema.Schema{
+			Required: []string{"query"},
+			Properties: map[string]*jsonschema.Schema{
+				"query": {Type: "string", Examples: []any{"it's $(printf SUBSTITUTED)"}},
+			},
+		},
+	}
+	examples := buildSafeProviderCLIExamples(desc)
+	assert.Equal(t, []string{
+		`scafctl run provider demo '@inputs.yaml'`,
+	}, examples)
 }

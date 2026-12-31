@@ -11,10 +11,17 @@ weight: 10
 
 ```mermaid
 flowchart LR
-    S["Solution (YAML / Bundle)"] --> R["Resolvers (Gather, Transform, Validate)"]
-    S --> A["Workflow Actions (Side Effects & Outputs)"]
-    P["Providers (Stateless Primitives)"] --> R
+    S["<b>Solution</b><br/>YAML / OCI Bundle"] --> R["<b>Resolvers</b><br/>Gather, Transform, Validate"]
+    S --> A["<b>Workflow Actions</b><br/>Side Effects & Outputs"]
+    P["<b>Providers</b><br/>Stateless Primitives"] --> R
     P --> A
+
+    classDef primary fill:#0b2547,stroke:#00e9f2,stroke-width:1.5px,color:#eff7ff
+    classDef accent fill:#0d2e57,stroke:#a4f6c5,stroke-width:1.5px,color:#eff7ff
+    classDef subtle fill:#071e3d,stroke:#2e5a88,stroke-width:1px,color:#b0d0ec
+    class S subtle
+    class R,A primary
+    class P accent
 ```
 
 - **Solution (`kind: Solution`)**: A declarative YAML document (optionally split across `compose` files and packaged into an OCI `bundle`) stating *what data to gather* (`spec.resolvers`) and *what side effects to run* (`spec.workflow`).
@@ -40,16 +47,30 @@ Inputs across resolvers, actions, and reusable `spec.calls` accept a uniform `Va
 When you run `scafctl run solution`, the engine executes in deterministic stages:
 
 ```mermaid
-flowchart TD
-    L["1. Load & Deep-Merge compose Files"] --> PA["2. State Phase A & Load (if configured)"]
-    PA --> Plan["3. Build Resolver DAG & Bind __plan"]
-    Plan --> Res["4. Execute Resolver DAG Phases (Parallel)"]
-    Res --> DefVal["5. Run Deferred Cross-Resolver Validation"]
-    DefVal --> Ckpt["6. Write Checkpoint State Targets"]
-    Ckpt --> Act["7. Execute Action DAG Phases (Parallel)"]
-    Act --> Fin["8. Run spec.workflow.finally (Always)"]
-    Fin --> Out["9. Evaluate spec.workflow.outputs"]
-    Out --> Save["10. Write Final State Targets"]
+flowchart TB
+    subgraph Prep ["Load & State Setup"]
+        direction LR
+        L["<b>Stage 1: Load</b><br/>Deep-merge compose files"] --> PA["<b>Stage 2: State A</b><br/>Load initial state"] --> Plan["<b>Stage 3: Plan</b><br/>Build DAG & bind __plan"]
+    end
+
+    subgraph ResPhase ["Resolver Execution"]
+        direction LR
+        Res["<b>Stage 4: Resolvers</b><br/>Execute DAG phases (parallel)"] --> DefVal["<b>Stage 5: Cross-Validate</b><br/>Deferred validations"] --> Ckpt["<b>Stage 6: Checkpoint</b><br/>Write checkpoint targets"]
+    end
+
+    subgraph ActPhase ["Workflow & Final State"]
+        direction LR
+        Act["<b>Stage 7: Actions</b><br/>Execute DAG phases (parallel)"] --> Fin["<b>Stage 8: Finally</b><br/>Run spec.workflow.finally"] --> Out["<b>Stage 9: Outputs</b><br/>Evaluate workflow.outputs"] --> Save["<b>Stage 10: Final State</b><br/>Write final state targets"]
+    end
+
+    Prep --> ResPhase --> ActPhase
+
+    classDef primary fill:#0b2547,stroke:#00e9f2,stroke-width:1.5px,color:#eff7ff
+    classDef accent fill:#0d2e57,stroke:#a4f6c5,stroke-width:1.5px,color:#eff7ff
+    classDef subtle fill:#071e3d,stroke:#2e5a88,stroke-width:1px,color:#b0d0ec
+    class L,PA,Plan subtle
+    class Res,DefVal,Ckpt,Act primary
+    class Fin,Out,Save accent
 ```
 
 1. **Load & Compose**: Resolves the solution source (`-f`, catalog reference, or auto-discovery) and merges any `compose:` files in order.

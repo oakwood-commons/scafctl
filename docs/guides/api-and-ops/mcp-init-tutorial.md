@@ -112,5 +112,5 @@ defer cleanup()
 
 ## Related Documentation
 
-- [MCP Server Tutorial](mcp-server-tutorial.md) -- Explore MCP tools, prompts, transports, and interactive workflows
+- [MCP Server](mcp-server-tutorial.md) -- Explore MCP tools, prompts, transports, and interactive workflows
 - [MCP Examples](https://github.com/oakwood-commons/scafctl/blob/main/examples/mcp/README.md) -- Ready-to-copy MCP configuration snippets

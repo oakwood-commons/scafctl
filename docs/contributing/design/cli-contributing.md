@@ -366,15 +366,15 @@ Every command should have an options struct that holds:
 type CommandOptions struct {
     IOStreams  *terminal.IOStreams
     CliParams  *settings.Run
-    
+
     // Flags with proper tags (see Struct Tags section below)
     File       string   `json:"file,omitempty" yaml:"file,omitempty" doc:"Path to file" example:"/path/to/file" maxLength:"4096"`
     Timeout    time.Duration `json:"timeout,omitempty" yaml:"timeout,omitempty" doc:"Operation timeout" example:"30s"`
     Items      []string `json:"items,omitempty" yaml:"items,omitempty" doc:"List of items" maxItems:"100"`
-    
+
     // For data-returning commands
     flags.KvxOutputFlags
-    
+
     // For testing dependency injection
     getter SomeInterface
 }
@@ -434,40 +434,40 @@ func (o *Options) Run(ctx context.Context) error {
     if w == nil {
         return fmt.Errorf("writer not initialized in context")
     }
-    
+
     // Success message (respects --quiet and --no-color)
     w.Success("Operation completed")
     w.Successf("Created %d items", count)
-    
+
     // Warning message (respects --quiet and --no-color)
     w.Warning("This is deprecated")
     w.Warningf("File %s not found, using default", path)
-    
+
     // Error message (always shown on stderr; WriteError and error-wrapping Errorf
     // also run wrapper deduplication and append Hint: sublines unless --quiet)
     w.Error("Something went wrong")
     w.Errorf("Failed to open %s: %v", path, err)
     w.WriteError(err)
     w.Hintf("run '%s doctor' to inspect configuration", bin)
-    
+
     // Info message (respects --quiet and --no-color)
     w.Info("Processing started")
     w.Infof("Found %d files", count)
-    
+
     // Debug message (respects --quiet and log level)
     w.Debug("Internal state")
     w.Debugf("Value: %v", value)
-    
+
     // Plain output (respects --quiet only)
     w.Plainln("Raw output line")
     w.Plainlnf("Count: %d", n)
-    
+
     // Error with exit
     w.ErrorWithExit("Fatal error")          // exits with code 1
     w.WriteErrorWithExit(err)               // formats err + hints, exits with code 1
     w.ErrorWithCode(2, "Validation failed") // exits with specified code
     w.WriteErrorWithCode(2, err)            // formats err + hints, exits with specified code
-    
+
     return nil
 }
 ```
@@ -495,17 +495,17 @@ func (o *Options) Run(ctx context.Context) error {
 func TestCommand(t *testing.T) {
     streams, outBuf, errBuf := terminal.NewTestIOStreams()
     cliParams := settings.NewCliParams()
-    
+
     // Create writer with test exit function
     var exitCode int
     w := writer.New(streams, cliParams, writer.WithExitFunc(func(code int) {
         exitCode = code
     }))
-    
+
     ctx := writer.WithWriter(context.Background(), w)
-    
+
     // Run command...
-    
+
     // Verify output
     assert.Contains(t, outBuf.String(), "expected output")
     assert.Equal(t, 1, exitCode)
@@ -844,7 +844,7 @@ func TestFooOptions_Run(t *testing.T) {
     // Create test context
     lgr := logger.Get(0)
     ctx := logger.WithLogger(context.Background(), lgr)
-    
+
     cliParams := settings.NewCliParams()
     w := writer.New(streams, cliParams)
     ctx = writer.WithWriter(ctx, w)
@@ -921,7 +921,7 @@ func TestCommandFoo_FlagDefaults(t *testing.T) {
 // In options struct
 type FooOptions struct {
     // ... flags
-    
+
     // For testing
     loader load.Loader
 }
@@ -938,7 +938,7 @@ func (o *FooOptions) Run(ctx context.Context) error {
     if loader == nil {
         loader = router.SelectionLoader(sel)  // Production default
     }
-    
+
     ms, err := loader.Load(ctx, sel.Source)
     // ...
 }
@@ -1157,33 +1157,33 @@ type Options struct {
 
 func Command(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ string) *cobra.Command {
     opts := &Options{}
-    
+
     cmd := &cobra.Command{
         Use:          "mycommand",
         Short:        "Does something",
         SilenceUsage: true,
         RunE: func(cmd *cobra.Command, args []string) error {
             ctx := settings.IntoContext(context.Background(), cliParams)
-            
+
             if lgr := logger.FromContext(cmd.Context()); lgr != nil {
                 ctx = logger.WithLogger(ctx, lgr)
             }
-            
+
             w := writer.FromContext(cmd.Context())
             if w == nil {
                 w = writer.New(ioStreams, cliParams)
             }
             ctx = writer.WithWriter(ctx, w)
-            
+
             opts.IOStreams = ioStreams
             opts.CliParams = cliParams
-            
+
             return opts.Run(ctx)
         },
     }
-    
+
     cmd.Flags().StringVarP(&opts.Name, "name", "n", "", "Name to use")
-    
+
     return cmd
 }
 
@@ -1199,7 +1199,7 @@ func (o *Options) Run(ctx context.Context) error {
 
 ---
 
-## Implementation Status
+## Architecture Concerns
 
 All core, inspection, packaging/distribution, configuration/security, plugin, and server commands are implemented. For the live command reference and grammar contract, see [`docs/design/cli.md`](cli.md) and [`docs/design/cli-command-grammar.md`](cli-command-grammar.md).
 

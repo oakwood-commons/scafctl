@@ -34,6 +34,8 @@ The server starts on `http://localhost:8080` by default.
 
 ### Verify It Works
 
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
 ```bash
 # Root endpoint -- lists available API links
 curl http://localhost:8080/
@@ -47,6 +49,23 @@ curl http://localhost:8080/health/live
 # Readiness probe
 curl http://localhost:8080/health/ready
 ```
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+```powershell
+# Root endpoint -- lists available API links
+Invoke-RestMethod http://localhost:8080/
+
+# Health check
+Invoke-RestMethod http://localhost:8080/health
+
+# Liveness probe (for orchestrators)
+Invoke-RestMethod http://localhost:8080/health/live
+
+# Readiness probe
+Invoke-RestMethod http://localhost:8080/health/ready
+```
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ## Configuration
 
@@ -198,6 +217,8 @@ scafctl package solution -f demo-solution.yaml
 
 Then query the solution endpoints using the catalog reference `demo-solution@1.0.0`:
 
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
 ```bash
 # Inspect a solution
 curl -X POST http://localhost:8080/v1/solutions/inspect \
@@ -219,9 +240,28 @@ curl -X POST http://localhost:8080/v1/solutions/dryrun \
   -H "Content-Type: application/json" \
   -d '{"path": "demo-solution@1.0.0", "verbose": true}'
 ```
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+```powershell
+# Inspect a solution
+Invoke-RestMethod -Method Post -Uri http://localhost:8080/v1/solutions/inspect -ContentType "application/json" -Body (@{ path = "demo-solution@1.0.0" } | ConvertTo-Json)
+
+# Lint a solution
+Invoke-RestMethod -Method Post -Uri http://localhost:8080/v1/solutions/lint -ContentType "application/json" -Body (@{ path = "demo-solution@1.0.0" } | ConvertTo-Json)
+
+# Render a solution
+Invoke-RestMethod -Method Post -Uri http://localhost:8080/v1/solutions/render -ContentType "application/json" -Body (@{ path = "demo-solution@1.0.0"; params = @{ name = "test" } } | ConvertTo-Json)
+
+# Run a solution (dry-run)
+Invoke-RestMethod -Method Post -Uri http://localhost:8080/v1/solutions/dryrun -ContentType "application/json" -Body (@{ path = "demo-solution@1.0.0"; verbose = $true } | ConvertTo-Json)
+```
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ### Providers
 
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
 ```bash
 # List registered providers
 curl http://localhost:8080/v1/providers
@@ -232,9 +272,25 @@ curl http://localhost:8080/v1/providers/file
 # Get provider JSON schema
 curl http://localhost:8080/v1/providers/file/schema
 ```
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+```powershell
+# List registered providers
+Invoke-RestMethod http://localhost:8080/v1/providers
+
+# Get provider details
+Invoke-RestMethod http://localhost:8080/v1/providers/file
+
+# Get provider JSON schema
+Invoke-RestMethod http://localhost:8080/v1/providers/file/schema
+```
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ### CEL & Template Evaluation
 
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
 ```bash
 # Evaluate a CEL expression
 curl -X POST http://localhost:8080/v1/eval/cel \
@@ -246,9 +302,22 @@ curl -X POST http://localhost:8080/v1/eval/template \
   -H "Content-Type: application/json" \
   -d '{"template": "Hello, {{.name}}!", "data": {"name": "World"}}'
 ```
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+```powershell
+# Evaluate a CEL expression
+Invoke-RestMethod -Method Post -Uri http://localhost:8080/v1/eval/cel -ContentType "application/json" -Body (@{ expression = "1 + 2" } | ConvertTo-Json)
+
+# Evaluate a Go template
+Invoke-RestMethod -Method Post -Uri http://localhost:8080/v1/eval/template -ContentType "application/json" -Body (@{ template = "Hello, {{.name}}!"; data = @{ name = "World" } } | ConvertTo-Json)
+```
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ### Catalogs
 
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
 ```bash
 # List catalogs
 curl http://localhost:8080/v1/catalogs
@@ -259,9 +328,25 @@ curl http://localhost:8080/v1/catalogs/default
 # List solutions in a catalog
 curl http://localhost:8080/v1/catalogs/default/solutions
 ```
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+```powershell
+# List catalogs
+Invoke-RestMethod http://localhost:8080/v1/catalogs
+
+# Get catalog details
+Invoke-RestMethod http://localhost:8080/v1/catalogs/default
+
+# List solutions in a catalog
+Invoke-RestMethod http://localhost:8080/v1/catalogs/default/solutions
+```
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ### Config & Settings
 
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
 ```bash
 # Get current configuration
 curl http://localhost:8080/v1/config
@@ -269,9 +354,22 @@ curl http://localhost:8080/v1/config
 # Get runtime settings
 curl http://localhost:8080/v1/settings
 ```
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+```powershell
+# Get current configuration
+Invoke-RestMethod http://localhost:8080/v1/config
+
+# Get runtime settings
+Invoke-RestMethod http://localhost:8080/v1/settings
+```
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ### Admin Endpoints
 
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
 ```bash
 # Server info (version, uptime, provider count)
 curl http://localhost:8080/v1/admin/info
@@ -282,11 +380,27 @@ curl -X POST http://localhost:8080/v1/admin/reload-config
 # Clear caches
 curl -X POST http://localhost:8080/v1/admin/clear-cache
 ```
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+```powershell
+# Server info (version, uptime, provider count)
+Invoke-RestMethod http://localhost:8080/v1/admin/info
+
+# Hot-reload configuration
+Invoke-RestMethod -Method Post -Uri http://localhost:8080/v1/admin/reload-config
+
+# Clear caches
+Invoke-RestMethod -Method Post -Uri http://localhost:8080/v1/admin/clear-cache
+```
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ## Pagination and Filtering
 
 List endpoints support pagination and CEL filtering:
 
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
 ```bash
 # Paginate results
 curl 'http://localhost:8080/v1/providers?page=1&per_page=10'
@@ -294,13 +408,35 @@ curl 'http://localhost:8080/v1/providers?page=1&per_page=10'
 # Filter with CEL expressions
 curl --get --data-urlencode 'filter=item.name=="helm"' http://localhost:8080/v1/providers
 ```
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+```powershell
+# Paginate results
+Invoke-RestMethod "http://localhost:8080/v1/providers?page=1&per_page=10"
+
+# Filter with CEL expressions
+$filter = [uri]::EscapeDataString('item.name=="helm"')
+Invoke-RestMethod "http://localhost:8080/v1/providers?filter=$filter"
+```
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ## Metrics and Observability
 
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
 ```bash
 # Prometheus metrics
 curl http://localhost:8080/metrics
 ```
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+```powershell
+# Prometheus metrics
+Invoke-RestMethod http://localhost:8080/metrics
+```
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 The server also supports OpenTelemetry tracing when configured:
 
@@ -314,6 +450,8 @@ telemetry:
 
 The API automatically generates OpenAPI documentation:
 
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
 ```bash
 # View interactive docs
 open http://localhost:8080/v1/docs
@@ -325,6 +463,21 @@ curl http://localhost:8080/v1/openapi.json
 scafctl get openapi -o json --output-file openapi.json
 scafctl get openapi -o yaml --output-file openapi.yaml
 ```
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+```powershell
+# View interactive docs
+Start-Process "http://localhost:8080/v1/docs"
+
+# Get OpenAPI spec
+Invoke-RestMethod http://localhost:8080/v1/openapi.json
+
+# Export OpenAPI spec without starting the server
+scafctl get openapi -o json --output-file openapi.json
+scafctl get openapi -o yaml --output-file openapi.yaml
+```
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ## Authentication
 
@@ -339,10 +492,20 @@ apiServer:
       clientId: "your-client-id"
 ```
 
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
 ```bash
 # Authenticated request
 curl -H "Authorization: Bearer <token>" http://localhost:8080/v1/providers
 ```
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+```powershell
+# Authenticated request
+Invoke-RestMethod -Headers @{ Authorization = "Bearer <token>" } http://localhost:8080/v1/providers
+```
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 Health probes (`/health`, `/health/live`, `/health/ready`) and metrics (`/metrics`) bypass authentication for orchestrator compatibility.
 
@@ -355,13 +518,22 @@ The server handles `SIGINT` and `SIGTERM` signals gracefully:
 3. Stops plugin processes (the plugin pool and any preloaded providers)
 4. Shuts down cleanly
 
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
 ```bash
 # Send SIGTERM to gracefully stop
 kill -SIGTERM $(pgrep scafctl)
 ```
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+```powershell
+# Press Ctrl+C in the terminal running 'scafctl serve' to send SIGINT for graceful shutdown
+```
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ## Next Steps
 
 - [REST API Reference](../../reference/api-reference.md) -- Full endpoint inventory, OpenAPI export, config schema, and middleware order
 - [API Mode Authentication](api-authentication.md) -- Validate caller JWTs and delegate downstream tokens
-- [Configuration Tutorial](config-tutorial.md) -- Application configuration file management
+- [Configuration](config-tutorial.md) -- Application configuration file management

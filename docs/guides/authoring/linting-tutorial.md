@@ -1,11 +1,11 @@
 ---
-title: "Solution Validation & Rules Tutorial"
+title: "Solution Validation & Rules"
 weight: 60
 aliases:
   - "/docs/tutorials/linting-tutorial/"
 ---
 
-# Solution Validation & Rules Tutorial
+# Solution Validation & Rules
 
 Learn how to validate `scafctl` solutions offline, inspect rule explanations, auto-fix safe findings with `--fix`, integrate validation into CI, and suppress intentional exceptions cleanly.
 
@@ -69,7 +69,9 @@ Browse or filter rules right from the terminal without leaving your workflow:
 ~~~shell
 # Goal: launch the interactive rule explorer (/ to search, Right/l for fix examples)
 scafctl validate rules -i
+~~~
 
+~~~shell
 # Goal: filter to error-severity rules or inspect one rule directly
 scafctl validate rules --severity error
 scafctl validate rules write-operation-in-resolver
@@ -91,8 +93,8 @@ See [Validation & Lint Rules Reference](../../reference/lint-rules-reference.md)
 
 Rules marked auto-fixable (such as `hyphenated-name` and `prefer-parameter-default`) can be previewed as a unified diff and rewritten safely in place (`lint-fix-demo.yaml`):
 
-<!-- tutorial-file: core/linting/lint-fix-demo.yaml -->
-~~~yaml {hl_lines=[21,29,39,49,57]}
+<!-- tutorial-file: core/linting/lint-fix-demo.yaml hl="app-name:" hl="- app-name" hl="db-host:" hl='["db-host"]' hl="rslvr: db-host" -->
+~~~yaml {hl_lines=[21,30,41,47,50,59]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -218,5 +220,5 @@ When connected via `scafctl mcp serve`, AI coding agents call `lint_solution`, `
 ## Next Steps
 
 - [Validation & Lint Rules Reference](../../reference/lint-rules-reference.md) -- Complete rule catalog with rationale and fixes
-- [Eval Tutorial](eval-tutorial.md) -- Validate and test CEL expressions and Go templates
-- [Functional Testing Tutorial](functional-testing.md) -- Write sandboxed `spec.testing.cases`
+- [Expression Evaluation](eval-tutorial.md) -- Validate and test CEL expressions and Go templates
+- [Functional Testing](functional-testing.md) -- Write sandboxed `spec.testing.cases`

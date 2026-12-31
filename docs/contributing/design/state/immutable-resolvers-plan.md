@@ -65,13 +65,13 @@ returns the locked UUID, the fallback chain stops, the value cannot be overwritt
 
 The following pieces already exist:
 
-| Component | Status | Location |
-|-----------|--------|----------|
-| `Entry.Immutable` field in state data schema | Done | `pkg/state/types.go` |
-| `ErrImmutableEntry` sentinel error | Done | `pkg/state/errors.go` |
-| Write-time immutability guard in state provider | Done | `pkg/provider/builtin/stateprovider/state.go` |
-| CLI `state set` immutability check | Done | `pkg/cmd/scafctl/state/set.go` |
-| JSON schema includes `"immutable": false` | Done | State files already carry this field |
+| Component | Location |
+|-----------|----------|
+| `Entry.Immutable` field in state data schema | `pkg/state/types.go` |
+| `ErrImmutableEntry` sentinel error | `pkg/state/errors.go` |
+| Write-time immutability guard in state provider | `pkg/provider/builtin/stateprovider/state.go` |
+| CLI `state set` immutability check | `pkg/cmd/scafctl/state/set.go` |
+| JSON schema includes `"immutable": false` | State files already carry this field |
 
 What's **missing** is the connection from the resolver declaration (`immutable: true` in
 YAML) to the state entry's `Immutable` flag being set during the batch save.

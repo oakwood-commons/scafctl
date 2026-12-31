@@ -68,7 +68,12 @@ Both provider plugins and auth handler plugins use [hashicorp/go-plugin](https:/
 
 ```mermaid
 flowchart LR
-    Host["scafctl (Host): discovers plugins, manages lifecycle, registers extensions"] <-->|gRPC| Plugin["Your Plugin: implements gRPC service, exposes extensions, handles execution"]
+    Host["<b>scafctl (Host)</b><br/>Discovers plugins, manages lifecycle, registers extensions"] <-->|"gRPC"| Plugin["<b>Your Plugin</b><br/>Implements gRPC service, exposes extensions, executes"]
+
+    classDef primary fill:#0b2547,stroke:#00e9f2,stroke-width:1.5px,color:#eff7ff
+    classDef accent fill:#0d2e57,stroke:#a4f6c5,stroke-width:1.5px,color:#eff7ff
+    class Host primary
+    class Plugin accent
 ```
 
 Each plugin type has its own handshake and gRPC service:

@@ -63,18 +63,29 @@ scafctl get schema -f solution.yaml -o json
 scafctl get cel functions
 scafctl get cel functions --custom
 scafctl get cel functions map.merge
-scafctl get cel functions -i
 
 # List or search Go-template functions (Sprig + scafctl extensions)
 scafctl get template functions
 scafctl get template functions --custom
 scafctl get template functions toHcl
-scafctl get template functions -i
 
 # Inspect solution validation rules
 scafctl validate rules
 scafctl validate rules --severity error
 scafctl validate rules missing-description
+```
+
+Open any lookup in the interactive `kvx` TUI:
+
+```shell
+scafctl get cel functions -i
+```
+
+```shell
+scafctl get template functions -i
+```
+
+```shell
 scafctl validate rules -i
 ```
 
@@ -90,11 +101,12 @@ When `scafctl mcp serve` is connected to your editor or agent harness, the same 
 
 - [CLI Command Reference](cli-reference.md) -- Full auto-generated command tree and flags
 - [Solution YAML Schema Reference](solution-schema-reference.md) -- Full auto-generated `scafctl.io/v1` YAML kind and field tables
+- [Provider Reference](provider-reference.md) -- Unified 24-provider directory, guides for official plugin providers, and advanced built-in usage
 - [Built-In Provider & Official Catalog Reference](builtin-providers-reference.md) -- Auto-generated built-in schemas and official plugin manifests
-- [Provider Reference](provider-reference.md) -- Detailed guides for official plugin providers and advanced built-in usage
 - [Provider Output Shapes](provider-output-shapes.md) -- Output schemas per provider and capability
 - [CEL Functions & Context Variables Reference](cel-reference.md) -- Injected phase variables and CEL function signatures
 - [Go Template Functions Reference](go-template-reference.md) -- Custom `scafctl` and Sprig v3 Go-template functions
 - [Validation & Lint Rules Reference](lint-rules-reference.md) -- Complete lint rule catalog with fixes and examples
+- [Functional Testing Reference](testing-reference.md) -- Complete `spec.testing` schema, assertions, masks, and mock services
 - [REST API Reference](api-reference.md) -- HTTP endpoints, OpenAPI spec export, and middleware stack
 - [Stability & Versioning](../concepts/stability.md) -- Compatibility guarantees across CLI, YAML, and APIs

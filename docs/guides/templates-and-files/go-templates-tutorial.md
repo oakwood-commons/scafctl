@@ -1,12 +1,12 @@
 ---
-title: "Go Templates Tutorial"
+title: "Go Templates"
 weight: 5
 aliases:
   - "/docs/tutorials/go-templates-tutorial/"
   - "/docs/getting-started/go-templates-tutorial/"
 ---
 
-# Go Templates Tutorial
+# Go Templates
 
 Learn how to render configuration files, Kubernetes manifests, HCL blocks, and full directory trees using `scafctl`'s `go-template` provider and inline `tmpl:` ValueRefs.
 
@@ -25,8 +25,8 @@ cd scafctl-tutorials/core/go-templates
 
 Go templates read top-level resolver values directly via `{{ .name }}` and control whitespace around `if` / `else` blocks with `{{-` and `-}}`:
 
-<!-- tutorial-file: core/go-templates/template-basics.yaml -->
-```yaml {hl_lines=[35,36,37,40,43,46]}
+<!-- tutorial-file: core/go-templates/template-basics.yaml hl="block:template: |" -->
+```yaml {hl_lines=[37,38,39,40,41,42,43,44,45,46,47,48,49]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -90,8 +90,8 @@ scafctl run resolver deployment_config -f template-basics.yaml -r env=production
 
 Use `range` to iterate over slices or maps, and combine `scafctl`'s custom `where` and `selectField` pipe helpers to filter and project lists cleanly:
 
-<!-- tutorial-file: core/go-templates/template-collections.yaml -->
-```yaml {hl_lines=[46,47,48,49,50]}
+<!-- tutorial-file: core/go-templates/template-collections.yaml hl="block:template: |" -->
+```yaml {hl_lines=[47,48,49,50,51,52,53,54,55]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -161,8 +161,8 @@ scafctl run resolver rendered_summary -f template-collections.yaml -e '_.rendere
 
 Use `data` to inject template-local variables, `leftDelim` / `rightDelim` when targeting files that already use `{{ ... }}` (such as Helm charts), and `missingKey: "error"` to catch typos fail-fast:
 
-<!-- tutorial-file: core/go-templates/template-options.yaml -->
-```yaml {hl_lines=[23,24,35,36,49]}
+<!-- tutorial-file: core/go-templates/template-options.yaml hl="block:              data:" hl="leftDelim:" hl="rightDelim:" hl="missingKey:" -->
+```yaml {hl_lines=[27,28,39,40,53]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -262,8 +262,8 @@ features:
 ```
 <!-- /tutorial-file -->
 
-<!-- tutorial-file: core/go-templates/template-from-file.yaml -->
-```yaml {hl_lines=[62,63,64,77,78,79,80]}
+<!-- tutorial-file: core/go-templates/template-from-file.yaml hl="provider: file" hl='path: "templates/config.yaml.tmpl"' hl="provider: go-template" hl='expr: "_.template_content.content"' -->
+```yaml {hl_lines=[63,66,80,84,92]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -386,8 +386,8 @@ When `template` is supplied dynamically via `expr: "_.template_content.content"`
 
 Use `forEach` on a `file` action (`template-foreach.yaml`) to fan out one template per item, or pair `directory` (`list`) + `go-template` (`render-tree`) + `file` (`write-tree`) (`render-tree-demo.yaml`) to transform an entire directory tree at once:
 
-<!-- tutorial-file: core/go-templates/template-foreach.yaml -->
-```yaml {hl_lines=[41,42,43,44,48]}
+<!-- tutorial-file: core/go-templates/template-foreach.yaml hl="block:forEach:" hl='tmpl: "services/' -->
+```yaml {hl_lines=[40,41,42,43,47]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -475,8 +475,8 @@ spec:
 ```
 <!-- /tutorial-file -->
 
-<!-- tutorial-file: core/go-templates/render-tree-demo.yaml -->
-```yaml {hl_lines=[33,34,47,48]}
+<!-- tutorial-file: core/go-templates/render-tree-demo.yaml hl="operation: render-tree" hl="operation: write-tree" hl="block:outputPath:" -->
+```yaml {hl_lines=[37,49,53,54]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -548,8 +548,8 @@ See [Template Directory Rendering](template-directory-rendering.md) for `forEach
 
 `scafctl` ships custom template helpers (`toHcl`, `toHclValue`, `toYaml`, `fromYaml`, `slugify`, `where`, `selectField`, `cel`, `hostConfigDir`, and nil-safe `len`) plus solution-level `spec.functions`:
 
-<!-- tutorial-file: core/go-templates/author-functions-demo.yaml -->
-```yaml {hl_lines=[8,9,17,57,65,73]}
+<!-- tutorial-file: core/go-templates/author-functions-demo.yaml hl="block:functions:" hl='shout "world"' hl="slugify ." hl="toHcl ." hl="toYaml ." -->
+```yaml {hl_lines=[9,10,11,12,13,14,15,16,17,19,20,21,22,23,24,25,26,57,67,77,87]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -643,7 +643,9 @@ spec:
 ~~~shell
 # Goal: run author-functions-demo.yaml to see spec.functions, slugify, toHcl, and toYaml outputs
 scafctl run resolver -f author-functions-demo.yaml
+~~~
 
+~~~shell
 # Goal: browse every Sprig v3 and custom scafctl template function interactively
 scafctl get template functions -i
 ~~~
@@ -686,4 +688,4 @@ scafctl config get goTemplate
 - [Go Template Functions Reference](../../reference/go-template-reference.md) -- Complete custom & Sprig v3 function catalog
 - [Built-In Provider Reference -- `go-template`](../../reference/builtin-providers-reference.md#go-template) -- Full input/output schema
 - [Template Directory Rendering](template-directory-rendering.md) -- Tree fan-out with `forEach` + `pathTemplate`
-- [CEL Expressions Tutorial](../authoring/cel-tutorial.md) -- When to use `expr` vs `tmpl`
+- [CEL Expressions](../authoring/cel-tutorial.md) -- When to use `expr` vs `tmpl`

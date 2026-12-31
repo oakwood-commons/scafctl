@@ -1,16 +1,19 @@
 ---
 title: "Provider Reference"
-weight: 25
+weight: 20
 aliases:
   - "/docs/tutorials/provider-reference/"
 ---
 
 # Provider Reference
 
-This guide covers detailed usage patterns and examples for the **4 official plugin providers** plus narrative patterns (`http` pagination/polling, `go-template` directory fan-out and ignored blocks, `parameter` read modes, and `forEach`) for the **20 built-in providers**.
+Canonical entry point for all **24 `scafctl` providers** (**20 built-in** compiled into the binary and **4 official plugins** auto-fetched on demand).
 
-> [!TIP]
-> **Auto-Generated Schemas:** Full input/output schemas, defaults, constraints, and CLI flags for all 20 compiled-in providers -- plus the official plugin provider and auth handler catalog manifests -- live in [Built-In Provider & Official Catalog Reference](builtin-providers-reference.md).
+How the three Provider Reference pages fit together:
+
+- **This page (`Provider Reference`)**: Unified 24-provider directory, complete documentation for the **4 official plugin providers** (`cosign`, `github`, `hcl`, `kubeconfig`), and advanced narrative patterns (`http` pagination/polling, `go-template` `render-tree` and `ignoredBlocks`, `parameter` read modes, `forEach`, and security guardrails).
+- **[Built-In Provider & Official Catalog Reference](builtin-providers-reference.md)**: Auto-generated authoritative input/output schemas, defaults, constraints, and CLI flags for all 20 built-in providers plus official plugin catalog manifests.
+- **[Provider Output Shapes](provider-output-shapes.md)**: Quick field-level lookup table of what `_.resolverName` and `__actions.name.results` expose in CEL and Go templates.
 
 ## Overview
 
@@ -35,34 +38,34 @@ Providers are execution primitives used by resolvers and actions. Each provider 
 
 Built-in providers are always available. Official plugin providers are external binaries fetched on first use: a solution that references one without a `bundle.plugins` entry resolves it from the `official` catalog at its default version. The `scafctl run provider <name>` command also fetches an official provider on demand. See [Plugin Auto-Fetching](../guides/packaging/plugin-auto-fetch-tutorial.md) for details and [Plugin Lock Modes](../guides/packaging/lock-modes-tutorial.md) for version pinning.
 
-## Capabilities Matrix
+## Unified Provider Directory (24 Providers)
 
-| Provider | Type | from | transform | validation | action |
-|----------|------|:----:|:---------:|:----------:|:------:|
-| [cel](#cel) | built-in | -- | Yes | -- | Yes |
-| [cosign](#cosign) | official | -- | -- | -- | Yes |
-| [debug](#debug) | built-in | Yes | Yes | Yes | Yes |
-| [directory](#directory) | built-in | Yes | -- | -- | Yes |
-| [env](#env) | built-in | Yes | -- | -- | -- |
-| [exec](#exec) | built-in | Yes | Yes | -- | Yes |
-| [file](#file) | built-in | Yes | Yes | -- | Yes |
-| [git](#git) | built-in | Yes | -- | -- | Yes |
-| [github](#github) | official | Yes | Yes | Yes | Yes\* |
-| [go-template](#go-template) | built-in | -- | Yes | -- | Yes |
-| [hcl](#hcl) | official | Yes | Yes | -- | -- |
-| [http](#http) | built-in | Yes | Yes | -- | Yes |
-| [identity](#identity) | built-in | Yes | -- | -- | -- |
-| [kubeconfig](#kubeconfig) | official | -- | -- | -- | --\* |
-| [message](#message) | built-in | -- | -- | -- | Yes |
-| [metadata](#metadata) | built-in | Yes | -- | -- | -- |
-| [oci](#oci) | built-in | Yes | -- | -- | Yes |
-| [parameter](#parameter) | built-in | Yes | -- | -- | -- |
-| [secret](#secret) | built-in | Yes | -- | -- | -- |
-| [sleep](#sleep) | built-in | Yes | Yes | Yes | Yes |
-| [solution](#solution) | built-in | Yes | -- | -- | Yes |
-| [state](#state) | built-in | Yes | -- | -- | -- |
-| [static](#static) | built-in | Yes | Yes | -- | Yes |
-| [validation](#validation) | built-in | -- | Yes | Yes | -- |
+| Provider | Distribution | `from` | `transform` | `validation` | `action` | Schema & Usage | Output Shape | Guide / Deep Dive |
+|----------|--------------|:------:|:-----------:|:------------:|:--------:|----------------|--------------|-------------------|
+| [`cel`](#cel) | built-in | -- | Yes | -- | Yes | [Schema](builtin-providers-reference.md#cel) | [Shape](provider-output-shapes.md#cel) | [CEL Expressions](../guides/authoring/cel-tutorial.md) |
+| [`cosign`](#cosign) | official plugin | -- | -- | -- | Yes | [Inputs & Ops](#cosign) | [Shape](provider-output-shapes.md#cosign) | [Publishing Solutions](../guides/packaging/publishing-solutions-tutorial.md) |
+| [`debug`](#debug) | built-in | Yes | Yes | Yes | Yes | [Schema](builtin-providers-reference.md#debug) | [Shape](provider-output-shapes.md#debug) | -- |
+| [`directory`](#directory) | built-in | Yes | -- | -- | Yes | [Schema](builtin-providers-reference.md#directory) | [Shape](provider-output-shapes.md#directory) | [Directory Provider](../guides/templates-and-files/directory-provider-tutorial.md) |
+| [`env`](#env) | built-in | Yes | -- | -- | -- | [Schema](builtin-providers-reference.md#env) | [Shape](provider-output-shapes.md#env) | -- |
+| [`exec`](#exec) | built-in | Yes | Yes | -- | Yes | [Schema](builtin-providers-reference.md#exec) | [Shape](provider-output-shapes.md#exec) | [Exec Provider](../guides/templates-and-files/exec-provider-tutorial.md) |
+| [`file`](#file) | built-in | Yes | Yes | -- | Yes | [Schema](builtin-providers-reference.md#file) | [Shape](provider-output-shapes.md#file) | [File Provider](../guides/templates-and-files/file-provider-tutorial.md) |
+| [`git`](#git) | built-in | Yes | -- | -- | Yes | [Schema](builtin-providers-reference.md#git) | [Shape](provider-output-shapes.md#git) | -- |
+| [`github`](#github) | official plugin | Yes | Yes | Yes | Yes\* | [Inputs & Ops](#github) | [Shape](provider-output-shapes.md#github) | -- |
+| [`go-template`](#go-template) | built-in | -- | Yes | -- | Yes | [Schema](builtin-providers-reference.md#go-template) | [Shape](provider-output-shapes.md#go-template) | [Go Templates](../guides/templates-and-files/go-templates-tutorial.md) |
+| [`hcl`](#hcl) | official plugin | Yes | Yes | -- | -- | [Inputs & Ops](#hcl) | [Shape](provider-output-shapes.md#hcl) | [HCL Provider](../guides/templates-and-files/hcl-provider-tutorial.md) |
+| [`http`](#http) | built-in | Yes | Yes | -- | Yes | [Schema](builtin-providers-reference.md#http) | [Shape](provider-output-shapes.md#http) | [Pagination & Polling](#http) |
+| [`identity`](#identity) | built-in | Yes | -- | -- | -- | [Schema](builtin-providers-reference.md#identity) | [Shape](provider-output-shapes.md#identity) | [Authentication](../guides/auth/auth-tutorial.md) |
+| [`kubeconfig`](#kubeconfig) | official plugin | -- | -- | -- | --\* | [Inputs & Ops](#kubeconfig) | [Shape](provider-output-shapes.md#kubeconfig) | [Authentication](../guides/auth/auth-tutorial.md) |
+| [`message`](#message) | built-in | -- | -- | -- | Yes | [Schema](builtin-providers-reference.md#message) | [Shape](provider-output-shapes.md#message) | [Message Provider](../guides/templates-and-files/message-provider-tutorial.md) |
+| [`metadata`](#metadata) | built-in | Yes | -- | -- | -- | [Schema](builtin-providers-reference.md#metadata) | [Shape](provider-output-shapes.md#metadata) | -- |
+| [`oci`](#oci) | built-in | Yes | -- | -- | Yes | [Schema](builtin-providers-reference.md#oci) | [Shape](provider-output-shapes.md#oci) | -- |
+| [`parameter`](#parameter) | built-in | Yes | -- | -- | -- | [Schema](builtin-providers-reference.md#parameter) | [Shape](provider-output-shapes.md#parameter) | [Read Modes](#read-modes) |
+| [`secret`](#secret) | built-in | Yes | -- | -- | -- | [Schema](builtin-providers-reference.md#secret) | [Shape](provider-output-shapes.md#secret) | [Credential Injection](../guides/auth/credentials-tutorial.md) |
+| [`sleep`](#sleep) | built-in | Yes | Yes | Yes | Yes | [Schema](builtin-providers-reference.md#sleep) | [Shape](provider-output-shapes.md#sleep) | -- |
+| [`solution`](#solution) | built-in | Yes | -- | -- | Yes | [Schema](builtin-providers-reference.md#solution) | [Shape](provider-output-shapes.md#solution) | -- |
+| [`state`](#state) | built-in | Yes | -- | -- | -- | [Schema](builtin-providers-reference.md#state) | [Shape](provider-output-shapes.md#state) | [Persistent State](../guides/state-and-snapshots/state-tutorial.md) |
+| [`static`](#static) | built-in | Yes | Yes | -- | Yes | [Schema](builtin-providers-reference.md#static) | [Shape](provider-output-shapes.md#static) | -- |
+| [`validation`](#validation) | built-in | -- | Yes | Yes | -- | [Schema](builtin-providers-reference.md#validation) | [Shape](provider-output-shapes.md#validation) | [Validation Patterns](../guides/authoring/validation-patterns-tutorial.md) |
 
 \* `github` also declares the `state` capability; `kubeconfig` declares its own dedicated `kubeconfig` capability (invoked via `scafctl kube`, not from `resolve.with` or `workflow.actions`).
 
@@ -215,62 +218,9 @@ See [Built-In Provider Reference -- `debug`](builtin-providers-reference.md#debu
 
 ## directory
 
-Directory operations: listing contents with filtering, creating, removing, and copying directories.
+Directory operations: listing contents with filtering, creating, removing, and copying directories (`from`, `action`).
 
-### Capabilities
-
-`from`, `action`
-
-### Inputs
-
-| Field | Type | Required | Description |
-| ------- | ------ | :--------: | ------------- |
-| `operation` | string | Yes | Operation: `list`, `mkdir`, `rmdir`, `copy` |
-| `path` | string | Yes | Target directory path (absolute or relative) |
-| `recursive` | bool | No | Enable recursive directory traversal (default: `false`) |
-| `maxDepth` | int | No | Maximum recursion depth, 1--50 (default: `10`) |
-| `includeContent` | bool | No | Read and include file contents in output (default: `false`) |
-| `maxFileSize` | int | No | Maximum file size in bytes for content reading (default: `1048576`) |
-| `filterGlob` | string | No | Glob pattern to filter entries (e.g., `*.go`). Mutually exclusive with `filterRegex` |
-| `filterRegex` | string | No | Regex to filter entry names. Mutually exclusive with `filterGlob` |
-| `excludeHidden` | bool | No | Exclude hidden files/directories (names starting with `.`) |
-| `checksum` | string | No | Compute checksum for files: `md5`, `sha256`, `sha512` (requires `includeContent`) |
-| `createDirs` | bool | No | Create parent directories for `mkdir` (like `mkdir -p`) |
-| `destination` | string | No | Destination path for `copy` operation |
-| `force` | bool | No | Force removal of non-empty directories for `rmdir` |
-
-### Output (list)
-
-| Field | Type | Description |
-| ------- | ------ | ------------- |
-| `entries` | array | List of directory entries |
-| `entries[].path` | string | Relative path from the listed directory |
-| `entries[].absolutePath` | string | Absolute filesystem path |
-| `entries[].name` | string | File or directory name |
-| `entries[].extension` | string | File extension including dot (e.g., `.go`) |
-| `entries[].size` | int | Size in bytes |
-| `entries[].isDir` | bool | Whether entry is a directory |
-| `entries[].type` | string | Entry type: `file` or `dir` |
-| `entries[].mode` | string | File permission mode (e.g., `0644`) |
-| `entries[].modTime` | string | Last modification time (RFC3339) |
-| `entries[].mimeType` | string | MIME type based on extension |
-| `entries[].content` | string | File content (when `includeContent` is true) |
-| `entries[].contentEncoding` | string | `text` or `base64` |
-| `entries[].checksum` | string | File checksum (when `checksum` is specified) |
-| `entries[].checksumAlgorithm` | string | Algorithm used |
-| `totalCount` | int | Total number of entries |
-| `dirCount` | int | Number of directories |
-| `fileCount` | int | Number of files |
-| `totalSize` | int | Total size of all files in bytes |
-| `basePath` | string | Absolute path of the listed directory |
-
-### Output (mkdir, rmdir, copy)
-
-| Field | Type | Description |
-| ------- | ------ | ------------- |
-| `success` | bool | Whether the operation succeeded |
-| `operation` | string | Operation that was performed |
-| `path` | string | Absolute path of the target directory |
+See [Built-In Provider Reference -- `directory`](builtin-providers-reference.md#directory) for full input/output schemas and [Provider Output Shapes -- `directory`](provider-output-shapes.md#directory) for entry fields.
 
 ### Examples
 
@@ -341,28 +291,9 @@ The directory provider enforces several security measures:
 
 ## env
 
-Read environment variables.
+Read process environment variables (`from`). Returns `{operation, name, value, exists}` for `get` (or a raw string when `raw: true`), and `{operation, variables, count}` for `list`.
 
-### Capabilities
-
-`from`
-
-### Inputs
-
-| Field | Type | Required | Description |
-| ------- | ------ | :--------: | ------------- |
-| `operation` | string | Yes | Operation: `get`, `list` |
-| `name` | string | No | Variable name (required for `get`) |
-| `default` | string | No | Default value if variable not set |
-| `prefix` | string | No | Filter variables by prefix (for `list`) |
-
-### Output
-
-| Field | Type | Description |
-| ------- | ------ | ------------- |
-| `value` | string | Variable value (for `get`) |
-| `variables` | map | Key-value pairs (for `list`) |
-| `found` | bool | Whether the variable exists |
+See [Built-In Provider Reference -- `env`](builtin-providers-reference.md#env) for full inputs and [Provider Output Shapes -- `env`](provider-output-shapes.md#env) for output fields.
 
 ### Examples
 
@@ -396,41 +327,12 @@ The env provider enforces several security measures:
 
 ## exec
 
-Execute shell commands using an embedded cross-platform POSIX shell interpreter. Commands work identically on Linux, macOS, and Windows without requiring external shell binaries. Supports pipes, redirections, variable expansion, command substitution, and common coreutils on all platforms. Optionally use external shells (bash, pwsh, cmd) for platform-specific features.
+Execute shell commands using an embedded cross-platform POSIX shell interpreter (`from`, `transform`, `action`). Commands work identically on Linux, macOS, and Windows without requiring external shell binaries, and support pipes, redirections, variable expansion, command substitution, and common coreutils on all platforms (or external `bash`, `pwsh`, `cmd`).
 
 > [!IMPORTANT]
 > **Fallback provider (disabled by default on the API server):** Always prefer deterministic built-in and official providers (`http`, `git`, `github`, `directory`, `file`, `env`, `metadata`, `parameter`, `cel`, `validation`, `oci`, `cosign`) and native workflow control flow (`when`, `forEach`, `dependsOn`) first. Reserve `exec` for external CLI toolchains that have no dedicated provider (`go`, `npm`, `golangci-lint`, `goreleaser`, `terraform`). `scafctl validate` emits `prefer-provider-over-exec` warnings when `exec` is used as a stand-in for first-party providers.
 
-### Capabilities
-
-`from`, `transform`, `action`
-
-### Inputs
-
-| Field | Type | Required | Default | Description |
-| ------- | ------ | :--------: | :-------: | ------------- |
-| `command` | string | Yes | -- | Command to execute. Supports POSIX shell syntax including pipes, redirections, variable expansion, and command substitution by default |
-| `args` | array | No | -- | Additional arguments appended to the command. Arguments are automatically shell-quoted for safety |
-| `stdin` | string | No | -- | Standard input to provide to the command |
-| `workingDir` | string | No | -- | Working directory for command execution |
-| `env` | object | No | -- | Environment variables to set (key-value pairs). Merged with the parent process environment. `NO_COLOR=1` and `TERM=dumb` are injected automatically to prevent child processes from emitting ANSI escape codes in captured output (override by setting them explicitly) |
-| `timeout` | int | No | -- | Timeout in seconds (0 or omit for no timeout, max 3600) |
-| `shell` | string | No | `auto` | Shell interpreter to use: `auto` (embedded POSIX shell -- works on all platforms), `sh` (alias for auto), `bash` (external bash), `pwsh` (external PowerShell Core), `cmd` (external cmd.exe -- Windows only) |
-| `raw` | bool | No | `false` | Return trimmed `stdout` string instead of the full result map (`from`/`transform` capabilities only; `action` always returns the full map). `exitCode` and `stderr` are preserved in output metadata for `failOnError` diagnostics |
-| `passthrough` | bool | No | `false` | Stream `stdout`/`stderr` directly to the user's terminal in real time (`stderr` is also captured internally for `failOnError` error messages) |
-| `echo` | bool | No | `false` | Print the resolved command to `stderr` before executing (useful for debugging dynamic commands built with `expr:`) |
-| `failOnError` | bool | No | `true` (`action`), `false` (`from`/`transform`) | Return an error to the engine when the command exits with a non-zero exit code. Set `failOnError: true` on non-final `exec` sources in `resolve.with` fallback chains (checked by the `exec-source-without-fail-on-error` lint rule) |
-
-### Output
-
-| Field | Type | Description |
-| ------- | ------ | ------------- |
-| `stdout` | string | Standard output |
-| `stderr` | string | Standard error |
-| `exitCode` | int | Exit code |
-| `success` | bool | Whether command succeeded (exit code 0) -- action capability only |
-| `command` | string | The full command that was executed |
-| `shell` | string | The shell interpreter that was used |
+See [Built-In Provider Reference -- `exec`](builtin-providers-reference.md#exec) for full input/output schemas and defaults, and [Provider Output Shapes -- `exec`](provider-output-shapes.md#exec) for output fields.
 
 ### Shell Modes
 
@@ -1415,6 +1317,22 @@ Process HCL (HashiCorp Configuration Language) content. Supports four operations
 
 When multiple files are parsed (`paths` or `dir`), results are merged: arrays are concatenated, `locals` and `terraform` maps are merged (last-file-wins for conflicting keys).
 
+### Supported Block Types
+
+| Block Type | Output Key | Structure |
+|------------|------------|-----------|
+| `variable` | `variables` | Array of objects with `name`, `type`, `default`, `description`, `validation` |
+| `resource` | `resources` | Array of objects with `type`, `name`, `attributes`, `blocks` |
+| `data` | `data` | Array of objects with `type`, `name`, `attributes`, `blocks` |
+| `module` | `modules` | Array of objects with `name`, `source`, `version`, `attributes` |
+| `output` | `outputs` | Array of objects with `name`, `value`, `description`, `sensitive` |
+| `locals` | `locals` | Map of key-value pairs (merged across multiple blocks) |
+| `provider` | `providers` | Array of objects with `name`, `alias`, `region`, `attributes` |
+| `terraform` | `terraform` | Object with `required_version`, `required_providers`, `backend` |
+| `moved` | `moved` | Array of objects with `from`, `to` |
+| `import` | `import` | Array of objects with `to`, `id`, `provider` |
+| `check` | `check` | Array of objects with `name`, `data`, `assertions` |
+
 ### Output -- `format`
 
 | Field | Type | Description |
@@ -1720,7 +1638,7 @@ resolve:
       inputs:
         url: https://api.example.com/deployments/123/status
         method: GET
-        auth: entra
+        authProvider: entra
         autoParseJson: true
         poll:
           until: 'body.status == "succeeded"'
@@ -1818,7 +1736,7 @@ resolve:
         url: https://api.github.com/user/repos
         headers:
           Accept: application/json
-        auth: github
+        authProvider: github
         scope: repo
 
 # Cursor pagination (token-based)
@@ -1914,50 +1832,9 @@ httpClient:
 
 ## identity
 
-Get authentication identity information without exposing tokens. Supports
-reading stored session metadata or minting a fresh scoped access token to
-inspect its claims on demand.
+Get authentication identity information without exposing raw tokens (`from`). Supports reading stored session metadata or minting a fresh scoped access token to inspect its claims on demand.
 
-### Capabilities
-
-`from`
-
-### Inputs
-
-| Field | Type | Required | Description |
-| ------- | ------ | :--------: | ------------- |
-| `operation` | string | Yes | Operation: `status`, `claims`, `groups`, `list` |
-| `handler` | string | No | Auth handler name (e.g., `entra`, `github`) |
-| `scope` | string | No | OAuth scope for on-demand token minting. When set, `claims` and `status` mint a fresh access token for the scope and return its details instead of stored session metadata. Not supported for `groups` or `list`. |
-
-### Operations
-
-| Operation | Description |
-| ----------- | ------------- |
-| `status` | Returns authentication status, expiry, and identity type from stored session metadata (or scoped token when `scope` is set) |
-| `claims` | Returns identity claims (name, email, tenant, etc.) from stored session metadata (or scoped token JWT when `scope` is set) |
-| `groups` | Returns Entra group memberships for the authenticated user |
-| `list` | Lists all registered auth handler names |
-
-### Output
-
-| Field | Type | Description |
-| ------- | ------ | ------------- |
-| `operation` | string | The operation that was executed |
-| `handler` | string | The auth handler that was used |
-| `authenticated` | bool | Whether authenticated |
-| `identityType` | string | Identity type: `user` or `service-principal` |
-| `claims` | object | Token claims (email, name, subject, tenantId, etc.) |
-| `tenantId` | string | Tenant ID (for Entra) |
-| `expiresAt` | string | Token expiration in RFC3339 format |
-| `expiresIn` | string | Human-readable duration until expiry |
-| `groups` | array | Group display names (for `groups` operation) |
-| `handlers` | array | Available handler names (for `list` operation) |
-| `scopedToken` | bool | `true` when the response was derived from a scoped access token |
-| `tokenScope` | string | The OAuth scope the token was minted for (when `scope` input was set) |
-| `tokenType` | string | Token type, typically `Bearer` (when `scope` input was set) |
-| `flow` | string | Auth flow that produced the token (when `scope` input was set) |
-| `sessionId` | string | Stable session identifier (when `scope` input was set) |
+See [Built-In Provider Reference -- `identity`](builtin-providers-reference.md#identity) for full input/output schemas and [Provider Output Shapes -- `identity`](provider-output-shapes.md#identity) for all fields.
 
 > [!WARNING]
 > **Opaque tokens:** When `scope` is provided and the access token is not a
@@ -2121,6 +1998,8 @@ capability), which is how you'd test or debug a single operation. Day-to-day
 kubeconfig setup goes through `scafctl kube login` / `logout`, which drive
 these same operations internally.
 
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
 ```bash
 # Write a kubeconfig entry that shells out to `scafctl` for credentials
 scafctl run provider kubeconfig \
@@ -2146,44 +2025,43 @@ scafctl run provider kubeconfig \
   context_name=my-cluster-ctx \
   user_name=my-cluster-user
 ```
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+# Write a kubeconfig entry that shells out to scafctl for credentials
+scafctl run provider kubeconfig `
+  operation=kubeconfig_write `
+  cluster_name=my-cluster `
+  context_name=my-cluster-ctx `
+  user_name=my-cluster-user `
+  namespace=my-team `
+  server=https://my-cluster.example.com:6443 `
+  exec_command=scafctl `
+  set_current_context=true
+
+# Check whether the cluster is reachable before running kubectl
+scafctl run provider kubeconfig operation=reachable context_name=my-cluster-ctx
+
+# Detect the cluster's auth type
+scafctl run provider kubeconfig operation=detect_auth_type server=https://my-cluster.example.com:6443
+
+# Remove a previously written kubeconfig entry
+scafctl run provider kubeconfig `
+  operation=kubeconfig_remove `
+  cluster_name=my-cluster `
+  context_name=my-cluster-ctx `
+  user_name=my-cluster-user
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ---
 
 ## metadata
 
-Returns runtime metadata about the scafctl process and the currently-executing solution, including platform information. Requires no inputs -- all data is gathered from the execution context and process environment. Useful for conditional logic, auditing, cross-platform solutions, and passing runtime info to templates and downstream resolvers.
+Returns runtime metadata about the scafctl process, host platform, and currently-executing solution (`from`). Requires no inputs.
 
-### Capabilities
-
-`from`
-
-### Inputs
-
-None. The metadata provider accepts no inputs.
-
-### Output
-
-| Field | Type | Description |
-| ------- | ------ | ------------- |
-| `version` | object | Build version information |
-| `version.buildVersion` | string | Semantic version of the scafctl build |
-| `version.commit` | string | Git commit hash of the build |
-| `version.buildTime` | string | Timestamp of the build |
-| `args` | string[] | Command-line arguments passed to scafctl |
-| `cwd` | string | Current working directory |
-| `entrypoint` | string | How scafctl was invoked: `"cli"`, `"api"`, `"mcp"`, or `"unknown"`. Long-lived hosts declare their own entrypoint to the plugin pool: the CLI's `mcp serve` and the `pkg/mcp` server report `"mcp"`, the API server reports `"api"`. An embedder that wraps `pkg/mcp` gets `"mcp"` automatically (override via `mcp.WithEntrypoint`); `"unknown"` only appears when a custom pool-mode host neglects to declare one. |
-| `command` | string | The command path (e.g. `scafctl/run/solution`) |
-| `solution` | object | Metadata about the currently-running solution |
-| `solution.name` | string | Solution name |
-| `solution.version` | string | Solution version |
-| `solution.displayName` | string | Solution display name |
-| `solution.description` | string | Solution description |
-| `solution.category` | string | Solution category |
-| `solution.tags` | string[] | Solution tags |
-| `solution.source` | string | Solution provenance: the local file path when run from a file, otherwise the author-declared `metadata.source` (e.g. a catalog or repository reference). Empty when neither is available. |
-| `os` | string | Operating system (`runtime.GOOS`): `darwin`, `linux`, `windows`, etc. |
-| `arch` | string | CPU architecture (`runtime.GOARCH`): `amd64`, `arm64`, etc. |
-| `shell` | string | Detected shell name (e.g. `bash`, `zsh`, `fish`, `pwsh`, `powershell`, `cmd.exe`). On Unix, reads `$SHELL`. On Windows, detects PowerShell via `PSModulePath` and parent process inspection, then falls back to Git Bash (`$SHELL`) and finally `%ComSpec%`. Empty if not detected. |
+See [Built-In Provider Reference -- `metadata`](builtin-providers-reference.md#metadata) and [Provider Output Shapes -- `metadata`](provider-output-shapes.md#metadata) for all output fields (`version`, `args`, `cwd`, `entrypoint`, `command`, `solution`, `os`, `arch`, `shell`).
 
 ### Examples
 
@@ -2229,109 +2107,9 @@ See [Built-In Provider Reference -- `message`](builtin-providers-reference.md#me
 
 ## oci
 
-Perform daemonless OCI container image and artifact operations -- inspect digests, manifests, configs, tags, and catalogs, or copy, build, mutate, push, and sign-ready publish OCI 1.1 artifacts -- without requiring Docker, Podman, or external `crane`/`oras` binaries.
+Perform daemonless OCI container image and artifact operations (`from`, `action`) -- inspect digests, manifests, configs, tags, and catalogs, or copy, build, mutate, push, and publish OCI 1.1 artifacts without requiring Docker, Podman, or external `crane`/`oras` binaries.
 
-### Capabilities
-
-`from`, `action`
-
-### Operations
-
-**Read operations** (capabilities: `from`, `action`):
-
-| Operation | Description |
-| ----------- | ------------- |
-| `digest` | Resolve the digest, size, and media type of a remote image |
-| `manifest` | Fetch the raw manifest JSON for a remote image |
-| `config` | Fetch the OCI image configuration JSON (entrypoint, cmd, env, labels) |
-| `ls` | List tags in a remote repository |
-| `catalog` | List repositories in a registry |
-| `validate` | Validate remote image or index integrity (manifest, config, and layer digests) |
-| `blob` | Inspect or download an individual blob (layer) by digest |
-
-**Write operations** (capability: `action`):
-
-| Operation | Description |
-| ----------- | ------------- |
-| `pull` | Pull a remote image to a local Docker-style tarball |
-| `push` | Push a local tarball to a remote registry |
-| `push-artifact` | Assemble and push an arbitrary OCI 1.1 artifact (`artifactType`, optional config blob, raw-file layers) |
-| `copy` | Copy an image or multi-arch index between registries (blobs before manifest, optional `skipIfExists` and referrer mirroring) |
-| `append` | Append file, directory, or tarball layers onto a base image (or `scratch`) |
-| `mutate` | Modify image config, annotations, or layers and push to a registry or write to a local tarball |
-| `tag` | Add a new tag to an existing remote image without re-pushing blobs |
-| `index` | Create a multi-arch OCI image index from per-platform manifests |
-| `export` | Export the flattened image filesystem to a local tarball |
-| `flatten` | Squash all image layers into a single layer |
-| `rebase` | Swap base layers of an image onto a new base image |
-| `delete` | Delete an image reference from a registry |
-
-### Inputs
-
-| Field | Type | Required | Description |
-| ------- | ------ | :--------: | ------------- |
-| `operation` | string | Yes | Operation to execute (see tables above) |
-| `ref` | string | Conditional | Image or artifact reference (e.g. `ghcr.io/myorg/myapp:v1`, or `scratch` for `append`/`mutate`) |
-| `src` | string | Conditional | Source image reference (`copy` operation) |
-| `dst` | string | Conditional | Destination image reference (`copy`, `append`, `mutate`, `flatten`, `rebase`; required when `ref` is `scratch`) |
-| `repository` | string | Conditional | Repository path (`ls` operation, e.g. `ghcr.io/myorg/myapp`) |
-| `registry` | string | Conditional | Registry hostname (`catalog` operation, e.g. `ghcr.io`) |
-| `path` | string | Conditional | Local file path for `pull`, `push`, `export`, or optional `blob` download |
-| `platform` | string | No | Target `os/arch[/variant]` for multi-arch images (`all` copies the full index in `copy`) |
-| `skipIfExists` | bool | No | Skip `copy` when the destination already holds the matching digest (`force: false` is an alias) |
-| `force` | bool | No | Set to `false` as an alias for `skipIfExists: true` in `copy` |
-| `preserveReferrers` | bool | No | Mirror attached OCI referrers (signatures, attestations, SBOMs) during `copy` (default: `true`) |
-| `retry` | bool, int, or object | No | Retry transient registry errors (`408`/`429`/`5xx`) on `pull`, `push`, `push-artifact`, and `copy` |
-| `layers` | array | Conditional | File, directory, or tarball paths to append as layers (`append` and `mutate`) |
-| `layer_root` | string | No | Container path prefix for raw files/directories in `layers` (e.g. `/usr/local/bin`) |
-| `layer_mode` | string or int | No | Octal Unix file mode for regular files in appended layers (e.g. `"0755"`, useful when building on Windows) |
-| `artifact_type` | string | Conditional | Top-level OCI 1.1 `artifactType` (`push-artifact` operation) |
-| `artifact_layers` | array | Conditional | Array of `{path, media_type, annotations?}` raw-file blobs for `push-artifact` (`>= 1` required) |
-| `config_media_type` | string | Conditional | Config descriptor media type for `push-artifact` (required when `config_path` or `config_inline` is set; defaults to `application/vnd.oci.empty.v1+json`) |
-| `config_path` | string | No | Path to config blob file for `push-artifact` (mutually exclusive with `config_inline`) |
-| `config_inline` | string | No | Inline config blob content for `push-artifact` (mutually exclusive with `config_path`) |
-| `manifests` | array | Conditional | Array of `{ref, platform?}` per-platform images for `index` |
-| `config` | object | No | Nested image config mutations (`env`, `labels`, `entrypoint`, `cmd`, `user`, `workdir`) for `mutate` |
-| `entrypoint` | string or array | No | Container entrypoint override (`mutate`) |
-| `cmd` | string or array | No | Container command override (`mutate`) |
-| `user` | string | No | Container user override (`mutate`) |
-| `workdir` | string | No | Container working directory override (`mutate`) |
-| `env` | string, array, or object | No | Environment variables for `mutate` (`KEY=VALUE` list, map, or comma-separated string) |
-| `labels` | object or string | No | Image config labels (`mutate`) |
-| `annotations` | object or string | No | OCI manifest annotations (`mutate` and `push-artifact`) |
-| `exposed_ports` | array | No | Exposed ports for `mutate` (e.g. `["8080/tcp"]`) |
-| `set_platform` | string | No | Target `os/arch[/variant]` written to image config (`mutate`) |
-| `output` | string | No | Write result of `append` or `mutate` to a local tarball instead of pushing |
-| `tag` | string | Conditional | New tag name to apply (`tag` operation) |
-| `old_base` | string | Conditional | Original base image reference (`rebase` operation) |
-| `new_base` | string | Conditional | Replacement base image reference (`rebase` operation) |
-| `digest` | string | Conditional | Blob digest (`sha256:...`) to read (`blob` operation) |
-
-### Output
-
-| Field | Type | Description |
-| ------- | ------ | ------------- |
-| `success` | bool | Whether the operation succeeded |
-| `skipped` | bool | Whether `copy` was skipped because the destination digest already matched |
-| `ref` | string | Resolved or destination image reference |
-| `src` | string | Source image reference (`copy`) |
-| `dst` | string | Destination image reference (`copy`) |
-| `digest` | string | Manifest or blob digest (`sha256:...`) |
-| `size` | int | Image, artifact, or blob size in bytes |
-| `mediaType` | string | OCI manifest or blob media type |
-| `artifactType` | string | Top-level OCI 1.1 `artifactType` (`push-artifact`) |
-| `layerDigests` | array | Digests of pushed raw-file layers in manifest order (`push-artifact`) |
-| `manifest` | string | Raw manifest JSON (`manifest`) |
-| `config` | string | Raw image config JSON (`config`) |
-| `repository` | string | Repository path (`ls`) |
-| `tags` | array | Repository tag names (`ls`) |
-| `registry` | string | Registry hostname (`catalog`) |
-| `repositories` | array | Registry repository names (`catalog`) |
-| `path` | string | Local tarball output path (`pull`, `export`, local `append`/`mutate`) |
-| `tag` | string | Applied tag reference (`tag`) |
-| `layerCount` | int | Number of image layers (`validate`) |
-| `referrersCopied` | int | Number of attached referrer manifests mirrored (`copy`) |
-| `error` | string | Validation failure message when `success` is `false` (`validate`) |
+See [Built-In Provider Reference -- `oci`](builtin-providers-reference.md#oci) for full input/output schemas and operations, and [Provider Output Shapes -- `oci`](provider-output-shapes.md#oci) for output fields.
 
 ### Examples
 
@@ -2519,21 +2297,9 @@ scafctl run solution -f sol.yaml -r environment=production
 
 ## secret
 
-Retrieve encrypted secrets from the scafctl secrets store.
+Retrieve encrypted secrets from the `scafctl` secrets store (`from`).
 
-### Capabilities
-
-`from`
-
-### Inputs
-
-| Field | Type | Required | Description |
-| ------- | ------ | :--------: | ------------- |
-| `operation` | string | Yes | Operation: `get` or `list` |
-| `name` | string | No | Secret name (for `get`) |
-| `pattern` | string | No | Regex pattern to match names |
-| `required` | bool | No | Error if not found |
-| `default` | string | No | Value when not found |
+See [Built-In Provider Reference -- `secret`](builtin-providers-reference.md#secret) for full input/output schemas and [Credential Injection & Redaction](../guides/auth/credentials-tutorial.md) for `scrt:` usage.
 
 ### Examples
 
@@ -2568,17 +2334,9 @@ scafctl secrets list
 
 ## sleep
 
-Pause execution for a specified duration.
+Pause execution for a specified Go duration such as `1s`, `500ms`, or `2m` (`from`, `transform`, `validation`, `authentication`, `action`).
 
-### Capabilities
-
-`from`, `transform`, `validation`, `action`
-
-### Inputs
-
-| Field | Type | Required | Description |
-|-------|------|:--------:|-------------|
-| `duration` | string | Yes | Duration (Go format: `1s`, `500ms`, `2m`) |
+See [Built-In Provider Reference -- `sleep`](builtin-providers-reference.md#sleep) for full input/output schemas and [Provider Output Shapes -- `sleep`](provider-output-shapes.md#sleep) for output fields.
 
 ### Examples
 

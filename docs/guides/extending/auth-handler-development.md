@@ -623,7 +623,12 @@ Instead of compiling your auth handler into scafctl, you can ship it as a **plug
 
 ```mermaid
 flowchart LR
-  A["scafctl<br/>- Discovers plugin<br/>- Calls handler<br/>- Manages lifecycle"] <-- "gRPC" --> B["Auth Handler Plugin<br/>- Implements gRPC<br/>- Manages creds<br/>- Returns tokens"]
+  A["<b>scafctl (Host)</b><br/>Discovers plugin<br/>Calls handler &amp; manages lifecycle"] <-->|"gRPC"| B["<b>Auth Handler Plugin</b><br/>Implements gRPC<br/>Manages creds &amp; returns tokens"]
+
+  classDef primary fill:#0b2547,stroke:#00e9f2,stroke-width:1.5px,color:#eff7ff
+  classDef accent fill:#0d2e57,stroke:#a4f6c5,stroke-width:1.5px,color:#eff7ff
+  class A primary
+  class B accent
 ```
 
 > [!NOTE]
@@ -947,6 +952,8 @@ Once your auth handler plugin is ready, publish it as an OCI catalog artifact so
 
 Use `scafctl package plugin` to package your multi-platform binaries into an OCI image index, then `scafctl catalog push` to publish it:
 
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
 ~~~bash
 VERSION="1.0.0"
 NAME="my-handler"
@@ -970,6 +977,33 @@ scafctl catalog push \
   --kind auth-handler \
   --force
 ~~~
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+$VERSION = "1.0.0"
+$NAME = "my-handler"
+$BINARY = "scafctl-plugin-auth-my-handler"
+$CATALOG = "oci://ghcr.io/myorg"
+
+scafctl package plugin `
+  --force `
+  --name "$NAME" `
+  --kind auth-handler `
+  --version "$VERSION" `
+  --platform "linux/amd64=dist/$BINARY-linux-amd64" `
+  --platform "linux/arm64=dist/$BINARY-linux-arm64" `
+  --platform "darwin/amd64=dist/$BINARY-darwin-amd64" `
+  --platform "darwin/arm64=dist/$BINARY-darwin-arm64" `
+  --platform "windows/amd64=dist/$BINARY-windows-amd64.exe"
+
+scafctl catalog push `
+  "${NAME}@${VERSION}" `
+  --catalog "$CATALOG" `
+  --kind auth-handler `
+  --force
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ### Release Workflow
 
@@ -1039,11 +1073,11 @@ When a plugin is fetched, scafctl queries the Rekor transparency log for a cosig
 > [!NOTE]
 > Signature verification requires scafctl to be built with the `cosign` build tag: `go build -tags cosign -o scafctl ./cmd/scafctl/scafctl.go`. Without the tag, `warn` mode logs a message and `enforce` mode returns an error.
 
-For details on verification modes and embedder policy overrides, see the [Plugin Auto-Fetching Tutorial](../packaging/plugin-auto-fetch-tutorial.md).
+For details on verification modes and embedder policy overrides, see the [Plugin Auto-Fetching](../packaging/plugin-auto-fetch-tutorial.md).
 
 ## Next Steps
 
 - [Extension Concepts](../../concepts/extension-concepts.md) -- Provider vs Auth Handler vs Plugin terminology
-- [Authentication Tutorial](../auth/auth-tutorial.md) -- User-facing guide to using auth commands
+- [Authentication](../auth/auth-tutorial.md) -- User-facing guide to using auth commands
 - [Provider Development Guide](provider-development.md) -- Build custom providers (builtin and plugin)
-- [Plugin Auto-Fetching Tutorial](../packaging/plugin-auto-fetch-tutorial.md) -- Catalog-based distribution
+- [Plugin Auto-Fetching](../packaging/plugin-auto-fetch-tutorial.md) -- Catalog-based distribution

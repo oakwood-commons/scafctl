@@ -1,11 +1,11 @@
 ---
-title: "Validation Patterns Tutorial"
+title: "Validation Patterns"
 weight: 50
 aliases:
   - "/docs/tutorials/validation-patterns-tutorial/"
 ---
 
-# Validation Patterns Tutorial
+# Validation Patterns
 
 Learn how to validate resolver outputs, enforce constraints on inputs, and use schema validation to catch issues early.
 
@@ -14,15 +14,27 @@ Learn how to validate resolver outputs, enforce constraints on inputs, and use s
 scafctl offers multiple validation layers that work together to ensure configuration correctness:
 
 ```mermaid
-block-beta
-  columns 4
-  block:top:4
-    A["Solution YAML"]
+flowchart TB
+  A["<b>Solution YAML</b><br/>Declarative Spec"]
+
+  subgraph Layers ["Static & Contract Checks"]
+    direction LR
+    B["<b>Lint Rules</b><br/>scafctl validate"]
+    C["<b>Schema Tags</b><br/>Huma / JSON Schema"]
+    D["<b>Validate Provider</b><br/>Pre-flight assertions"]
+    E["<b>Result Schema</b><br/>Action output contracts"]
   end
-  B["Lint<br/>Rules"] C["Schema<br/>Helper Tags"] D["Validate<br/>Provider"] E["Result<br/>Schema"]
-  block:bottom:4
-    F["Runtime Validation (CEL + Regex)"]
-  end
+
+  F["<b>Runtime Validation</b><br/>CEL expressions + Regex constraints"]
+
+  A --> Layers --> F
+
+  classDef primary fill:#0b2547,stroke:#00e9f2,stroke-width:1.5px,color:#eff7ff
+  classDef accent fill:#0d2e57,stroke:#a4f6c5,stroke-width:1.5px,color:#eff7ff
+  classDef subtle fill:#071e3d,stroke:#2e5a88,stroke-width:1px,color:#b0d0ec
+  class A subtle
+  class B,C,D,E primary
+  class F accent
 ```
 
 - **Schema helper tags** -- provider-level input constraints (type, length, pattern, enum)
@@ -790,7 +802,7 @@ execution order and skipped/errored semantics.
 
 ## Next Steps
 
-- [CEL Expressions Tutorial](cel-tutorial.md) -- dive deeper into CEL functions for validation
-- [Linting Tutorial](linting-tutorial.md) -- static analysis and auto-fix
-- [Functional Testing Tutorial](functional-testing.md) -- automated tests that verify validation behavior
+- [CEL Expressions](cel-tutorial.md) -- dive deeper into CEL functions for validation
+- [Linting](linting-tutorial.md) -- static analysis and auto-fix
+- [Functional Testing](functional-testing.md) -- automated tests that verify validation behavior
 - [Provider Reference](../../reference/provider-reference.md) -- full schema docs for all providers

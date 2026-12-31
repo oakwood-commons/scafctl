@@ -320,6 +320,15 @@ func sanitizeCommandExamples(example string) string {
 		}
 		// Keep doc-checkers happy when Cobra help examples mention repo fixtures.
 		line = strings.ReplaceAll(line, "-f examples/solutions", "-f ./solutions")
+		// Keep generated CLI reference examples shell-neutral across Bash and PowerShell.
+		line = strings.ReplaceAll(line, "/tmp/scafctl-mcp.log", "./scafctl-mcp.log")
+		if strings.HasPrefix(line, "cat template.tmpl | ") {
+			line = strings.Replace(line, "cat template.tmpl | ", "echo '{{ ._.config.host }}' | ", 1)
+		}
+		if strings.HasPrefix(line, "SCAFCTL_MCP_AUTH_TOKEN=<secret> ") {
+			cleaned = append(cleaned, "# Set SCAFCTL_MCP_AUTH_TOKEN in your environment first")
+			line = strings.TrimPrefix(line, "SCAFCTL_MCP_AUTH_TOKEN=<secret> ")
+		}
 		cleaned = append(cleaned, line)
 	}
 	return strings.TrimSpace(strings.Join(cleaned, "\n"))

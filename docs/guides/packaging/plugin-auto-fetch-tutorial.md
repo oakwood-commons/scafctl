@@ -136,12 +136,15 @@ scafctl plugins search github
 scafctl plugins search --kind provider
 scafctl plugins search --kind auth-handler
 
-# Scope to one configured catalog or browse interactively
+# Scope to one configured catalog or emit JSON
 scafctl plugins search github --catalog official
-scafctl plugins search github -i
-
-# Structured JSON output (emits [] when nothing matches)
 scafctl plugins search github -o json
+```
+
+Browse plugins interactively in the terminal TUI:
+
+```shell
+scafctl plugins search github -i
 ```
 
 ## Pre-Fetching Plugins
@@ -737,13 +740,28 @@ The direct provider-invocation command, `scafctl run provider <name>`, is the on
 place that still fetches an official provider on demand. It is a convenience for
 ad-hoc use and is **not** part of solution execution:
 
-~~~shell
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+~~~bash
 # Fetches the hcl provider plugin on first use, then runs it
 scafctl run provider hcl content='variable "x" {}' -o json
 
 # Fetches the github provider plugin
 scafctl run provider github operation=rate-limit -o json
 ~~~
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+# Fetches the hcl provider plugin on first use, then runs it
+scafctl run provider hcl content='variable "x" {}' -o json
+
+# Fetches the github provider plugin
+scafctl run provider github operation=rate-limit -o json
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
+
+> **PowerShell note:** Single-quoted inner double quotes target PowerShell 7.3+ (`Standard` mode); on PowerShell 5.1 or `Legacy` mode, escape inner quotes as `\"`.
 
 The binary is fetched on first use and cached for subsequent calls. Dynamic help
 (`--help`) also triggers the fetch so you can view the provider's schema.

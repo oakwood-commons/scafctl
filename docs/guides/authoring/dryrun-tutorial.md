@@ -1,11 +1,11 @@
 ---
-title: "Dry-Run Tutorial"
+title: "Dry-Run"
 weight: 65
 aliases:
   - "/docs/tutorials/dryrun-tutorial/"
 ---
 
-# Dry-Run Tutorial
+# Dry-Run
 
 This tutorial covers using `--dry-run` to preview what a solution execution would do without performing any side effects.
 
@@ -15,7 +15,14 @@ Dry-run mode resolves all values and builds an action execution plan, but never 
 
 ```mermaid
 flowchart LR
-  A["Solution<br/>(.yaml)"] --> B["Dry-Run Generator<br/>No side effects!"] --> C["Report<br/>(resolvers, actions, phases)"]
+  A["<b>Solution</b><br/>(.yaml)"] --> B["<b>Dry-Run Generator</b><br/>Zero side effects"] --> C["<b>Plan Report</b><br/>Resolvers, actions, phases"]
+
+  classDef primary fill:#0b2547,stroke:#00e9f2,stroke-width:1.5px,color:#eff7ff
+  classDef accent fill:#0d2e57,stroke:#a4f6c5,stroke-width:1.5px,color:#eff7ff
+  classDef subtle fill:#071e3d,stroke:#2e5a88,stroke-width:1px,color:#b0d0ec
+  class A subtle
+  class B primary
+  class C accent
 ```
 
 ## When to Use Dry-Run
@@ -314,6 +321,6 @@ All relative paths in the solution (file references, templates, etc.) resolve ag
 
 - [Mental Model & Execution Lifecycle](../../concepts/mental-model-and-lifecycle.md#--dry-run-execution-semantics) -- How `--dry-run` evaluates resolvers while deferring actions and credentials
 - [Glossary](../../concepts/glossary.md) -- Terms and definitions
-- [Snapshots Tutorial](../state-and-snapshots/snapshots-tutorial.md) -- Capture and compare runtime execution state
-- [Solution Diff Tutorial](../state-and-snapshots/soldiff-tutorial.md) -- Structural comparison of solution files
+- [Snapshots](../state-and-snapshots/snapshots-tutorial.md) -- Capture and compare runtime execution state
+- [Solution Diff](../state-and-snapshots/soldiff-tutorial.md) -- Structural comparison of solution files
 - [examples/dryrun/](https://github.com/oakwood-commons/scafctl/tree/main/examples/dryrun) -- Example solution files for dry-run

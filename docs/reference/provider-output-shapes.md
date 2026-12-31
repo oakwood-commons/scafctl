@@ -1,6 +1,6 @@
 ---
 title: "Provider Output Shapes"
-weight: 30
+weight: 25
 aliases:
   - "/docs/tutorials/provider-output-shapes/"
 ---
@@ -15,7 +15,12 @@ When a resolver uses a provider, the resolved value becomes accessible to downst
 
 ```mermaid
 flowchart LR
-  A["Resolver: api_data<br/>provider: http<br/>output: body, statusCode, headers"] --> B["Resolver: summary<br/>expr: _.api_data<br/>.body.items | size()"]
+  A["<b>Resolver: api_data</b><br/>provider: http<br/>output: body, statusCode, headers"] --> B["<b>Resolver: summary</b><br/>expr: _.api_data.body.items<br/>| size()"]
+
+  classDef primary fill:#0b2547,stroke:#00e9f2,stroke-width:1.5px,color:#eff7ff
+  classDef accent fill:#0d2e57,stroke:#a4f6c5,stroke-width:1.5px,color:#eff7ff
+  class A primary
+  class B accent
 ```
 
 > [!NOTE]
@@ -67,11 +72,13 @@ Returns the value from CLI `-r key=value` flags (or replayed state parameters).
 | from | `<parameter value>` | any (coerced to resolver `type`) |
 
 ### `env`
-Returns environment variable data depending on `operation` (`get` returns `{value, exists}` or raw value; `list` returns a map of variables).
+Returns environment variable data depending on `operation` (or a raw string when `raw: true` on `get` in `from`/`transform` mode).
 
-| Capability | Output | Type |
-|-----------|--------|------|
-| from | `<env value / object>` | string or object |
+| Capability / Operation | Fields | Type | Description |
+|-----------|--------|------|-------------|
+| `from` (`get`, default) | `operation`, `name`, `value`, `exists` | string, string, string, bool | Operation name, variable name, resolved value (or `default`), and whether the variable was set in the environment |
+| `from` (`get`, `raw: true`) | `<env value>` | string | Raw variable string (or `default` when unset) |
+| `from` (`list`) | `operation`, `variables`, `count` | string, map[string]string, int | Operation name, matching prefix key-value map, and entry count |
 
 ### `state`
 Reads previously persisted resolver values from the loaded state snapshot.
@@ -269,6 +276,36 @@ Returns directory listings.
 
 Each entry: `{ name, path, isDir, size, modTime }`
 
+### `oci`
+Daemonless OCI container image and artifact operations (`digest`, `manifest`, `config`, `ls`, `catalog`, `validate`, `blob`, `pull`, `push`, `push-artifact`, `copy`, `append`, `mutate`, `tag`, `index`, `export`, `flatten`, `rebase`, `delete`).
+
+| Capability | Fields | Type | Description |
+|-----------|--------|------|-------------|
+| `from` / `action` | `success` | bool | Whether the operation succeeded |
+| | `digest` | string | Image, artifact, or blob digest (`sha256:...`) |
+| | `size` | int | Image, artifact, or blob size in bytes |
+| | `mediaType` | string | OCI manifest or blob media type |
+| | `ref` | string | Resolved or destination image reference |
+| | `manifest`, `config` | string | Raw JSON (`manifest` / `config` operations) |
+| | `tags`, `repository` | array, string | Tag list and repository path (`ls`) |
+| | `repositories`, `registry` | array, string | Repository list and registry host (`catalog`) |
+| | `path` | string | Local tarball path (`pull`, `export`, local `append`/`mutate`) |
+| | `layerCount`, `error` | int, string | Validation layer count and error message (`validate`) |
+| `action` (additional) | `skipped` | bool | Whether `copy` was skipped because destination already matched |
+| | `src`, `dst` | string | Source and destination references (`copy`) |
+| | `referrersCopied` | int | Mirrored attached referrer count (`copy`) |
+| | `artifactType`, `layerDigests` | string, array | OCI 1.1 artifact type and pushed layer digests (`push-artifact`) |
+| | `tag` | string | Applied tag reference (`tag`) |
+
+### `cosign`
+In-process Sigstore/Cosign signing and verification (official plugin provider).
+
+| Capability | Fields | Type | Description |
+|-----------|--------|------|-------------|
+| `action` | `success` | bool | Whether signing or verification succeeded |
+| `action` (`sign`) | `ref`, `digest`, `mediaType`, `signature_digest`, `signed_digests`, `referrers_mode`, `tlog_index`, `tlog_url`, `certificate`, `error` | mixed | Signed manifest digest, signature referrer/tag digest, Rekor log metadata, and ephemeral Fulcio PEM |
+| `action` (`sign-blob` / `verify-blob`) | `verified`, `bundle_verified`, `path`, `digest`, `signature`, `signature_path`, `certificate`, `certificate_path`, `bundle_path`, `bundle_format`, `error` | mixed | Detached blob signature, verification status, and output artifact paths |
+
 ### `solution`
 Executes a sub-solution and returns its resolver values (plus workflow summary in `action` mode).
 
@@ -322,7 +359,15 @@ Returns rendered template output directly across `transform` and `action`. For `
 | transform / action (`render-tree`) | `[{path, content}]` | array | Array of rendered file entries. Each entry has `path` (string) and `content` (string). Input entries may include an optional `data` map (shallow-merged over the shared `data`) for per-entry fan-out. |
 
 ### `hcl`
-Varies by operation -- parse returns structured data, format/validate/generate return strings or structured diagnostics.
+
+Outputs vary by `operation`:
+
+| Operation | Primary Output Fields | Description |
+| --- | --- | --- |
+| `parse` (default) | `variables`, `resources`, `data`, `modules`, `outputs`, `locals`, `providers`, `terraform`, `moved`, `import`, `check` | Structured AST maps/arrays for parsed HCL blocks |
+| `format` | `formatted` (string), `changed` (bool) | Canonically formatted HCL (or `{files, changed}` for multi-file inputs) |
+| `validate` | `valid` (bool), `error_count` (int), `diagnostics` (array) | Syntax diagnostic summary (with `files` array for multi-file inputs) |
+| `generate` | `hcl` (string) | Generated native HCL or Terraform JSON (`output_format: json`) |
 
 ### `validation`
 
@@ -405,6 +450,7 @@ expression: "_.my_string == 'expected'"
 
 ## Next Steps
 
-- [Provider Reference](provider-reference.md) -- complete documentation for all providers
-- [CEL Expressions Tutorial](../guides/authoring/cel-tutorial.md) -- use output fields in expressions
-- [Resolver Tutorial](../getting-started/resolver-tutorial.md) -- chain resolvers using output data
+- [Provider Reference](provider-reference.md) -- Unified 24-provider directory, official plugin docs, and advanced built-in usage
+- [Built-In Provider & Official Catalog Reference](builtin-providers-reference.md) -- Auto-generated schemas for all 20 built-in providers and official plugin catalogs
+- [CEL Expressions](../guides/authoring/cel-tutorial.md) -- Use output fields in expressions
+- [Resolver Tutorial](../getting-started/resolver-tutorial.md) -- Chain resolvers using output data

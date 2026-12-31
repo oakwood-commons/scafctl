@@ -1,5 +1,5 @@
 ---
-title: "Cache Tutorial"
+title: "Cache"
 weight: 70
 aliases:
   - "/docs/tutorials/cache-tutorial/"
@@ -68,8 +68,11 @@ scafctl cache info -o table
 
 # CSV for spreadsheets/scripting
 scafctl cache info -o csv
+~~~
 
-# Interactive TUI for browsing
+Browse cache info interactively in the terminal TUI:
+
+~~~shell
 scafctl cache info -i
 ~~~
 
@@ -313,5 +316,5 @@ build:
 
 - [Provider Reference](../../reference/provider-reference.md) -- Complete provider documentation
 - [Provider Development](../extending/provider-development.md) -- Build custom providers
-- [Configuration Tutorial](config-tutorial.md) -- Manage application configuration
-- [Logging & Debugging Tutorial](logging-tutorial.md) -- Control log verbosity, format, and output
+- [Configuration](config-tutorial.md) -- Manage application configuration
+- [Logging & Debugging](logging-tutorial.md) -- Control log verbosity, format, and output

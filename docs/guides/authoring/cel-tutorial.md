@@ -1,12 +1,12 @@
 ---
-title: "CEL Expressions Tutorial"
+title: "CEL Expressions"
 weight: 18
 aliases:
   - "/docs/tutorials/cel-tutorial/"
   - "/docs/getting-started/cel-tutorial/"
 ---
 
-# CEL Expressions Tutorial
+# CEL Expressions
 
 Common Expression Language (CEL) powers dynamic data shaping, conditions (`when`), transforms, and validations across `scafctl` solutions.
 
@@ -47,8 +47,8 @@ spec:
 
 Reference sibling resolvers through `_` (`cel-refs.yaml`), or use bracket notation `_["..."]` when a resolver name contains hyphens (`cel-hyphenated.yaml`):
 
-<!-- tutorial-file: core/cel/cel-refs.yaml -->
-```yaml {hl_lines=[29]}
+<!-- tutorial-file: core/cel/cel-refs.yaml hl="expression:" -->
+```yaml {hl_lines=[32]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -84,8 +84,8 @@ spec:
 ```
 <!-- /tutorial-file -->
 
-<!-- tutorial-file: core/cel/cel-hyphenated.yaml -->
-```yaml {hl_lines=[25]}
+<!-- tutorial-file: core/cel/cel-hyphenated.yaml hl="expression:" -->
+```yaml {hl_lines=[27]}
 apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -116,13 +116,26 @@ spec:
 ```
 <!-- /tutorial-file -->
 
-~~~shell
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+~~~bash
 # Goal: run the three quickstart labs and test an ad-hoc expression with eval cel
 scafctl run resolver -f cel-hello.yaml
 scafctl run resolver -f cel-refs.yaml
 scafctl run resolver -f cel-hyphenated.yaml
 scafctl eval cel --expression '"hello".upperAscii()'
 ~~~
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+# Goal: run the three quickstart labs and test an ad-hoc expression with eval cel
+scafctl run resolver -f cel-hello.yaml
+scafctl run resolver -f cel-refs.yaml
+scafctl run resolver -f cel-hyphenated.yaml
+scafctl eval cel --expression '"hello".upperAscii()'
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 Any `expr:` ValueRef inside a resolver or action input evaluates CEL with the same `_` and `__*` context variables.
 
@@ -406,7 +419,9 @@ spec:
 ~~~shell
 # Goal: run all real-world CEL patterns and observe -o auto tree output
 scafctl run resolver -f cel-common-patterns.yaml
+~~~
 
+~~~shell
 # Goal: launch the interactive CEL function explorer
 scafctl get cel functions -i
 ~~~
@@ -414,6 +429,6 @@ scafctl get cel functions -i
 ## Next Steps
 
 - [CEL Functions & Context Variables Reference](../../reference/cel-reference.md) -- Full phase matrix and function signatures
-- [Eval Tutorial](eval-tutorial.md) -- Iterate rapidly on CEL expressions with `scafctl eval cel`
-- [Go Templates Tutorial](../templates-and-files/go-templates-tutorial.md) -- When to use `tmpl` vs `expr`
+- [Expression Evaluation](eval-tutorial.md) -- Iterate rapidly on CEL expressions with `scafctl eval cel`
+- [Go Templates](../templates-and-files/go-templates-tutorial.md) -- When to use `tmpl` vs `expr`
 - [Reference-Data Lookups](reference-data-lookups.md) -- Query taxonomy datasets with `json.unmarshal` and `cel.bind`

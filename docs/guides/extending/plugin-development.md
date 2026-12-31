@@ -25,7 +25,12 @@ scafctl supports two types of plugins:
 
 ```mermaid
 flowchart LR
-  A["scafctl<br/>- Discovers plugin<br/>- Configures providers<br/>- Calls extensions<br/>- Manages lifecycle"] <-- "gRPC" --> B["Your Plugin<br/>- Implements gRPC<br/>- Exposes handlers<br/>- Handles execution<br/>- Calls HostService"]
+  A["<b>scafctl (Host)</b><br/>Discovers &amp; configures plugins<br/>Calls extensions &amp; manages lifecycle"] <-->|"gRPC"| B["<b>Your Plugin</b><br/>Exposes providers &amp; handlers<br/>Executes &amp; calls HostService"]
+
+  classDef primary fill:#0b2547,stroke:#00e9f2,stroke-width:1.5px,color:#eff7ff
+  classDef accent fill:#0d2e57,stroke:#a4f6c5,stroke-width:1.5px,color:#eff7ff
+  class A primary
+  class B accent
 ```
 
 Each plugin binary exposes **one** extension type (provider OR auth handler). The handshake cookie determines which type the host expects.
@@ -131,4 +136,4 @@ scafctl catalog push provider my-plugin@1.0.0 --catalog ghcr.io/myorg
 - [Extension Concepts](../../concepts/extension-concepts.md) -- Provider vs Auth Handler vs Plugin terminology
 - [Provider Development Guide](provider-development.md) -- Build providers (builtin + plugin)
 - [Auth Handler Development Guide](auth-handler-development.md) -- Build auth handlers (builtin + plugin)
-- [Plugin Auto-Fetching Tutorial](../packaging/plugin-auto-fetch-tutorial.md) -- Catalog-based distribution and signature verification
+- [Plugin Auto-Fetching](../packaging/plugin-auto-fetch-tutorial.md) -- Catalog-based distribution and signature verification

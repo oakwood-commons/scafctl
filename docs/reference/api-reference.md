@@ -167,10 +167,21 @@ apiServer:
 
 List endpoints accept `page`, `per_page`, and CEL `filter` query parameters:
 
-```bash
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+~~~bash
 curl 'http://localhost:8080/v1/providers?page=1&per_page=10'
 curl --get --data-urlencode 'filter=item.name.startsWith("h")' 'http://localhost:8080/v1/providers'
-```
+~~~
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+Invoke-RestMethod -Uri "http://localhost:8080/v1/providers?page=1&per_page=10"
+$filter = [uri]::EscapeDataString('item.name.startsWith("h")')
+Invoke-RestMethod -Uri "http://localhost:8080/v1/providers?filter=$filter"
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ## OpenAPI Specification
 

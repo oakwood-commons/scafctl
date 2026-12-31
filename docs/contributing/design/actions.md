@@ -556,7 +556,7 @@ retry:
   backoff: exponential
 ```
 - Attempt 1: fails at 10s → wait 5s
-- Attempt 2: fails at 15s → wait 10s  
+- Attempt 2: fails at 15s → wait 10s
 - Attempt 3: succeeds at 20s
 - Total: 60s
 
@@ -853,7 +853,7 @@ spec:
 
     finally:
       report:
-        # ✅ Valid: Reference results/status via expressions.
+        # Valid: Reference results/status via expressions.
         # "deploy" appears in crossSectionRefs on the rendered graph (informational).
         # It does NOT appear in dependencies because cross-section ordering is
         # guaranteed structurally — all main actions complete first.
@@ -865,7 +865,7 @@ spec:
             expr: __actions.deploy.error  # Available if deploy failed
 
       cleanup:
-        # ❌ Invalid: Cannot use dependsOn to reference regular actions from finally.
+        # Invalid: Cannot use dependsOn to reference regular actions from finally.
         # dependsOn: [deploy]  # Validation error: dep not found in finally section
         provider: exec
         inputs:
@@ -878,8 +878,8 @@ The rendered `ActionGraph` distinguishes two categories of relationships for a `
 
 | Field | Content | Used for scheduling? |
 |---|---|---|
-| `dependencies` | Same-section `__actions` refs + explicit `dependsOn` | ✅ Yes — drives `FinallyOrder` phase ordering |
-| `crossSectionRefs` | `__actions` refs pointing at actions in `workflow.actions` | ❌ No — informational only |
+| `dependencies` | Same-section `__actions` refs + explicit `dependsOn` | Yes — drives `FinallyOrder` phase ordering |
+| `crossSectionRefs` | `__actions` refs pointing at actions in `workflow.actions` | No — informational only |
 
 Cross-section ordering does not need to appear in `FinallyOrder` because the executor already guarantees all main actions finish before the finally section begins. Recording them in `crossSectionRefs` preserves traceability (e.g. for graph visualisation and audit) without introducing phantom in-degrees into the phase scheduler.
 

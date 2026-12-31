@@ -1,11 +1,11 @@
 ---
-title: "Language Server (LSP) Tutorial"
+title: "Language Server (LSP)"
 weight: 75
 aliases:
   - "/docs/tutorials/lsp-tutorial/"
 ---
 
-# Language Server (LSP) Tutorial
+# Language Server (LSP)
 
 This tutorial covers `scafctl lsp`, which runs a Language Server Protocol (LSP)
 server so editors get a full authoring experience for solution files -- live
@@ -20,10 +20,16 @@ not meant to be run interactively -- stdout is the JSON-RPC channel.
 
 ```mermaid
 flowchart LR
-  A["Editor<br/>(LSP client)"] <-->|"stdio JSON-RPC"| B["scafctl lsp"]
-  B --> C["lint / schema / reference index"]
-  C -->|"diagnostics, symbols, completions, ..."| B
-  B -->|"LSP responses"| A
+  A["<b>Editor</b><br/>LSP Client"] <-->|"stdio JSON-RPC"| B["<b>scafctl lsp</b><br/>Language Server"]
+  B --> C["<b>Core Engine</b><br/>Validation, schema &amp; ref index"]
+  C -->|"diagnostics, completions"| B
+
+  classDef primary fill:#0b2547,stroke:#00e9f2,stroke-width:1.5px,color:#eff7ff
+  classDef accent fill:#0d2e57,stroke:#a4f6c5,stroke-width:1.5px,color:#eff7ff
+  classDef subtle fill:#071e3d,stroke:#2e5a88,stroke-width:1px,color:#b0d0ec
+  class A subtle
+  class B primary
+  class C accent
 ```
 
 Everything the server surfaces comes from the same sources the CLI already uses
@@ -324,5 +330,5 @@ reference index and cursor resolver; the deliberate exclusions are recorded in
 
 ## See also
 
-- [Linting Tutorial](linting-tutorial.md) -- the diagnostics engine behind the server
-- [Refactoring Tutorial](refactor-tutorial.md) -- the reference index and rename engine the server reuses
+- [Linting](linting-tutorial.md) -- the diagnostics engine behind the server
+- [Refactoring](refactor-tutorial.md) -- the reference index and rename engine the server reuses

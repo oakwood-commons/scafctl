@@ -1,11 +1,11 @@
 ---
-title: "Exec Provider Tutorial"
+title: "Exec Provider"
 weight: 60
 aliases:
   - "/docs/tutorials/exec-provider-tutorial/"
 ---
 
-# Exec Provider Tutorial
+# Exec Provider
 
 This tutorial walks you through using the `exec` provider to run shell commands cross-platform. You'll learn how the embedded POSIX shell works, how to use pipes, environment variables, timeouts, and when to use external shells like bash or PowerShell.
 
@@ -722,7 +722,7 @@ Additional reference examples are available in the repository:
 
 ## Next Steps
 
-- [Directory Provider Tutorial](directory-provider-tutorial.md) -- Listing, scanning, and managing directories
-- [Logging & Debugging Tutorial](../api-and-ops/logging-tutorial.md) -- Control log verbosity, format, and output
+- [Directory Provider](directory-provider-tutorial.md) -- Listing, scanning, and managing directories
+- [Logging & Debugging](../api-and-ops/logging-tutorial.md) -- Control log verbosity, format, and output
 - [Provider Reference](../../reference/provider-reference.md) -- Complete provider documentation
 - [Actions Tutorial](../../getting-started/actions-tutorial.md) -- Use exec providers in workflows

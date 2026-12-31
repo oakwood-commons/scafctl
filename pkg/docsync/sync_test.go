@@ -446,3 +446,109 @@ func TestSyncDir_MissingRootsReturnError(t *testing.T) {
 	_, err = CheckDir(tmp, filepath.Join(tmp, "missing-docs"))
 	require.Error(t, err)
 }
+
+func TestSyncContent_HighlightSelectors(t *testing.T) {
+	t.Parallel()
+
+	sampleYAML := strings.Join([]string{
+		"apiVersion: scafctl.io/v1",
+		"kind: Solution",
+		"spec:",
+		"  resolvers:",
+		"    # header comment",
+		"    appName:",
+		"      type: string",
+		"      resolve:",
+		"        with:",
+		"          - provider: static",
+		"            inputs:",
+		"              value: demo",
+		"",
+		"    greeting:",
+		"      type: string",
+		"      resolve:",
+		"        with:",
+		"          - provider: cel",
+		"            inputs:",
+		"              expression: \"'hi ' + _.appName\"",
+		"",
+	}, "\n")
+
+	readSource := func(rel string) ([]byte, error) {
+		if rel == "demo/app.yaml" {
+			return []byte(sampleYAML), nil
+		}
+		return nil, os.ErrNotExist
+	}
+
+	t.Run("substring, block, and range selectors compute sorted hl_lines and stay idempotent", func(t *testing.T) {
+		t.Parallel()
+
+		doc := strings.Join([]string{
+			"1. Step one",
+			"",
+			"   <!-- tutorial-file: demo/app.yaml hl=\"block:appName:\" hl='range:greeting:..expression:' hl=\"_.appName\" -->",
+			"   ```yaml {hl_lines=[1,2]}",
+			"   stale: true",
+			"   ```",
+			"   <!-- /tutorial-file -->",
+			"",
+		}, "\n")
+
+		synced, count, err := SyncContent(doc, "guide.md", readSource)
+		require.NoError(t, err)
+		assert.Equal(t, 1, count)
+		// appName: is line 6; block spans 6..12 (blank line 13 skipped); greeting..expression is 14..20; _.appName also line 20.
+		assert.Contains(t, synced, "   <!-- tutorial-file: demo/app.yaml hl=\"block:appName:\" hl='range:greeting:..expression:' hl=\"_.appName\" -->\n   ```yaml {hl_lines=[6,7,8,9,10,11,12,14,15,16,17,18,19,20]}")
+
+		resynced, count2, err := SyncContent(synced, "guide.md", readSource)
+		require.NoError(t, err)
+		assert.Equal(t, 1, count2)
+		assert.Equal(t, synced, resynced)
+	})
+
+	t.Run("un-annotated marker preserves existing hl_lines for backwards compatibility", func(t *testing.T) {
+		t.Parallel()
+
+		doc := "<!-- tutorial-file: demo/app.yaml -->\n```yaml {hl_lines=[2,3]}\nstale: true\n```\n<!-- /tutorial-file -->\n"
+		synced, count, err := SyncContent(doc, "legacy.md", readSource)
+		require.NoError(t, err)
+		assert.Equal(t, 1, count)
+		assert.Contains(t, synced, "```yaml {hl_lines=[2,3]}\n")
+	})
+
+	t.Run("unmatched selector fails closed", func(t *testing.T) {
+		t.Parallel()
+
+		for _, attr := range []string{
+			`hl="does-not-exist"`,
+			`hl="block:missingKey:"`,
+			`hl="range:appName:..neverAppears"`,
+			`hl="range:neverAppears..appName:"`,
+		} {
+			doc := "<!-- tutorial-file: demo/app.yaml " + attr + " -->\n<!-- /tutorial-file -->\n"
+			_, _, err := SyncContent(doc, "bad.md", readSource)
+			require.Error(t, err)
+			assert.ErrorIs(t, err, ErrUnmatchedHighlightSelector)
+		}
+	})
+
+	t.Run("malformed hl attributes fail with ErrMalformedMarker", func(t *testing.T) {
+		t.Parallel()
+
+		for _, marker := range []string{
+			`<!-- tutorial-file: demo/app.yaml foo="bar" -->`,
+			`<!-- tutorial-file: demo/app.yaml hl=unquoted -->`,
+			`<!-- tutorial-file: demo/app.yaml hl="unclosed -->`,
+			`<!-- tutorial-file: demo/app.yaml hl="" -->`,
+			`<!-- tutorial-file: demo/app.yaml hl="block:" -->`,
+			`<!-- tutorial-file: demo/app.yaml hl="range:onlyone" -->`,
+			`<!-- tutorial-file: demo/app.yaml hl="a"extra -->`,
+		} {
+			doc := marker + "\n<!-- /tutorial-file -->\n"
+			_, _, err := SyncContent(doc, "malformed.md", readSource)
+			require.Error(t, err)
+			assert.ErrorIs(t, err, ErrMalformedMarker)
+		}
+	})
+}

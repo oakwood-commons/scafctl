@@ -5,7 +5,7 @@ aliases:
   - "/docs/tutorials/config-tutorial/"
 ---
 
-# Configuration Management Tutorial
+# Configuration Management
 
 This tutorial covers managing scafctl's application configuration using the `config` CLI commands.
 
@@ -66,8 +66,11 @@ scafctl config view -o json
 
 # Filter with CEL expression
 scafctl config view -e '_.settings'
+```
 
-# Interactive TUI explorer
+Explore effective configuration in the interactive TUI:
+
+```shell
 scafctl config view -i
 ```
 
@@ -204,9 +207,6 @@ scafctl config schema -o yaml
 
 # Extract a subtree with CEL
 scafctl config schema -e '_.properties.catalogs'
-
-# Explore the schema interactively
-scafctl config schema -i
 ```
 {{< /shell-pane >}}
 {{< shell-pane "powershell" >}}
@@ -225,12 +225,15 @@ scafctl config schema -o yaml
 
 # Extract a subtree with CEL
 scafctl config schema -e '_.properties.catalogs'
-
-# Explore the schema interactively
-scafctl config schema -i
 ```
 {{< /shell-pane >}}
 {{< /shell-toggle >}}
+
+Explore the config schema interactively in the terminal TUI:
+
+```shell
+scafctl config schema -i
+```
 
 ## View System Paths
 
@@ -530,8 +533,8 @@ For a complete guide, see [API Mode Authentication](api-authentication.md).
 ## Next Steps
 
 - [API Mode Authentication](api-authentication.md) -- Configure OBO, client credentials, and pass-through delegation
-- [Authentication Tutorial](../auth/auth-tutorial.md) -- Set up GitHub and Entra authentication
-- [Exec Provider Tutorial](../templates-and-files/exec-provider-tutorial.md) -- Cross-platform shell execution
-- [Logging & Debugging Tutorial](logging-tutorial.md) -- Control log verbosity, format, and output
-- [Cache Tutorial](cache-tutorial.md) -- Manage cached data
+- [Authentication](../auth/auth-tutorial.md) -- Set up GitHub and Entra authentication
+- [Exec Provider](../templates-and-files/exec-provider-tutorial.md) -- Cross-platform shell execution
+- [Logging & Debugging](logging-tutorial.md) -- Control log verbosity, format, and output
+- [Cache](cache-tutorial.md) -- Manage cached data
 - [Catalog Tutorial](../../getting-started/catalog-tutorial.md) -- Build and manage solutions in the catalog

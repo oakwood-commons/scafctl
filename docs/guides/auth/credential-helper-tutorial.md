@@ -1,11 +1,11 @@
 ---
-title: "Docker Credential Helper Tutorial"
+title: "Docker Credential Helper"
 weight: 50
 aliases:
   - "/docs/tutorials/credential-helper-tutorial/"
 ---
 
-# Docker Credential Helper Tutorial
+# Docker Credential Helper
 
 This tutorial shows how to use scafctl as a Docker/Podman credential helper, exposing scafctl's AES-256-GCM encrypted credential store to the container ecosystem.
 
@@ -13,7 +13,7 @@ This tutorial shows how to use scafctl as a Docker/Podman credential helper, exp
 
 - scafctl installed and available in your PATH
 - Docker, Podman, or Buildah installed
-- Familiarity with [Authentication Tutorial](auth-tutorial.md)
+- Familiarity with [Authentication](auth-tutorial.md)
 
 ## Table of Contents
 
@@ -62,9 +62,18 @@ scafctl credential-helper install
 
 This creates `~/.local/bin/docker-credential-scafctl` pointing to your scafctl binary. Ensure `~/.local/bin` is on your `PATH`:
 
-```bash
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+~~~bash
 export PATH="$HOME/.local/bin:$PATH"
-```
+~~~
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+$env:PATH = "$HOME\.local\bin" + [IO.Path]::PathSeparator + $env:PATH
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ### 2. Configure Docker
 
@@ -252,9 +261,18 @@ scafctl credential-helper uninstall --podman
 
 Ensure `~/.local/bin` (or your custom `--bin-dir`) is on your PATH:
 
-```bash
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+~~~bash
 export PATH="$HOME/.local/bin:$PATH"
-```
+~~~
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+$env:PATH = "$HOME\.local\bin" + [IO.Path]::PathSeparator + $env:PATH
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ### "credentials not found"
 

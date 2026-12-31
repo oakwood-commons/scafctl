@@ -65,10 +65,10 @@ Two layers of persistence, both backed by `secrets.Store` (OS keychain/credentia
 | Disadvantage | Detail |
 |--------------|--------|
 | **Maintenance burden** | OAuth 2.0 protocol implementation must be maintained manually. Microsoft endpoint behavior changes or new error codes require manual updates. |
-| ~~**No PKCE / Auth Code flow**~~ | ✅ **Resolved.** Authorization code + PKCE flow implemented in `authcode_flow.go` using a shared `pkg/auth/oauth` package (PKCE, local callback server, browser opener). Now the default interactive flow. |
+| **No PKCE / Auth Code flow** | Authorization code + PKCE flow implemented in `authcode_flow.go` using a shared `pkg/auth/oauth` package (PKCE, local callback server, browser opener). Now the default interactive flow. |
 | **No certificate-based auth** | MSAL supports client certificate credentials natively; currently missing. |
 | **No instance discovery / sovereign clouds** | MSAL handles authority validation, instance discovery metadata, and sovereign cloud endpoints (Azure Government, Azure China). The manual code hardcodes `login.microsoftonline.com`. |
-| ~~**No Conditional Access / Claims Challenge**~~ | ✅ **Resolved.** `GetToken` detects `ClaimsChallengeError` from the token endpoint, injects the claims payload via `ContextWithClaimsChallenge`, and triggers interactive re-auth automatically. |
+| **No Conditional Access / Claims Challenge** | `GetToken` detects `ClaimsChallengeError` from the token endpoint, injects the claims payload via `ContextWithClaimsChallenge`, and triggers interactive re-auth automatically. |
 | **Basic JWT parsing** | Manual `splitJWT` + base64url decode has no signature validation, no `nbf`/`aud` checks. MSAL validates tokens properly. |
 | **Potential security gaps** | MSAL is reviewed by Microsoft's security team. A hand-rolled implementation may miss subtle requirements (token binding, nonce validation, etc.). |
 
@@ -103,10 +103,10 @@ Switching is not a clean drop-in replacement:
 
 Switch to MSAL if any of the following become requirements:
 
-- ~~**Interactive browser auth with PKCE**~~ — ✅ implemented (`authcode_flow.go` + shared `pkg/auth/oauth` package)
+- **Interactive browser auth with PKCE** -- implemented (`authcode_flow.go` + shared `pkg/auth/oauth` package)
 - **Client certificate authentication** — non-trivial to implement correctly (key signing, x5c/x5t headers)
 - **Sovereign cloud support** — instance discovery and authority validation across Azure Government, Azure China, etc.
-- ~~**Conditional Access / Claims Challenges**~~ — ✅ implemented (`handler.go` catches `ClaimsChallengeError`, `claims_challenge.go` injects claims into context, `authcode_flow.go` appends `&claims=` to the authorize URL)
+- **Conditional Access / Claims Challenges** -- implemented (`handler.go` catches `ClaimsChallengeError`, `claims_challenge.go` injects claims into context, `authcode_flow.go` appends `&claims=` to the authorize URL)
 
 At that point, the maintenance cost of adding these flows manually would exceed the cost of integrating MSAL plus writing the required adapter code.
 

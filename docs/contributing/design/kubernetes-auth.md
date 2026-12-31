@@ -16,15 +16,15 @@ in plugins.
 
 The design is layered by dependency weight so each phase ships independently:
 
-| Phase | Scope | Location | Status |
-|-------|-------|----------|--------|
-| 1a | Handler-agnostic exec-credential output on `auth token` | core (`pkg/auth/execcredential`) | Shipped |
-| 1b | `ClusterResolver` interface + `RootOptions` hook | core (`pkg/kube`) | Shipped |
-| 2a | Kubeconfig provider capability contract + host-side manager | core (`pkg/kubeconfig`, `CapabilityKubeconfig`) | Shipped |
-| 2b | Kubeconfig provider plugin implementation (`client-go`/`clientcmd`) | plugin ([`scafctl-plugin-kubeconfig`](https://github.com/oakwood-commons/scafctl-plugin-kubeconfig)) | Shipped |
-| 3 | Thin `kube login` / `kube logout` commands | core (`pkg/kube/login`, `pkg/cmd/scafctl/kube`) | Shipped |
-| 4 | OpenShift OAuth auth-handler plugin + two-path routing | plugin + core (`pkg/kube/login`, `pkg/catalog`, `pkg/auth/official`) | Shipped |
-| 5 | Multi-cluster per-cluster token routing on the exec-credential path | core (`pkg/auth/execcredential`, `pkg/cmd/scafctl/auth`, `pkg/kube/login`) + SDK `CapTokenHostname` | Shipped |
+| Phase | Scope | Location |
+|-------|-------|----------|
+| 1a | Handler-agnostic exec-credential output on `auth token` | core (`pkg/auth/execcredential`) |
+| 1b | `ClusterResolver` interface + `RootOptions` hook | core (`pkg/kube`) |
+| 2a | Kubeconfig provider capability contract + host-side manager | core (`pkg/kubeconfig`, `CapabilityKubeconfig`) |
+| 2b | Kubeconfig provider plugin implementation (`client-go`/`clientcmd`) | plugin ([`scafctl-plugin-kubeconfig`](https://github.com/oakwood-commons/scafctl-plugin-kubeconfig)) |
+| 3 | Thin `kube login` / `kube logout` commands | core (`pkg/kube/login`, `pkg/cmd/scafctl/kube`) |
+| 4 | OpenShift OAuth auth-handler plugin + two-path routing | plugin + core (`pkg/kube/login`, `pkg/catalog`, `pkg/auth/official`) |
+| 5 | Multi-cluster per-cluster token routing on the exec-credential path | core (`pkg/auth/execcredential`, `pkg/cmd/scafctl/auth`, `pkg/kube/login`) + SDK `CapTokenHostname` |
 
 Phases 1-3 add no OpenShift- or vendor-specific code and already deliver
 credential-helper support for any OIDC cluster.

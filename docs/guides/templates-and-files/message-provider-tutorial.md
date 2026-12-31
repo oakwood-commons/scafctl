@@ -1,11 +1,11 @@
 ---
-title: "Message Provider Tutorial"
+title: "Message Provider"
 weight: 70
 aliases:
   - "/docs/tutorials/message-provider-tutorial/"
 ---
 
-# Message Provider Tutorial
+# Message Provider
 
 This tutorial covers using the **message** provider for rich terminal output during solution execution -- styled messages with icons, colors, and dynamic interpolation via `tmpl:`/`expr:` ValueRefs.
 
@@ -15,9 +15,16 @@ The message provider replaces awkward `exec` + `echo` patterns with first-class 
 
 ```mermaid
 flowchart LR
-  A["Resolver<br/>Data"] --> B["Message<br/>Provider"]
-  B -- "styled output" --> C["Terminal<br/>(stdout/stderr)"]
-  B -- "data" --> D["Output<br/>{success, message}"]
+  A["<b>Resolver Data</b><br/>Structured values"] --> B["<b>Message Provider</b><br/>Style & route"]
+  B -- "styled output" --> C["<b>Terminal</b><br/>stdout / stderr"]
+  B -- "data" --> D["<b>Output</b><br/>{success, message}"]
+
+  classDef primary fill:#0b2547,stroke:#00e9f2,stroke-width:1.5px,color:#eff7ff
+  classDef accent fill:#0d2e57,stroke:#a4f6c5,stroke-width:1.5px,color:#eff7ff
+  classDef subtle fill:#071e3d,stroke:#2e5a88,stroke-width:1px,color:#b0d0ec
+  class A subtle
+  class B primary
+  class C,D accent
 ```
 
 **Key features:**
@@ -559,10 +566,18 @@ scafctl run provider message --input message="Hello" --dry-run
 Solutions that produce shell-eval output work cleanly with `run solution` -- action
 output is never prefixed with labels, so it's always pipe-safe:
 
-```bash
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+~~~bash
 eval "$(scafctl run solution -f ./proxy.yaml)"
-scafctl run solution -f ./proxy.yaml | Invoke-Expression   # PowerShell
-```
+~~~
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+scafctl run solution -f ./proxy.yaml | Invoke-Expression
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 For debugging multi-action workflows, use `--verbose` to see full action
 start/complete/skip transcripts, `--progress=auto|tty|plain|none` to control

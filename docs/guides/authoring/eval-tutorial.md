@@ -1,11 +1,11 @@
 ---
-title: "Eval Tutorial"
+title: "Expression Evaluation"
 weight: 45
 aliases:
   - "/docs/tutorials/eval-tutorial/"
 ---
 
-# Eval Tutorial
+# Expression Evaluation
 
 This tutorial covers using the `scafctl eval` command group to test CEL expressions, render Go templates, and validate solution files -- all without running a full solution.
 
@@ -20,7 +20,14 @@ For solution file validation, use the separate **`scafctl validate`** command (c
 
 ```mermaid
 flowchart LR
-    A["Expression or Template"] --> B["scafctl eval"] --> C["Result (stdout)"]
+    A["<b>Input</b><br/>Expression or Template"] --> B["<b>Evaluator</b><br/>scafctl eval"] --> C["<b>Result</b><br/>stdout output"]
+
+    classDef primary fill:#0b2547,stroke:#00e9f2,stroke-width:1.5px,color:#eff7ff
+    classDef accent fill:#0d2e57,stroke:#a4f6c5,stroke-width:1.5px,color:#eff7ff
+    classDef subtle fill:#071e3d,stroke:#2e5a88,stroke-width:1px,color:#b0d0ec
+    class A subtle
+    class B primary
+    class C accent
 ```
 
 These commands are especially useful when writing or debugging resolver expressions, action templates, and solution configurations.
@@ -46,10 +53,22 @@ scafctl eval cel --expression "1 + 2"
 
 String operations:
 
-```shell
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+```bash
 scafctl eval cel --expression '"hello".upperAscii()'
 # HELLO
 ```
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+scafctl eval cel --expression '"hello".upperAscii()'
+# HELLO
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
+
+> **PowerShell note:** Single-quoted examples on this page target PowerShell 7.3+ (`Standard` native argument passing). On PowerShell 5.1 or `Legacy` mode, escape inner double quotes as `\"` or pass inputs via `--data-file` / `-f`.
 
 ### Using Inline Data
 
@@ -101,19 +120,34 @@ scafctl eval cel --expression '_.items.filter(i, i.active).map(i, i.name)' --fil
 
 Use `-o` to control output format:
 
-```shell
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+~~~bash
 # JSON output
 scafctl eval cel --expression '{"greeting": "hello", "count": 42}' -o json
 
 # YAML output
 scafctl eval cel --expression '{"greeting": "hello", "count": 42}' -o yaml
-```
+~~~
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+# JSON output
+scafctl eval cel --expression '{"greeting": "hello", "count": 42}' -o json
+
+# YAML output
+scafctl eval cel --expression '{"greeting": "hello", "count": 42}' -o yaml
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ### Built-in Functions
 
 Test scafctl's custom CEL extension functions:
 
-```shell
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+```bash
 # String functions
 scafctl eval cel --expression '"hello".upperAscii()'
 # HELLO
@@ -124,6 +158,21 @@ scafctl eval cel --expression '"HELLO".lowerAscii()'
 scafctl eval cel --expression '"hello-world".replace("-", " ")'
 # hello world
 ```
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+# String functions
+scafctl eval cel --expression '"hello".upperAscii()'
+# HELLO
+
+scafctl eval cel --expression '"HELLO".lowerAscii()'
+# hello
+
+scafctl eval cel --expression '"hello-world".replace("-", " ")'
+# hello world
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 > [!NOTE]
 > **Tip:** Use `eval cel` to prototype resolver expressions before adding them to a solution. This is much faster than running the entire solution each time.
@@ -334,7 +383,7 @@ Get a detailed explanation of a specific rule:
 scafctl validate rules <rule-id>
 ```
 
-See the [Solution Validation & Rules Tutorial](linting-tutorial.md) for a deep dive into validation rules and auto-fix workflows.
+See the [Solution Validation & Rules](linting-tutorial.md) for a deep dive into validation rules and auto-fix workflows.
 
 ## 4. Common Workflows
 
@@ -373,13 +422,27 @@ scafctl eval cel --expression '_.items.filter(i, i.active).map(i, i.name).join("
 
 Preview template output before integrating into actions:
 
-```shell
+{{< shell-toggle >}}
+{{< shell-pane "bash" >}}
+~~~bash
 # Test with known data
 scafctl eval template --template-file greeting.tmpl --data '{"name": "Alice", "items": ["task-1", "task-2"]}'
 
 # Test with a JSON data file
 scafctl eval template --template-file config.tmpl --file values.json
-```
+~~~
+{{< /shell-pane >}}
+{{< shell-pane "powershell" >}}
+~~~powershell
+# Test with known data
+$data = @{ name = "Alice"; items = @("task-1", "task-2") } | ConvertTo-Json -Compress
+scafctl eval template --template-file greeting.tmpl --data $data
+
+# Test with a JSON data file
+scafctl eval template --template-file config.tmpl --file values.json
+~~~
+{{< /shell-pane >}}
+{{< /shell-toggle >}}
 
 ### Pre-commit Validation
 
@@ -401,7 +464,7 @@ scafctl validate -f . -o quiet
 
 ## Next Steps
 
-- [CEL Expressions Tutorial](cel-tutorial.md) -- Deep dive into CEL expression syntax and custom functions
-- [Go Templates Tutorial](../templates-and-files/go-templates-tutorial.md) -- Go template syntax and scafctl template functions
+- [CEL Expressions](cel-tutorial.md) -- Deep dive into CEL expression syntax and custom functions
+- [Go Templates](../templates-and-files/go-templates-tutorial.md) -- Go template syntax and scafctl template functions
 - [Resolver Tutorial](../../getting-started/resolver-tutorial.md) -- Use expressions in resolvers
-- [Functional Testing Tutorial](functional-testing.md) -- Automated solution testing
+- [Functional Testing](functional-testing.md) -- Automated solution testing

@@ -17,36 +17,36 @@ Resolvers do not cause side effects. They only compute values.
 
 ---
 
-## Implementation Status
+## Architecture Concerns
 
-| Feature | Status | Location |
-|---------|--------|----------|
-| Resolver struct (Name, Description, Type, When, etc.) | ✅ Implemented | `pkg/resolver/resolver.go` |
-| Resolver Context (`sync.Map`, thread-safe) | ✅ Implemented | `pkg/resolver/context.go` |
-| ValueRef (Literal, Resolver, Expr, Tmpl) | ✅ Implemented | `pkg/spec/valueref.go` |
-| Phase-based execution (DAG ordering) | ✅ Implemented | `pkg/resolver/phase.go` |
-| Dependency extraction (CEL, templates, `dependsOn`) | ✅ Implemented | `pkg/resolver/graph.go` |
-| Cycle detection | ✅ Implemented | Uses `pkg/dag` |
-| Type coercion (string, int, float, bool, array, object, any) | ✅ Implemented | `pkg/spec/types.go` |
-| Additional types: `time`, `duration` | ✅ Implemented | `pkg/spec/types.go` |
-| Special symbols (`__self`, `__item`, `__index`) | ✅ Implemented | `pkg/resolver/executor.go` |
-| Iteration aliases (`item`, `index` in forEach) | ✅ Implemented | `pkg/spec/foreach.go` |
-| Error handling (ExecutionError, AggregatedValidationError) | ✅ Implemented | `pkg/resolver/errors.go` |
-| Redaction for sensitive values | ✅ Implemented | `RedactedError`, snapshots |
-| Timeout configuration (resolver, phase, default) | ✅ Implemented | `ExecutorOption` functions |
-| Concurrency control (`maxConcurrency`) | ✅ Implemented | `WithMaxConcurrency()` |
-| Progress callbacks | ✅ Implemented | `ProgressCallback` interface |
-| Snapshots | ✅ Implemented | `pkg/resolver/snapshot.go` |
-| Graph visualization (DOT, Mermaid, ASCII, JSON) | ✅ Implemented | `pkg/resolver/graph.go` |
-| Prometheus metrics | ✅ Implemented | `pkg/resolver/metrics.go` |
-| forEach in transform | ✅ Implemented | `ForEachClause` |
-| forEach `keepSkipped` (nil retention opt-in) | ✅ Implemented | `ForEachClause.KeepSkipped` |
-| forEach nil filtering (default behavior) | ✅ Implemented | `pkg/resolver/executor.go`, `pkg/spec/foreach.go` (`KeepSkipped`) |
-| `onError` behavior | ✅ Implemented | `ErrorBehavior` type |
-| ValidateAll mode (`--validate-all`) | ✅ Implemented | `WithValidateAll()` |
-| SkipValidation mode (`--on-validation-error ignore`) | ✅ Implemented | `WithSkipValidation()` |
-| Value size limits | ✅ Implemented | `WarnValueSize`, `MaxValueSize` |
-| Run resolver command | ✅ Implemented | `pkg/cmd/scafctl/run/resolver.go` |
+| Feature | Location |
+|---------|----------|
+| Resolver struct (Name, Description, Type, When, etc.) | `pkg/resolver/resolver.go` |
+| Resolver Context (`sync.Map`, thread-safe) | `pkg/resolver/context.go` |
+| ValueRef (Literal, Resolver, Expr, Tmpl) | `pkg/spec/valueref.go` |
+| Phase-based execution (DAG ordering) | `pkg/resolver/phase.go` |
+| Dependency extraction (CEL, templates, `dependsOn`) | `pkg/resolver/graph.go` |
+| Cycle detection | Uses `pkg/dag` |
+| Type coercion (string, int, float, bool, array, object, any) | `pkg/spec/types.go` |
+| Additional types: `time`, `duration` | `pkg/spec/types.go` |
+| Special symbols (`__self`, `__item`, `__index`) | `pkg/resolver/executor.go` |
+| Iteration aliases (`item`, `index` in forEach) | `pkg/spec/foreach.go` |
+| Error handling (ExecutionError, AggregatedValidationError) | `pkg/resolver/errors.go` |
+| Redaction for sensitive values | `RedactedError`, snapshots |
+| Timeout configuration (resolver, phase, default) | `ExecutorOption` functions |
+| Concurrency control (`maxConcurrency`) | `WithMaxConcurrency()` |
+| Progress callbacks | `ProgressCallback` interface |
+| Snapshots | `pkg/resolver/snapshot.go` |
+| Graph visualization (DOT, Mermaid, ASCII, JSON) | `pkg/resolver/graph.go` |
+| Prometheus metrics | `pkg/resolver/metrics.go` |
+| forEach in transform | `ForEachClause` |
+| forEach `keepSkipped` (nil retention opt-in) | `ForEachClause.KeepSkipped` |
+| forEach nil filtering (default behavior) | `pkg/resolver/executor.go`, `pkg/spec/foreach.go` (`KeepSkipped`) |
+| `onError` behavior | `ErrorBehavior` type |
+| ValidateAll mode (`--validate-all`) | `WithValidateAll()` |
+| SkipValidation mode (`--on-validation-error ignore`) | `WithSkipValidation()` |
+| Value size limits | `WarnValueSize`, `MaxValueSize` |
+| Run resolver command | `pkg/cmd/scafctl/run/resolver.go` |
 
 ---
 
@@ -806,7 +806,7 @@ transform:
       forEach: {}
       inputs:
         expression: "__item * 2"
-    
+
     # Step 2: Add 1 to each result
     - provider: cel
       forEach: {}
@@ -914,9 +914,9 @@ spec:
 
 **If user provides `name=A`:**
 
-- Validation 1: ❌ fails (contains uppercase)
-- Validation 2: ✅ passes (not "test")
-- Validation 3: ❌ fails (only 1 character)
+- Validation 1: fails (contains uppercase)
+- Validation 2: passes (not "test")
+- Validation 3: fails (only 1 character)
 
 **Error output:**
 ```
@@ -1954,7 +1954,7 @@ spec:
         with:
           - provider: cel
             inputs:
-              expression: _.name + "-image"  
+              expression: _.name + "-image"
       # This resolver is NEVER EXECUTED because name failed in phase 1
 
     # Phase 2 (depends on base)
@@ -1980,8 +1980,6 @@ Retry logic is a provider concern, not a resolver concern. Providers may impleme
 
 ### Validate-All Mode
 
-> **Status**: ✅ Implemented via `--validate-all` flag
-
 By default, resolver execution stops at the first error. Use `--validate-all` to collect all errors:
 
 ~~~bash
@@ -2001,8 +1999,6 @@ This mode is useful for:
 - Debugging complex resolver graphs
 
 ### Skip Validation Mode
-
-> **Status**: ✅ Implemented via `--on-validation-error ignore` flag
 
 Skip the validation phase for all resolvers:
 
@@ -2039,7 +2035,7 @@ func (p *HTTPProvider) Execute(ctx context.Context, inputs map[string]any) (*Pro
     if err != nil {
         return nil, err
     }
-    
+
     resp, err := p.client.Do(req)
     if err != nil {
         if ctx.Err() != nil {
@@ -2104,8 +2100,6 @@ Resolver values are stored in memory for the duration of solution execution. Con
 
 **Value size limits:**
 
-> **Status**: ✅ Implemented via executor options
-
 scafctl supports configurable value size limits:
 
 - **Warn threshold** (`WarnValueSize`): Log a warning when a resolver value exceeds this size
@@ -2153,8 +2147,6 @@ spec:
 ---
 
 ## Minimal Resolver Execution
-
-> **Status**: Implemented in `pkg/solution/execute/action_resolvers.go` and `pkg/solution/execute/results.go`
 
 When specific actions are targeted via `scafctl run action <name...>` or `scafctl run solution --action <name>` (including `--dry-run`), scafctl executes only the resolvers required by the filtered workflow:
 
@@ -2712,8 +2704,6 @@ spec:
 
 ## Observability & Metrics
 
-> **Status**: ✅ Implemented in `pkg/resolver/metrics.go`
-
 Resolver execution is instrumented for observability via Prometheus metrics:
 
 **`scafctl_resolver_execution_duration_seconds`** (Histogram)
@@ -2742,8 +2732,6 @@ Resolver execution is instrumented for observability via Prometheus metrics:
 Metrics are registered via `RegisterResolverMetrics()` and recorded automatically during execution.
 
 ### OpenTelemetry Traces
-
-> **Status**: ✅ Implemented in `pkg/resolver/executor.go`
 
 Resolver execution is also instrumented with OpenTelemetry spans for distributed tracing. Two spans are emitted per resolver invocation:
 
