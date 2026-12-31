@@ -270,7 +270,7 @@ func TestIsBuiltinProvider(t *testing.T) {
 		builtins := []string{
 			"http", "cel", "file", "validation", "debug",
 			"go-template", "message", "static", "parameter", "solution", "state",
-			"env", "metadata", "sleep", "directory", "git", "secret",
+			"env", "metadata", "sleep", "directory", "git", "secret", "identity", "exec", "oci",
 		}
 		for _, name := range builtins {
 			assert.True(t, IsBuiltinProvider(name), "expected %q to be builtin", name)
@@ -491,10 +491,12 @@ func TestRegistry_ProviderInfo_And_ResolveProviderInfo(t *testing.T) {
 	})
 	assert.True(t, IsBuiltinProvider("exec"))
 	assert.True(t, IsBuiltinProvider("identity"))
+	assert.True(t, IsBuiltinProvider("oci"))
 	assert.True(t, IsRepatriatedBuiltinProvider("exec"))
 	assert.True(t, IsRepatriatedBuiltinProvider("identity"))
 	assert.True(t, IsRepatriatedBuiltinProvider("git"))
-	assert.False(t, IsRepatriatedBuiltinProvider("oci"))
+	assert.True(t, IsRepatriatedBuiltinProvider("oci"))
+	assert.False(t, IsRepatriatedBuiltinProvider("cosign"))
 	assert.False(t, IsRepatriatedBuiltinProvider("cel"))
 }
 

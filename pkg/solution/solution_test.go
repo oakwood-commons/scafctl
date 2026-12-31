@@ -441,7 +441,7 @@ func TestSolution_LoadFromBytes(t *testing.T) {
   version: 1.0.0
 bundle:
   plugins:
-    - name: oci
+    - name: cosign
       version: ">=0.5.0"
 `)
 		var s Solution
@@ -704,7 +704,7 @@ func TestSolution_ApplyDefaults_PluginKindDefaultsToProvider(t *testing.T) {
 	s := &Solution{
 		Bundle: Bundle{
 			Plugins: []PluginDependency{
-				{Name: "oci", Version: ">=0.5.0"},
+				{Name: "cosign", Version: ">=0.5.0"},
 				{Name: "myauth", Kind: PluginKindAuthHandler, Version: "1.0.0"},
 				{Name: "exec", Kind: PluginKindProvider, Version: "^2.0.0"},
 			},

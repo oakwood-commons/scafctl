@@ -2354,6 +2354,7 @@ func TestLintBundlePlugins_RepatriatedLocalBuiltinsAreInfo(t *testing.T) {
 				{Name: "metadata", Kind: solution.PluginKindProvider, Version: "latest"},
 				{Name: "directory", Kind: solution.PluginKindProvider, Version: "latest"},
 				{Name: "secret", Kind: solution.PluginKindProvider, Version: "latest"},
+				{Name: "oci", Kind: solution.PluginKindProvider, Version: "latest"},
 				{Name: "sleep", Kind: solution.PluginKindProvider, Version: "latest"},
 			},
 		},
@@ -2363,7 +2364,7 @@ func TestLintBundlePlugins_RepatriatedLocalBuiltinsAreInfo(t *testing.T) {
 
 	result := Solution(sol, "test.yaml", reg)
 	findings := filterFindingsByRule(result, "builtin-in-bundle-plugins")
-	require.Len(t, findings, 6)
+	require.Len(t, findings, 7)
 	for _, f := range findings {
 		assert.Equal(t, SeverityInfo, f.Severity)
 	}

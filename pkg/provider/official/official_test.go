@@ -32,7 +32,7 @@ func TestNewRegistry_AllNamesPresent(t *testing.T) {
 	r := NewRegistry()
 
 	expected := []string{
-		"cosign", "github", "hcl", "kubeconfig", "oci",
+		"cosign", "github", "hcl", "kubeconfig",
 	}
 	assert.Equal(t, expected, r.Names())
 }
@@ -56,7 +56,7 @@ func TestRegistry_Get(t *testing.T) {
 		{name: "known provider", query: "hcl", wantFound: true, wantName: "hcl"},
 		{name: "another known provider", query: "github", wantFound: true, wantName: "github"},
 		{name: "cosign provider", query: "cosign", wantFound: true, wantName: "cosign"},
-		{name: "oci provider", query: "oci", wantFound: true, wantName: "oci"},
+		{name: "builtin oci provider not in list", query: "oci", wantFound: false},
 		{name: "unknown provider", query: "nonexistent", wantFound: false},
 		{name: "empty string", query: "", wantFound: false},
 		{name: "builtin provider not in list", query: "cel", wantFound: false},
@@ -84,7 +84,7 @@ func TestRegistry_Has(t *testing.T) {
 	}{
 		{name: "known", query: "hcl", want: true},
 		{name: "cosign", query: "cosign", want: true},
-		{name: "oci", query: "oci", want: true},
+		{name: "builtin oci not in list", query: "oci", want: false},
 		{name: "unknown", query: "terraform", want: false},
 		{name: "builtin not extracted", query: "file", want: false},
 	}
@@ -186,13 +186,8 @@ func TestDefaultProviders_CapabilitiesAndAuthHandlers(t *testing.T) {
 	assert.Empty(t, cosignProv.AuthHandler)
 	assert.Equal(t, []string{"action"}, cosignProv.Capabilities)
 
-	ociProv, ok := r.Get("oci")
-	require.True(t, ok)
-	assert.Equal(t, "oci", ociProv.ToPluginDependency().Name)
-	assert.Equal(t, "latest", ociProv.DefaultVersion)
-	assert.NotEmpty(t, ociProv.Description)
-	assert.Empty(t, ociProv.AuthHandler)
-	assert.Equal(t, []string{"from", "action"}, ociProv.Capabilities)
+	_, ociOK := r.Get("oci")
+	assert.False(t, ociOK, "oci is built-in and should not be in default official providers")
 }
 
 func TestDefaultProviders_Count(t *testing.T) {

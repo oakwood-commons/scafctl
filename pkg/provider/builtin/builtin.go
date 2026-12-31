@@ -22,6 +22,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/identityprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/messageprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/metadataprovider"
+	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/ociprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/parameterprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/secretprovider"
 	"github.com/oakwood-commons/scafctl/pkg/provider/builtin/sleepprovider"
@@ -71,6 +72,7 @@ func registerAllToRegistry(ctx context.Context, reg *provider.Registry) error {
 		secretprovider.New(),
 		identityprovider.New(),
 		execprovider.New(),
+		ociprovider.New(),
 		// solution provider is registered bare (no runtime deps). At execution
 		// time, callers inject a loader and registry via context (preferred) or
 		// via Configure() (legacy fallback). See prepare.SolutionFromLoader() which
@@ -120,6 +122,7 @@ func ProviderNames() []string {
 		"secret",
 		"identity",
 		"exec",
+		"oci",
 		"solution",
 	}
 }

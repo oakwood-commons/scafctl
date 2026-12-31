@@ -20,7 +20,7 @@ flowchart LR
 - **Solution (`kind: Solution`)**: A declarative YAML document (optionally split across `compose` files and packaged into an OCI `bundle`) stating *what data to gather* (`spec.resolvers`) and *what side effects to run* (`spec.workflow`).
 - **Resolver**: A named pipeline unit under `spec.resolvers.<name>` that produces one typed or untyped value. Resolvers are side-effect-free data gatherers.
 - **Action**: A workflow step under `spec.workflow.actions.<name>` (or cleanup step under `spec.workflow.finally.<name>`) that runs after resolvers finish and performs side effects (commands, file writes, HTTP mutations).
-- **Provider**: A stateless execution primitive (19 built-in and 5 official plugins auto-fetched on demand) implementing `Descriptor()` and `Execute()`. Providers power both resolver steps and actions through declared **capabilities** (`from`, `transform`, `validation`, `action`, `authentication`).
+- **Provider**: A stateless execution primitive (20 built-in and 4 official plugins auto-fetched on demand) implementing `Descriptor()` and `Execute()`. Providers power both resolver steps and actions through declared **capabilities** (`from`, `transform`, `validation`, `action`, `authentication`).
 
 ### Value References (`ValueRef`)
 

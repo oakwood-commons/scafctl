@@ -98,6 +98,7 @@ var builtinProviderNames = map[string]bool{
 	"secret":      true,
 	"identity":    true,
 	"exec":        true,
+	"oci":         true,
 	"solution":    true,
 	"state":       true,
 }
@@ -112,6 +113,7 @@ var repatriatedBuiltinProviderNames = map[string]bool{
 	"git":       true,
 	"identity":  true,
 	"metadata":  true,
+	"oci":       true,
 	"secret":    true,
 	"sleep":     true,
 }

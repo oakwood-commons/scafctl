@@ -349,11 +349,12 @@ func TestPlanOfficialPlugins(t *testing.T) {
 
 	plans, err := PlanOfficialPlugins(t.Context(), "", "")
 	require.NoError(t, err)
-	assert.Len(t, plans, 9, "default official set should plan 5 providers + 4 auth handlers")
+	assert.Len(t, plans, len(official.DefaultProviders())+len(authofficial.DefaultAuthHandlers()),
+		"default official set should plan all official providers + auth handlers")
 
 	provPlans, err := PlanOfficialPlugins(t.Context(), "provider", ">=0.2.0")
 	require.NoError(t, err)
-	assert.Len(t, provPlans, 5)
+	assert.Len(t, provPlans, len(official.DefaultProviders()))
 	for _, p := range provPlans {
 		assert.Equal(t, StandaloneInstallSingle, p.Mode)
 		assert.Equal(t, solution.PluginKindProvider, p.Dependency.Kind)

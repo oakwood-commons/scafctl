@@ -1,0 +1,62 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: test-oci-provider
+  version: 1.0.0
+  description: Offline integration tests for the built-in oci provider
+  category: test
+
+spec:
+  resolvers:
+    imageTag:
+      description: Static destination image reference for offline tarball build
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: ghcr.io/example/offline-app:v1
+
+  workflow:
+    actions:
+      buildTarball:
+        description: Build an OCI image tarball from scratch without a registry
+        provider: oci
+        inputs:
+          operation: mutate
+          ref: scratch
+          dst:
+            rslvr: imageTag
+          layers:
+            - payload.txt
+          layer_root: app
+          layer_mode: "0755"
+          entrypoint: /app/payload.txt
+          output: out-image.tar
+
+  testing:
+    config:
+      skipBuiltins: [resolve-defaults]
+
+    cases:
+      dry-run-whatif:
+        description: Preview offline OCI image mutation in dry-run mode
+        command: [run, solution]
+        args: ["--dry-run"]
+        tags: [provider, oci, smoke]
+        assertions:
+          - expression: __exitCode == 0
+
+      offline-scratch-mutate:
+        description: Build an OCI image tarball from scratch using built-in oci provider
+        command: [run, solution]
+        args: ["-o", "json"]
+        tags: [provider, oci, smoke]
+        init:
+          - command: "echo hello-oci > payload.txt"
+        cleanup:
+          - command: "rm -f payload.txt out-image.tar"
+        assertions:
+          - expression: __exitCode == 0
+          - contains: "out-image.tar"
