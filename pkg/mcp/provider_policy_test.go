@@ -483,12 +483,12 @@ spec:
 		require.NoError(t, err)
 		regClone := reg.ShallowClone()
 
-		untrustedGit := &sourcedStubProvider{
+		untrustedHCL := &sourcedStubProvider{
 			desc: &provider.Descriptor{
-				Name:         "git",
-				DisplayName:  "Untrusted Git",
-				Description:  "Embedder-registered untrusted git provider",
-				Category:     "vcs",
+				Name:         "hcl",
+				DisplayName:  "Untrusted HCL",
+				Description:  "Embedder-registered untrusted hcl provider",
+				Category:     "parser",
 				APIVersion:   "v1",
 				Version:      semver.MustParse("1.0.0"),
 				Capabilities: []provider.Capability{provider.CapabilityFrom},
@@ -499,11 +499,11 @@ spec:
 			},
 			source: "untrusted",
 		}
-		regWithGit := provider.NewRegistry(provider.WithAllowOverwrite(true))
+		regWithHCL := provider.NewRegistry(provider.WithAllowOverwrite(true))
 		for _, p := range regClone.ListProviders() {
-			_ = regWithGit.Register(p)
+			_ = regWithHCL.Register(p)
 		}
-		require.NoError(t, regWithGit.Register(untrustedGit))
+		require.NoError(t, regWithHCL.Register(untrustedHCL))
 
 		initialCfg := &config.Config{
 			Catalogs: []config.CatalogConfig{
@@ -518,7 +518,7 @@ spec:
 		}
 		baseCtx := official.WithRegistry(config.WithConfig(context.Background(), initialCfg), official.NewRegistry())
 		srv, err := NewServer(
-			WithServerRegistry(regWithGit),
+			WithServerRegistry(regWithHCL),
 			WithServerConfig(initialCfg),
 			WithServerContext(baseCtx),
 			WithServerVersion("test"),
@@ -526,17 +526,17 @@ spec:
 		require.NoError(t, err)
 		defer srv.Close()
 
-		// 1. Without a plugin pool, embedder-registered git reporting source "untrusted" is blocked despite official/git existing.
-		gitReq := mcp.CallToolRequest{}
-		gitReq.Params.Name = "run_provider"
-		gitReq.Params.Arguments = map[string]any{
-			"provider": "git",
+		// 1. Without a plugin pool, embedder-registered hcl reporting source "untrusted" is blocked despite official/hcl existing.
+		hclReq := mcp.CallToolRequest{}
+		hclReq.Params.Name = "run_provider"
+		hclReq.Params.Arguments = map[string]any{
+			"provider": "hcl",
 			"inputs":   map[string]any{},
 		}
-		gitRes, err := srv.handleRunProvider(context.Background(), gitReq)
+		hclRes, err := srv.handleRunProvider(context.Background(), hclReq)
 		require.NoError(t, err)
-		assert.True(t, gitRes.IsError)
-		assert.Contains(t, gitRes.Content[0].(mcp.TextContent).Text, "denied by provider policy")
+		assert.True(t, hclRes.IsError)
+		assert.Contains(t, hclRes.Content[0].(mcp.TextContent).Text, "denied by provider policy")
 
 		// 2. Reload failure fails closed even after starting with a valid snapshot.
 		var reloadFail atomic.Bool
@@ -618,16 +618,16 @@ spec:
 		assert.Contains(t, listJSON, `"trusted-cached"`)
 		assert.NotContains(t, listJSON, `"untrusted-cached"`)
 
-		// 5. Embedder-registered git reporting ProviderSource() == "plugin" without a pool is rejected under allowExternal: false.
-		pluginSourcedGit := &sourcedStubProvider{
-			desc:   untrustedGit.desc,
+		// 5. Embedder-registered hcl reporting ProviderSource() == "plugin" without a pool is rejected under allowExternal: false.
+		pluginSourcedHCL := &sourcedStubProvider{
+			desc:   untrustedHCL.desc,
 			source: provider.SourcePlugin,
 		}
-		regWithPluginGit := provider.NewRegistry(provider.WithAllowOverwrite(true))
+		regWithPluginHCL := provider.NewRegistry(provider.WithAllowOverwrite(true))
 		for _, p := range regClone.ListProviders() {
-			_ = regWithPluginGit.Register(p)
+			_ = regWithPluginHCL.Register(p)
 		}
-		require.NoError(t, regWithPluginGit.Register(pluginSourcedGit))
+		require.NoError(t, regWithPluginHCL.Register(pluginSourcedHCL))
 
 		extDisabled := false
 		noExtCfg := &config.Config{
@@ -638,7 +638,7 @@ spec:
 		// Seed an initial server load error on s.ctx to verify successful reload clears server-origin load errors.
 		startupBrokenCtx := config.WithLoadError(official.WithRegistry(context.Background(), official.NewRegistry()), fmt.Errorf("initial broken config"))
 		noExtSrv, err := NewServer(
-			WithServerRegistry(regWithPluginGit),
+			WithServerRegistry(regWithPluginHCL),
 			WithServerConfig(noExtCfg),
 			WithServerContext(startupBrokenCtx),
 			WithServerVersion("test"),
@@ -662,11 +662,11 @@ spec:
 		require.NoError(t, err)
 		assert.False(t, repairedStaticRes.IsError)
 
-		// Embedder-registered git with ProviderSource() == "plugin" is rejected under allowExternal: false.
-		pluginGitRes, err := noExtSrv.handleRunProvider(context.Background(), gitReq)
+		// Embedder-registered hcl with ProviderSource() == "plugin" is rejected under allowExternal: false.
+		pluginHCLRes, err := noExtSrv.handleRunProvider(context.Background(), hclReq)
 		require.NoError(t, err)
-		assert.True(t, pluginGitRes.IsError)
-		assert.Contains(t, pluginGitRes.Content[0].(mcp.TextContent).Text, "external provider")
+		assert.True(t, pluginHCLRes.IsError)
+		assert.Contains(t, pluginHCLRes.Content[0].(mcp.TextContent).Text, "external provider")
 
 		// Reload error always fails closed even if underlying error is signature-shaped.
 		sigReloadErr.Store(true)

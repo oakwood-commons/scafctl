@@ -2598,7 +2598,7 @@ func TestAutoResolveChildProviders_WorkflowActions(t *testing.T) {
 
 	officialReg := official.NewRegistryFrom([]official.Provider{
 		{Name: "exec", DefaultVersion: "latest"},
-		{Name: "git", DefaultVersion: "latest"},
+		{Name: "hcl", DefaultVersion: "latest"},
 	})
 
 	local, err := catalog.NewLocalCatalogAt(t.TempDir(), logr.Discard())
@@ -2622,7 +2622,7 @@ func TestAutoResolveChildProviders_WorkflowActions(t *testing.T) {
 			Workflow: &action.Workflow{
 				Actions: map[string]*action.Action{
 					"a1": {Provider: "exec"}, // already registered
-					"a2": {Provider: "git"},  // missing, official, will fail fetch
+					"a2": {Provider: "hcl"},  // missing, official, will fail fetch
 				},
 				Finally: map[string]*action.Action{
 					"cleanup": {Provider: "exec"}, // already registered
@@ -2631,7 +2631,7 @@ func TestAutoResolveChildProviders_WorkflowActions(t *testing.T) {
 		},
 	}
 
-	// "git" is official but not registered and not in any catalog — errors on fetch.
+	// "hcl" is official but not registered and not in any catalog -- errors on fetch.
 	_, err = p.autoResolveChildProviders(context.Background(), sol, reg)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "auto-fetching child solution providers")

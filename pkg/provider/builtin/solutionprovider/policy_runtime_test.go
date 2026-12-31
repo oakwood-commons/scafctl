@@ -75,7 +75,7 @@ func TestResolveRuntimeProviderPolicy_PrecedenceAndErrors(t *testing.T) {
 
 	t.Run("rejects solution-controlled alias masquerading as an allowed provider", func(t *testing.T) {
 		t.Parallel()
-		for _, allowedList := range [][]string{{"git"}, {"official/git"}} {
+		for _, allowedList := range [][]string{{"hcl"}, {"official/hcl"}} {
 			appCfg := &config.Config{
 				Catalogs: []config.CatalogConfig{
 					{Name: "official", Type: config.CatalogTypeOCI, URL: "oci://ghcr.io/oakwood-commons"},
@@ -91,7 +91,7 @@ func TestResolveRuntimeProviderPolicy_PrecedenceAndErrors(t *testing.T) {
 			require.NoError(t, err)
 
 			aliasedExec := solution.PluginDependency{
-				Name: "git",
+				Name: "hcl",
 				Kind: solution.PluginKindProvider,
 				Source: &solution.PluginSource{
 					Registry: "ghcr.io/oakwood-commons",
@@ -103,7 +103,7 @@ func TestResolveRuntimeProviderPolicy_PrecedenceAndErrors(t *testing.T) {
 			assert.ErrorIs(t, err, plugin.ErrPluginNotAllowed)
 
 			cataloglessAliasedExec := solution.PluginDependency{
-				Name: "git",
+				Name: "hcl",
 				Kind: solution.PluginKindProvider,
 				Source: &solution.PluginSource{
 					Registry: "unconfigured.example.com/org",
@@ -159,7 +159,7 @@ func TestResolveRuntimeProviderPolicy_PrecedenceAndErrors(t *testing.T) {
 		require.NotNil(t, pol)
 
 		require.NoError(t, pol.CheckProvider("http", provider.SourceBuiltin))
-		require.NoError(t, pol.CheckProvider("git", official.CatalogName))
+		require.NoError(t, pol.CheckProvider("hcl", official.CatalogName))
 
 		err = pol.CheckProvider("file", provider.SourceBuiltin)
 		require.Error(t, err)
@@ -200,7 +200,7 @@ func TestResolveRuntimeProviderPolicy_PrecedenceAndErrors(t *testing.T) {
 
 		// Official provider allowed.
 		require.NoError(t, pol.CheckPluginDependency(solution.PluginDependency{
-			Name:    "git",
+			Name:    "hcl",
 			Catalog: "official",
 			Kind:    solution.PluginKindProvider,
 		}))
@@ -255,21 +255,21 @@ func TestResolveRuntimeProviderPolicy_PrecedenceAndErrors(t *testing.T) {
 			Providers: config.ProvidersPolicyConfig{
 				Denied:          []string{"official/*"},
 				AllowedCatalogs: []string{"internal"},
-				Allowed:         []string{"internal/git"},
+				Allowed:         []string{"internal/hcl"},
 			},
 		}, official.NewRegistry())
 		require.NoError(t, err)
-		unresolvedGit := solution.PluginDependency{Name: "git", Kind: solution.PluginKindProvider}
-		require.NoError(t, trustedMirrorPol.CheckPluginDependency(unresolvedGit))
-		require.NoError(t, trustedMirrorPol.CheckProvider("git", ""))
-		assert.True(t, trustedMirrorPol.FilterOfficialRegistry(official.NewRegistry()).Has("git"))
+		unresolvedHCL := solution.PluginDependency{Name: "hcl", Kind: solution.PluginKindProvider}
+		require.NoError(t, trustedMirrorPol.CheckPluginDependency(unresolvedHCL))
+		require.NoError(t, trustedMirrorPol.CheckProvider("hcl", ""))
+		assert.True(t, trustedMirrorPol.FilterOfficialRegistry(official.NewRegistry()).Has("hcl"))
 		require.NoError(t, trustedMirrorPol.CheckFetchedPlugin(
-			unresolvedGit,
-			plugin.FetchResult{Name: "git", Catalog: "internal", Kind: solution.PluginKindProvider},
+			unresolvedHCL,
+			plugin.FetchResult{Name: "hcl", Catalog: "internal", Kind: solution.PluginKindProvider},
 		))
 		require.ErrorIs(t, trustedMirrorPol.CheckFetchedPlugin(
-			unresolvedGit,
-			plugin.FetchResult{Name: "git", Catalog: "official", Kind: solution.PluginKindProvider},
+			unresolvedHCL,
+			plugin.FetchResult{Name: "hcl", Catalog: "official", Kind: solution.PluginKindProvider},
 		), plugin.ErrPluginDenied)
 	})
 }
@@ -489,22 +489,22 @@ func TestRuntimeProviderPolicy_CatalogMismatchAliasedChildAndInheritedPinConflic
 
 	t.Run("replaces inherited v1 provider when child explicitly pins v2 and authorizes aliased artifact", func(t *testing.T) {
 		t.Parallel()
-		gitV1 := &stubChildProvider{desc: mkChildDesc("git", "1.0.0"), source: official.CatalogName}
-		gitV2 := &stubChildProvider{desc: mkChildDesc("git", "2.0.0"), source: official.CatalogName}
+		hclV1 := &stubChildProvider{desc: mkChildDesc("hcl", "1.0.0"), source: official.CatalogName}
+		hclV2 := &stubChildProvider{desc: mkChildDesc("hcl", "2.0.0"), source: official.CatalogName}
 
 		baseReg := provider.NewRegistry(provider.WithAllowOverwrite(true))
-		require.NoError(t, baseReg.Register(gitV1))
+		require.NoError(t, baseReg.Register(hclV1))
 
 		comp := provider.NewCompositeRegistry()
 		require.NoError(t, comp.RegisterExternal(
-			gitV2,
+			hclV2,
 			provider.WithCatalogName(official.CatalogName),
 			provider.WithRegistrationVersion(semver.MustParse("2.0.0")),
 		))
 
 		pol, err := ResolveRuntimeProviderPolicy(context.Background(), &config.Config{
 			Providers: config.ProvidersPolicyConfig{
-				Allowed: []string{"solution", "git"},
+				Allowed: []string{"solution", "hcl"},
 			},
 		}, official.NewRegistry())
 		require.NoError(t, err)
@@ -522,12 +522,12 @@ func TestRuntimeProviderPolicy_CatalogMismatchAliasedChildAndInheritedPinConflic
 			Metadata: solution.Metadata{Name: "child-v2", Version: semver.MustParse("1.0.0")},
 			Bundle: solution.Bundle{
 				Plugins: []solution.PluginDependency{
-					{Name: "git", Kind: solution.PluginKindProvider, Version: "2.0.0"},
+					{Name: "hcl", Kind: solution.PluginKindProvider, Version: "2.0.0"},
 				},
 			},
 			Spec: solution.Spec{
 				Workflow: &action.Workflow{
-					Actions: map[string]*action.Action{"step": {Provider: "git"}},
+					Actions: map[string]*action.Action{"step": {Provider: "hcl"}},
 				},
 			},
 		}
@@ -536,11 +536,11 @@ func TestRuntimeProviderPolicy_CatalogMismatchAliasedChildAndInheritedPinConflic
 		if rel != nil {
 			defer rel()
 		}
-		resolvedGit, ok := resolvedReg.Get("git")
+		resolvedHCL, ok := resolvedReg.Get("hcl")
 		require.True(t, ok)
-		assert.Equal(t, "2.0.0", resolvedGit.Descriptor().Version.String())
+		assert.Equal(t, "2.0.0", resolvedHCL.Descriptor().Version.String())
 
-		// 2. Aliased child provider (repo -> git@2.0.0) passes FilterAndWrap under allowed: [solution, git].
+		// 2. Aliased child provider (repo -> hcl@2.0.0) passes FilterAndWrap under allowed: [solution, hcl].
 		aliasedSol := &solution.Solution{
 			Metadata: solution.Metadata{Name: "child-alias", Version: semver.MustParse("1.0.0")},
 			Bundle: solution.Bundle{
@@ -549,7 +549,7 @@ func TestRuntimeProviderPolicy_CatalogMismatchAliasedChildAndInheritedPinConflic
 						Name:    "repo",
 						Kind:    solution.PluginKindProvider,
 						Version: "2.0.0",
-						Source:  &solution.PluginSource{Artifact: "git"},
+						Source:  &solution.PluginSource{Artifact: "hcl"},
 					},
 				},
 			},
@@ -571,7 +571,7 @@ func TestRuntimeProviderPolicy_CatalogMismatchAliasedChildAndInheritedPinConflic
 		// 3. Denying the alias name ("repo") blocks the aliased child provider.
 		denyAliasPol, err := ResolveRuntimeProviderPolicy(context.Background(), &config.Config{
 			Providers: config.ProvidersPolicyConfig{
-				Allowed: []string{"solution", "git"},
+				Allowed: []string{"solution", "hcl"},
 				Denied:  []string{"repo"},
 			},
 		}, official.NewRegistry())
@@ -592,7 +592,7 @@ func TestRuntimeProviderPolicy_CatalogMismatchAliasedChildAndInheritedPinConflic
 		))
 		redeclaredPol, err := ResolveRuntimeProviderPolicy(context.Background(), &config.Config{
 			Providers: config.ProvidersPolicyConfig{
-				Allowed: []string{"solution", "git", "github"},
+				Allowed: []string{"solution", "hcl", "github"},
 			},
 		}, official.NewRegistry())
 		require.NoError(t, err)

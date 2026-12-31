@@ -688,10 +688,10 @@ func TestBuildPreloadDeps(t *testing.T) {
 			name: "nil allowlist permits all providers",
 			providers: []official.Provider{
 				{Name: "exec", DefaultVersion: "1.0.0"},
-				{Name: "git", DefaultVersion: "1.0.0"},
+				{Name: "hcl", DefaultVersion: "1.0.0"},
 			},
 			allowed:      nil,
-			wantDepNames: []string{"exec", "git"},
+			wantDepNames: []string{"exec", "hcl"},
 		},
 		{
 			name: "allowlist with no matches produces empty deps",
@@ -705,21 +705,21 @@ func TestBuildPreloadDeps(t *testing.T) {
 			name: "already-registered providers are skipped",
 			providers: []official.Provider{
 				{Name: "http", DefaultVersion: "1.0.0"},
-				{Name: "git", DefaultVersion: "1.0.0"},
+				{Name: "hcl", DefaultVersion: "1.0.0"},
 			},
 			registered:   []string{"http"},
-			wantDepNames: []string{"git"},
+			wantDepNames: []string{"hcl"},
 		},
 		{
 			name: "combined allowlist and already registered",
 			providers: []official.Provider{
 				{Name: "http", DefaultVersion: "1.0.0"},
-				{Name: "git", DefaultVersion: "1.0.0"},
+				{Name: "hcl", DefaultVersion: "1.0.0"},
 				{Name: "directory", DefaultVersion: "1.0.0"},
 			},
 			registered:   []string{"http"},
-			allowed:      []string{"http", "git"},
-			wantDepNames: []string{"git"},
+			allowed:      []string{"http", "hcl"},
+			wantDepNames: []string{"hcl"},
 		},
 	}
 

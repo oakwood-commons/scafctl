@@ -649,13 +649,13 @@ bundle:
       source:
         registry: ghcr.io/my-org/providers
 
-# Official providers (e.g. exec, git, github) need no entry:
+# Official providers (e.g. exec, github, hcl) need no entry:
 spec:
   resolvers:
-    branch:
+    parsed:
       resolve:
         with:
-          - provider: git
+          - provider: hcl
 ```
 
 ### `missing-state-load-provider`

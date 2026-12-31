@@ -7,10 +7,10 @@ aliases:
 
 # Provider Reference
 
-This guide covers detailed usage patterns and examples for the **8 official plugin providers** plus narrative patterns (`http` pagination/polling, `go-template` directory fan-out and ignored blocks, `parameter` read modes, and `forEach`) for the **16 built-in providers**.
+This guide covers detailed usage patterns and examples for the **7 official plugin providers** plus narrative patterns (`http` pagination/polling, `go-template` directory fan-out and ignored blocks, `parameter` read modes, and `forEach`) for the **17 built-in providers**.
 
 > [!TIP]
-> **Auto-Generated Schemas:** Full input/output schemas, defaults, constraints, and CLI flags for all 11 compiled-in providers -- plus the official plugin provider and auth handler catalog manifests -- live in [Built-In Provider & Official Catalog Reference](builtin-providers-reference.md).
+> **Auto-Generated Schemas:** Full input/output schemas, defaults, constraints, and CLI flags for all 17 compiled-in providers -- plus the official plugin provider and auth handler catalog manifests -- live in [Built-In Provider & Official Catalog Reference](builtin-providers-reference.md).
 
 ## Overview
 
@@ -30,8 +30,8 @@ Providers are execution primitives used by resolvers and actions. Each provider 
 
 | Category | Description |
 |----------|-------------|
-| **Built-in (16)** | Compiled into the `scafctl` binary (`cel`, `debug`, `directory`, `env`, `file`, `go-template`, `http`, `message`, `metadata`, `parameter`, `secret`, `sleep`, `solution`, `state`, `static`, `validation`). Always available offline with zero plugins. |
-| **Official plugin (8)** | Distributed as external plugin binaries via `ghcr.io/oakwood-commons/providers/<name>` (`cosign`, `exec`, `git`, `github`, `hcl`, `identity`, `kubeconfig`, `oci`). Resolved implicitly from the `official` catalog; declare in `bundle.plugins` to pin versions or satisfy `--strict`. |
+| **Built-in (17)** | Compiled into the `scafctl` binary (`cel`, `debug`, `directory`, `env`, `file`, `git`, `go-template`, `http`, `message`, `metadata`, `parameter`, `secret`, `sleep`, `solution`, `state`, `static`, `validation`). Always available offline with zero plugins. |
+| **Official plugin (7)** | Distributed as external plugin binaries via `ghcr.io/oakwood-commons/providers/<name>` (`cosign`, `exec`, `github`, `hcl`, `identity`, `kubeconfig`, `oci`). Resolved implicitly from the `official` catalog; declare in `bundle.plugins` to pin versions or satisfy `--strict`. |
 
 Built-in providers are always available. Official plugin providers are external binaries fetched on first use: a solution that references one without a `bundle.plugins` entry resolves it from the `official` catalog at its default version. The `scafctl run provider <name>` command also fetches an official provider on demand. See [Plugin Auto-Fetching](../guides/packaging/plugin-auto-fetch-tutorial.md) for details and [Plugin Lock Modes](../guides/packaging/lock-modes-tutorial.md) for version pinning.
 
@@ -46,7 +46,7 @@ Built-in providers are always available. Official plugin providers are external 
 | [env](#env) | built-in | Yes | -- | -- | -- |
 | [exec](#exec) | official | Yes | Yes | -- | Yes |
 | [file](#file) | built-in | Yes | Yes | -- | Yes |
-| [git](#git) | official | Yes | -- | -- | Yes |
+| [git](#git) | built-in | Yes | -- | -- | Yes |
 | [github](#github) | official | Yes | Yes | Yes | Yes\* |
 | [go-template](#go-template) | built-in | -- | Yes | -- | Yes |
 | [hcl](#hcl) | official | Yes | Yes | -- | -- |
@@ -527,63 +527,62 @@ The file provider enforces several security measures:
 
 ## git
 
-Git version control operations.
+Performs Git version control operations on local and remote repositories using the local `git` executable (`from`, `action`).
 
-### Capabilities
-
-`from`, `action`
-
-### Inputs
-
-| Field | Type | Required | Description |
-| ------- | ------ | :--------: | ------------- |
-| `operation` | string | Yes | Operation: `clone`, `pull`, `status`, `add`, `commit`, `push`, `checkout`, `branch`, `log`, `tag` |
-| `url` | string | No | Repository URL (for `clone`) |
-| `path` | string | No | Local repository path |
-| `branch` | string | No | Branch name |
-| `message` | string | No | Commit message |
-| `files` | array | No | Files to add |
-| `tag` | string | No | Tag name |
-| `remote` | string | No | Remote name (default: `origin`) |
-| `depth` | int | No | Clone depth for shallow clone |
-| `username` | string | No | Username for authentication |
-| `password` | string | No | Password/token (secret) |
-| `force` | bool | No | Force the operation |
+See [Built-In Provider Reference -- `git`](builtin-providers-reference.md#git) for the full input/output schema, CLI usage, and examples. Mutating operations (`clone`, `pull`, `add`, `commit`, `push`, `checkout`) require `workflow.actions`; read-only operations (`status`, `log`, `remote`, `diff`, `merge-check`, and read-only `branch`/`tag` queries) work in both resolvers and actions.
 
 ### Examples
 
 ```yaml
-# Clone repository
-provider: git
-inputs:
-  operation: clone
-  url: https://github.com/org/repo.git
-  path: ./repo
-  depth: 1
+# Inspect remote metadata or branch state in a resolver
+spec:
+  resolvers:
+    repoBranch:
+      resolve:
+        with:
+          - provider: git
+            inputs:
+              operation: branch
+              path: .
 
-# Commit and push
-provider: git
-inputs:
-  operation: commit
-  path: ./repo
-  message:
-    expr: "'Release ' + _.version"
+  # Mutating operations run in workflow.actions
+  workflow:
+    actions:
+      cloneRepo:
+        provider: git
+        inputs:
+          operation: clone
+          repository: https://github.com/org/repo.git
+          path: ./repo
+          depth: 1
 
-# Then push
-provider: git
-inputs:
-  operation: push
-  path: ./repo
+      commitChanges:
+        dependsOn: [cloneRepo]
+        provider: git
+        inputs:
+          operation: commit
+          path: ./repo
+          message:
+            expr: "'Release ' + _.version"
+
+      pushChanges:
+        dependsOn: [commitChanges]
+        provider: git
+        inputs:
+          operation: push
+          path: ./repo
+          remote: origin
+          branch: main
 ```
 
 ### Security
 
-The git provider enforces several security measures:
+The `git` provider enforces several security measures:
 
-- **Credential isolation**: Authentication credentials are passed via a temporary `.netrc` file with `0600` permissions instead of being embedded in command-line arguments. This prevents credentials from being exposed via `ps`, `/proc`, or audit logs.
-- **Netrc injection prevention**: Username and password inputs are validated to reject whitespace and control characters (`<= 0x20` or `0x7f`). The netrc format is whitespace-delimited, so embedded spaces, tabs, or newlines could inject additional machine entries.
-- **Automatic cleanup**: The temporary credential directory is automatically removed after the git operation completes.
-- **Terminal prompt disabled**: `GIT_TERMINAL_PROMPT=0` is set to prevent git from hanging on interactive credential prompts in automated environments.
+- **Credential isolation**: Authentication credentials are passed via a temporary `.netrc` file with `0600` permissions instead of being embedded in command-line arguments.
+- **Netrc injection prevention**: Username and password inputs reject whitespace and control characters (`<= 0x20` or `0x7f`).
+- **Automatic cleanup**: Temporary credential and sandbox home directories are automatically removed after the git operation completes.
+- **API server sandboxing**: In `runmode.API`, local paths are confined inside the staged workspace, repository metadata symlinks/alternates/config keys are checked, host environment variables are sanitized unless allowlisted, and `GIT_TERMINAL_PROMPT=0` prevents interactive hangs.
 
 ---
 

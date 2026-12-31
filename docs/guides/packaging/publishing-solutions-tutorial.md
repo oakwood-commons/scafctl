@@ -121,7 +121,7 @@ In the six steps below, you will create `sln-service-scaffold`, verify it locall
 
    - **Bundle root is the directory containing `solution.yaml`**: Every static file reference, `bundle.include` glob, `compose` partial, and symlink target **must** resolve inside this directory. Parent-directory traversals (`../shared/common.yaml`) and symlinks escaping the bundle root are rejected at build and extraction time (`path escapes bundle root`).
    - **Static vs. dynamic paths & test sandboxes**: Literal paths such as `templates/service.yaml.tmpl` are discovered automatically during `package solution`, while dynamic paths computed at runtime (such as `'configs/' + _.environment + '.yaml'`) **must** be covered by `bundle.include`. Because `scafctl test` populates its isolated test sandbox from `bundle.include` (plus any per-test `files:`), listing both `"configs/*.yaml"` and `"templates/**/*.tmpl"` in `bundle.include` ensures `builtin:resolve-defaults` and `spec.testing.cases` stage every template and config file automatically (`package solution` deduplicates overlapping entries).
-   - **External plugins & `solution.lock`**: If your solution uses external or official catalog plugins (such as `exec`, `directory`, `git`, or `hcl`), declare them in `bundle.plugins`:
+   - **External plugins & `solution.lock`**: If your solution uses external or official catalog plugins (such as `exec`, `github`, or `hcl`), declare them in `bundle.plugins`:
 
      ~~~yaml
      bundle:

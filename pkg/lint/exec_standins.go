@@ -597,7 +597,7 @@ func classifyStandaloneCommand(bin string, tailArgs []execArg, isPipeline bool, 
 			suggestion := fmt.Sprintf("Replace 'provider: exec' with 'provider: git' ('operation: %s') for typed, cross-platform Git operations", subcmd)
 			if phase == execPhaseTransform {
 				if subcmd == "clone" {
-					suggestion = "Move repository cloning to 'workflow.actions' or 'resolve.with' with 'provider: git' ('operation: clone'; 'git' supports 'from' and 'action', not 'transform')"
+					suggestion = "Move repository cloning to 'workflow.actions' with 'provider: git' ('operation: clone'; 'git' supports 'from' and 'action', not 'transform')"
 				} else {
 					suggestion = fmt.Sprintf("Move this Git query to 'resolve.with' (or a separate resolver) with 'provider: git' ('operation: %s'; 'git' supports 'from' and 'action', not 'transform')", subcmd)
 				}

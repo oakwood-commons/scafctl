@@ -155,10 +155,10 @@ func TestEffective(t *testing.T) {
 		},
 		{
 			name: "unreferenced declared entry is still returned",
-			sol:  solWith(nil, providerDep("git", "latest", nil)),
+			sol:  solWith(nil, providerDep("hcl", "latest", nil)),
 			reg:  reg,
 			want: []Dep{{PluginDependency: solution.PluginDependency{
-				Name: "git", Kind: solution.PluginKindProvider, Version: "latest", Catalog: official.CatalogName,
+				Name: "hcl", Kind: solution.PluginKindProvider, Version: "latest", Catalog: official.CatalogName,
 			}}},
 		},
 		{
@@ -376,11 +376,11 @@ func TestEffective_ErrorDetails(t *testing.T) {
 
 	t.Run("disabled lists names", func(t *testing.T) {
 		t.Parallel()
-		_, err := effective(solWith([]string{"exec", "git"}, providerDep("git", "latest", nil)),
+		_, err := effective(solWith([]string{"exec", "hcl"}, providerDep("hcl", "latest", nil)),
 			view(official.NewRegistry(), false, true))
 		var disabled *OfficialCatalogDisabledError
 		require.ErrorAs(t, err, &disabled)
-		assert.Equal(t, []string{"exec"}, disabled.Providers, "declared git resolves through the chain")
+		assert.Equal(t, []string{"exec"}, disabled.Providers, "declared hcl resolves through the chain")
 		assert.Contains(t, err.Error(), "disableOfficialCatalog")
 	})
 
@@ -432,7 +432,7 @@ func TestEffective_NoOptions(t *testing.T) {
 func TestEffective_DoesNotMutateSolution(t *testing.T) {
 	t.Parallel()
 	declared := providerDep("exec", "^1.0.0", nil)
-	sol := solWith([]string{"exec", "git"}, declared)
+	sol := solWith([]string{"exec", "hcl"}, declared)
 
 	got, err := effective(sol, official.NewView(official.NewRegistry(), nil))
 	require.NoError(t, err)
@@ -449,7 +449,7 @@ func TestBundlePlugins(t *testing.T) {
 	host := providerDep("cel", "latest", nil)
 	declared := providerDep("exec", "^1.0.0", nil)
 	aws := chainDep("aws")
-	sol := solWith([]string{"exec", "git", "aws", "cel"}, aws, authHandler, host, declared)
+	sol := solWith([]string{"exec", "hcl", "aws", "cel"}, aws, authHandler, host, declared)
 
 	deps, err := effective(sol, official.NewView(official.NewRegistry(), nil))
 	require.NoError(t, err)
@@ -461,7 +461,7 @@ func TestBundlePlugins(t *testing.T) {
 		aws,
 		authHandler,
 		boundExec,
-		implicit("git", "latest").PluginDependency,
+		implicit("hcl", "latest").PluginDependency,
 	}, got, "declaration order kept, auth handler unchanged, host dropped, official short name bound, implicit last")
 	assert.Empty(t, sol.Bundle.Plugins[3].Catalog, "the solution is not mutated")
 
@@ -471,7 +471,7 @@ func TestBundlePlugins(t *testing.T) {
 func TestClassifier_Classify(t *testing.T) {
 	t.Parallel()
 	reg := official.NewRegistry()
-	sol := solWith(nil, providerDep("git", "latest", nil), providerDep("aws", "latest", nil),
+	sol := solWith(nil, providerDep("hcl", "latest", nil), providerDep("aws", "latest", nil),
 		solution.PluginDependency{Name: "oci", Kind: solution.PluginKindAuthHandler, Version: "latest"})
 
 	tests := []struct {
@@ -484,8 +484,8 @@ func TestClassifier_Classify(t *testing.T) {
 	}{
 		{name: "host", off: official.NewView(reg, nil), lookup: "cel", want: KindHost},
 		{name: "host outranks strict", off: official.NewView(reg, nil), lookup: "cel", strict: true, want: KindHost},
-		{name: "declared official", off: official.NewView(reg, nil), lookup: "git", strict: true, want: KindDeclared, wantOfficial: "git"},
-		{name: "declared official with providers disabled", off: view(reg, true, true), lookup: "git", want: KindDeclared, wantOfficial: "git"},
+		{name: "declared official", off: official.NewView(reg, nil), lookup: "hcl", strict: true, want: KindDeclared, wantOfficial: "hcl"},
+		{name: "declared official with providers disabled", off: view(reg, true, true), lookup: "hcl", want: KindDeclared, wantOfficial: "hcl"},
 		{name: "declared non-official", off: official.NewView(reg, nil), lookup: "aws", want: KindDeclared},
 		{name: "auth handler entry is not a provider declaration", off: official.NewView(reg, nil), lookup: "oci", want: KindImplicit, wantOfficial: "oci"},
 		{name: "no official names makes names unknown", off: official.None(), lookup: "exec", want: KindUnknown},
@@ -513,7 +513,7 @@ func TestClassifier_Classify(t *testing.T) {
 	t.Run("nil solution declares nothing", func(t *testing.T) {
 		t.Parallel()
 		c := NewClassifier(nil, WithOfficial(official.NewView(reg, nil)))
-		assert.Equal(t, KindImplicit, c.Classify("git").Kind)
+		assert.Equal(t, KindImplicit, c.Classify("hcl").Kind)
 	})
 }
 

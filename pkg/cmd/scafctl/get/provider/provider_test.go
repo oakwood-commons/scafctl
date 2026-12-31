@@ -1064,7 +1064,7 @@ func TestOptions_RunListProviders_IncludesOfficialProviders(t *testing.T) {
 
 		officialReg := official.NewRegistryFrom([]official.Provider{
 			{Name: "exec", DefaultVersion: "latest"},
-			{Name: "git", DefaultVersion: "latest"},
+			{Name: "hcl", DefaultVersion: "latest"},
 		})
 
 		w := writer.New(ioStreams, cliParams)
@@ -1077,7 +1077,7 @@ func TestOptions_RunListProviders_IncludesOfficialProviders(t *testing.T) {
 		output := outBuf.String()
 		assert.Contains(t, output, "builtin-prov")
 		assert.Contains(t, output, "exec")
-		assert.Contains(t, output, "git")
+		assert.Contains(t, output, "hcl")
 
 		var items []map[string]any
 		require.NoError(t, json.Unmarshal([]byte(output), &items))
@@ -1204,18 +1204,18 @@ func TestOptions_RunListProviders_IncludesOfficialProviders(t *testing.T) {
 
 		const bin = "mycli"
 		cache := plugin.NewCache(settings.PluginCacheDirFor(bin))
-		gitBinPath, err := cache.Put("git", "0.5.0", plugin.CurrentPlatform(), []byte("stub-git"))
+		hclBinPath, err := cache.Put("hcl", "0.5.0", plugin.CurrentPlatform(), []byte("stub-hcl"))
 		require.NoError(t, err)
 		netBinPath, err := cache.Put("custom-net-prov", "1.0.0", plugin.CurrentPlatform(), []byte("stub-net"))
 		require.NoError(t, err)
 
 		optsForCache := &Options{BinaryName: bin}
-		require.NoError(t, optsForCache.descriptorCache().PutForBinary("git", gitBinPath, provider.Descriptor{
-			Name:         "git",
-			DisplayName:  "Git Provider",
+		require.NoError(t, optsForCache.descriptorCache().PutForBinary("hcl", hclBinPath, provider.Descriptor{
+			Name:         "hcl",
+			DisplayName:  "HCL Provider",
 			APIVersion:   "v1",
 			Version:      semver.MustParse("0.5.0"),
-			Description:  "Git operations",
+			Description:  "HCL parsing operations",
 			Category:     "network",
 			Capabilities: []provider.Capability{provider.CapabilityFrom},
 		}))
@@ -1251,7 +1251,7 @@ func TestOptions_RunListProviders_IncludesOfficialProviders(t *testing.T) {
 
 		officialReg := official.NewRegistryFrom([]official.Provider{
 			{Name: "exec", DefaultVersion: "latest"},
-			{Name: "git", DefaultVersion: "latest"},
+			{Name: "hcl", DefaultVersion: "latest"},
 		})
 
 		w := writer.New(ioStreams, cliParams)
@@ -1268,9 +1268,9 @@ func TestOptions_RunListProviders_IncludesOfficialProviders(t *testing.T) {
 			byName[item["name"].(string)] = item
 		}
 		assert.Contains(t, byName, "builtin-prov")
-		assert.Contains(t, byName, "git", "cached official provider with matching descriptor category must be included")
-		assert.Equal(t, "official", byName["git"]["source"])
-		assert.Equal(t, "0.5.0", byName["git"]["version"])
+		assert.Contains(t, byName, "hcl", "cached official provider with matching descriptor category must be included")
+		assert.Equal(t, "official", byName["hcl"]["source"])
+		assert.Equal(t, "0.5.0", byName["hcl"]["version"])
 		assert.Contains(t, byName, "custom-net-prov", "cached local provider with matching descriptor category must be included")
 		assert.Equal(t, "local", byName["custom-net-prov"]["source"])
 		assert.NotContains(t, byName, "exec", "uncached official provider without category metadata must be excluded")

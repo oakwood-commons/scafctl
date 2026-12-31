@@ -270,7 +270,7 @@ func TestIsBuiltinProvider(t *testing.T) {
 		builtins := []string{
 			"http", "cel", "file", "validation", "debug",
 			"go-template", "message", "static", "parameter", "solution", "state",
-			"env", "metadata", "sleep", "directory", "secret",
+			"env", "metadata", "sleep", "directory", "git", "secret",
 		}
 		for _, name := range builtins {
 			assert.True(t, IsBuiltinProvider(name), "expected %q to be builtin", name)

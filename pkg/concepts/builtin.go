@@ -66,7 +66,7 @@ A host step must set exactly one of 'provider' or 'call'. Arguments are typed wi
 		Summary:  "A pluggable executor that performs a specific operation (e.g., read file, call API, prompt user).",
 		Explanation: `Providers are the execution engines in scafctl. Each provider has a name, a typed input schema, and produces output. Providers are referenced by name in resolver steps and action definitions.
 
-Built-in providers (always available): cel, debug, directory, env, file, go-template, http, message, metadata, parameter, secret, sleep, solution, state, static, and validation. Official plugin providers (auto-fetched on first use): cosign, exec, git, github, hcl, identity, kubeconfig, and oci. Custom providers can be added via the plugin system.
+Built-in providers (always available): cel, debug, directory, env, file, git, go-template, http, message, metadata, parameter, secret, sleep, solution, state, static, and validation. Official plugin providers (auto-fetched on first use): cosign, exec, github, hcl, identity, kubeconfig, and oci. Custom providers can be added via the plugin system.
 
 **Provider selection hierarchy:**
 1. **Deterministic built-in and official providers first** (http, git, github, directory, file, env, metadata, parameter, cel, validation, oci, cosign) -- typed schemas, cross-platform behavior, and API-server compatibility.

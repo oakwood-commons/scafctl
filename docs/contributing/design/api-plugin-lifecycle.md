@@ -33,7 +33,7 @@ long-lived plugin processes with lazy initialization and idle eviction.
 
 ~~~text
 Server Start
-  |-- Pre-load official providers (directory, env, git, ...; exec denied by default)
+  |-- Pre-load official providers (directory, env, ...; exec denied by default)
   |-- Adopt pre-loaded clients into the VersionPool as pinned entries
   '-- Start idle eviction goroutine
 
@@ -59,7 +59,7 @@ Server Shutdown
 
 ### Official Providers (Eager & Pinned)
 
-The official providers extracted from the monorepo (directory, env, git,
+The official providers extracted from the monorepo (directory, env,
 github, hcl, identity, metadata, secret, sleep; `exec` is denied by default in
 API server mode unless explicitly opted in) are pre-loaded at server startup.
 Their gRPC processes start immediately, are registered via `Adopt` as **pinned**

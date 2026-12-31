@@ -209,13 +209,13 @@ func TestIsolatedContext_MasksParentDirectories(t *testing.T) {
 func TestResolveChildProvidersWithPolicy_CompositeRegistryFallbackChecksDependency(t *testing.T) {
 	baseReg := provider.NewRegistry()
 	compReg := provider.NewCompositeRegistryFromBase(baseReg)
-	extGit := &mockProviderWithDesc{
+	extHCL := &mockProviderWithDesc{
 		desc: &provider.Descriptor{
-			Name:    "git",
+			Name:    "hcl",
 			Version: semver.MustParse("0.4.1"),
 		},
 	}
-	require.NoError(t, compReg.RegisterExternal(extGit,
+	require.NoError(t, compReg.RegisterExternal(extHCL,
 		provider.WithCatalogName("official"),
 		provider.WithRegistrationVersion(semver.MustParse("0.4.1")),
 	))
@@ -225,9 +225,9 @@ func TestResolveChildProvidersWithPolicy_CompositeRegistryFallbackChecksDependen
 		Spec: solution.Spec{
 			Workflow: &action.Workflow{
 				Actions: map[string]*action.Action{
-					"status": {
-						Provider: "git",
-						Inputs:   map[string]*spec.ValueRef{"operation": {Literal: "status"}},
+					"parsed": {
+						Provider: "hcl",
+						Inputs:   map[string]*spec.ValueRef{"content": {Literal: "x = 1"}},
 					},
 				},
 			},
@@ -251,5 +251,5 @@ func TestResolveChildProvidersWithPolicy_CompositeRegistryFallbackChecksDependen
 	solProv := New()
 	_, _, err := solProv.resolveChildProvidersWithPolicy(ctx, child, baseReg)
 	require.ErrorIs(t, err, sentinel)
-	assert.Equal(t, "git", checkedArtifact)
+	assert.Equal(t, "hcl", checkedArtifact)
 }

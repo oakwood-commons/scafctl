@@ -8,17 +8,19 @@ metadata:
     Security tests for the git provider.
     Validates credential isolation via netrc and input sanitization.
 
-bundle:
-  plugins:
-    - name: env
-      kind: provider
-      version: latest
-    - name: git
-      kind: provider
-      version: latest
-
 spec:
   resolvers:
+    mode:
+      description: Security case selector
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: mode
+          - provider: static
+            inputs:
+              value: bad-user
+
     sandboxDir:
       description: Sandbox directory
       resolve:
@@ -33,52 +35,51 @@ spec:
             inputs:
               expression: "__self.value"
 
-    # Clone with credentials that contain whitespace (should fail)
-    cloneWithBadUsername:
-      description: Clone with whitespace in username should fail
-      dependsOn: [sandboxDir]
-      resolve:
-        with:
-          - provider: git
-            inputs:
-              operation: clone
-              repository: https://example.com/org/repo.git
-              path:
-                expr: "_.sandboxDir + '/bad-user-clone'"
-              username: "user name"
-              password: "valid-password"
+  workflow:
+    actions:
+      # Clone with credentials that contain whitespace (should fail)
+      cloneWithBadUsername:
+        description: Clone with whitespace in username should fail
+        when:
+          expr: "_.mode == 'bad-user'"
+        provider: git
+        inputs:
+          operation: clone
+          repository: https://example.com/org/repo.git
+          path:
+            expr: "_.sandboxDir + '/bad-user-clone'"
+          username: "user name"
+          password: "valid-password"
 
-    # Clone with credentials that contain control characters (should fail)
-    cloneWithControlCharPassword:
-      description: Clone with control char in password should fail
-      dependsOn: [sandboxDir]
-      resolve:
-        with:
-          - provider: git
-            inputs:
-              operation: clone
-              repository: https://example.com/org/repo.git
-              path:
-                expr: "_.sandboxDir + '/control-char-clone'"
-              username: "validuser"
-              password: "pass\tword"
+      # Clone with credentials that contain control characters (should fail)
+      cloneWithControlCharPassword:
+        description: Clone with control char in password should fail
+        when:
+          expr: "_.mode == 'control-char'"
+        provider: git
+        inputs:
+          operation: clone
+          repository: https://example.com/org/repo.git
+          path:
+            expr: "_.sandboxDir + '/control-char-clone'"
+          username: "validuser"
+          password: "pass\tword"
 
   testing:
     config:
-      # resolve-defaults: resolvers intentionally fail to test security validation
+      # resolve-defaults: tests supply SCAFCTL_SANDBOX_DIR dynamically at runtime
       skipBuiltins: [resolve-defaults]
 
     cases:
       _base:
         description: Base template for git security tests
-        command: [run, resolver]
-        args: ["-o", "json"]
+        command: [run, solution]
         tags: [provider, git, security]
 
       whitespace-in-username-rejected:
         description: Verify whitespace in git username is rejected for netrc safety
         extends: [_base]
-        args: ["cloneWithBadUsername", "-o", "json"]
+        args: ["-r", "mode=bad-user", "-o", "json"]
         assertions:
           - expression: __exitCode != 0
             message: "Clone with whitespace in username should fail"
@@ -88,7 +89,7 @@ spec:
       control-char-in-password-rejected:
         description: Verify control characters in git password are rejected
         extends: [_base]
-        args: ["cloneWithControlCharPassword", "-o", "json"]
+        args: ["-r", "mode=control-char", "-o", "json"]
         assertions:
           - expression: __exitCode != 0
             message: "Clone with control char in password should fail"

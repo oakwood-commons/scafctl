@@ -557,7 +557,7 @@ scafctl run solution -f finally-demo.yaml -o json
 ## Reference Lookups
 
 - [Solution YAML Schema Reference -- `action`](../reference/solution-schema-reference.md#action) -- Full `action`, `workflow`, and `retry` field definitions
-- [Built-In Provider & Official Catalog Reference](../reference/builtin-providers-reference.md) -- Complete schemas for all compiled-in providers (`cel`, `file`, `go-template`, `http`, `message`, `solution`) and official plugin manifests (`exec`, `git`, `github`, `oci`, `cosign`)
+- [Built-In Provider & Official Catalog Reference](../reference/builtin-providers-reference.md) -- Complete schemas for all compiled-in providers (`cel`, `file`, `git`, `go-template`, `http`, `message`, `solution`, ...) and official plugin manifests (`exec`, `github`, `oci`, `cosign`, ...)
 
 ## Next Step
 

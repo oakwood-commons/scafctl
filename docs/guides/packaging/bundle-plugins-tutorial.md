@@ -22,6 +22,7 @@ These are always available without any plugin declaration:
 | `debug` |
 | `file` |
 | `go-template` |
+| `git` |
 | `http` |
 | `message` |
 | `parameter` |
@@ -32,7 +33,7 @@ These are always available without any plugin declaration:
 
 **External providers** are distributed as catalog plugins. How they are
 declared depends on whether they are **official** (e.g., `directory`, `env`,
-`exec`, `git`, `github`, `hcl`, `identity`, `kubeconfig`, `metadata`, `secret`,
+`exec`, `github`, `hcl`, `identity`, `kubeconfig`, `metadata`, `secret`,
 `sleep`):
 
 | Provider | `bundle.plugins` entry | Resolves from |

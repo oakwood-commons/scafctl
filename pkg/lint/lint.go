@@ -2116,7 +2116,7 @@ func lintProviderReferences(sol *solution.Solution, result *Result, registered p
 // backward-compatible while nudging authors to remove redundant declarations.
 func isRepatriatedLocalBuiltin(name string) bool {
 	switch name {
-	case "directory", "env", "metadata", "secret", "sleep":
+	case "directory", "env", "git", "metadata", "secret", "sleep":
 		return true
 	default:
 		return false

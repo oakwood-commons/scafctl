@@ -28,7 +28,6 @@ var EnvVarNameRegex = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 // pkg/provider/official.DefaultProviders() by unit tests.
 var knownNonExecOfficialProviders = map[string]bool{
 	"cosign":     true,
-	"git":        true,
 	"github":     true,
 	"hcl":        true,
 	"identity":   true,

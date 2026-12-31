@@ -9,52 +9,8 @@ metadata:
     Uses per-test init steps to create a local bare repo and seeded
     work tree so no network access is required.
 
-bundle:
-  plugins:
-    - name: env
-      kind: provider
-      version: latest
-    - name: git
-      kind: provider
-      version: latest
-
 spec:
   resolvers:
-    cloneRepo:
-      description: Clone the local bare repo
-      dependsOn: [sandboxDir]
-      resolve:
-        with:
-          - provider: git
-            inputs:
-              operation: clone
-              repository:
-                expr: "_.sandboxDir + '/bare-repo.git'"
-              path:
-                expr: "_.sandboxDir + '/clone-target'"
-
-    repoStatus:
-      description: Check status of the cloned repo
-      dependsOn: [cloneRepo]
-      resolve:
-        with:
-          - provider: git
-            inputs:
-              operation: status
-              path:
-                expr: "_.sandboxDir + '/clone-target'"
-
-    repoLog:
-      description: Get log of the cloned repo
-      dependsOn: [cloneRepo]
-      resolve:
-        with:
-          - provider: git
-            inputs:
-              operation: log
-              path:
-                expr: "_.sandboxDir + '/clone-target'"
-
     sandboxDir:
       description: Sandbox directory
       resolve:
@@ -69,6 +25,60 @@ spec:
             inputs:
               expression: "__self.value"
 
+    seedBranch:
+      description: Read branch metadata from seeded repo
+      dependsOn: [sandboxDir]
+      resolve:
+        with:
+          - provider: git
+            inputs:
+              operation: branch
+              path:
+                expr: "_.sandboxDir + '/seed-work'"
+
+    seedDiff:
+      description: Read clean HEAD diff from seeded repo
+      dependsOn: [sandboxDir]
+      resolve:
+        with:
+          - provider: git
+            inputs:
+              operation: diff
+              path:
+                expr: "_.sandboxDir + '/seed-work'"
+              base: HEAD
+              head: HEAD
+
+  workflow:
+    actions:
+      cloneRepo:
+        description: Clone the local bare repo
+        provider: git
+        inputs:
+          operation: clone
+          repository:
+            expr: "_.sandboxDir + '/bare-repo.git'"
+          path:
+            expr: "_.sandboxDir + '/clone-target'"
+
+      repoStatus:
+        description: Check status of the cloned repo
+        dependsOn: [cloneRepo]
+        provider: git
+        inputs:
+          operation: status
+          path:
+            expr: "_.sandboxDir + '/clone-target'"
+
+      repoLog:
+        description: Get log of the cloned repo
+        dependsOn: [cloneRepo]
+        provider: git
+        inputs:
+          operation: log
+          path:
+            expr: "_.sandboxDir + '/clone-target'"
+
   testing:
     config:
       # resolve-defaults: resolvers depend on SCAFCTL_SANDBOX_DIR env var and test-created git repo
@@ -77,7 +87,7 @@ spec:
     cases:
       _base:
         description: Base template for git provider tests
-        command: [run, resolver]
+        command: [run, solution]
         args: ["-o", "json"]
         tags: [provider, git]
         assertions:
@@ -107,25 +117,38 @@ spec:
         extends: [_base, _git-init]
         tags: [smoke]
         assertions:
-          - expression: __output.cloneRepo.success == true
+          - expression: __output.actions.cloneRepo.results.success == true
             message: "Clone should succeed"
-          - expression: __output.cloneRepo.operation == "clone"
+          - expression: __output.actions.cloneRepo.results.operation == "clone"
             message: "Operation should be clone"
 
       repo-status-clean:
         description: Verify freshly cloned repo has clean status
         extends: [_base, _git-init]
         assertions:
-          - expression: __output.repoStatus.success == true
+          - expression: __output.actions.repoStatus.results.success == true
             message: "Status should succeed"
-          - expression: __output.repoStatus.operation == "status"
+          - expression: __output.actions.repoStatus.results.operation == "status"
             message: "Operation should be status"
 
       repo-log:
         description: Verify log contains initial commit
         extends: [_base, _git-init]
         assertions:
-          - expression: __output.repoLog.success == true
+          - expression: __output.actions.repoLog.results.success == true
             message: "Log should succeed"
-          - expression: __output.repoLog.output.contains("Initial commit")
+          - expression: __output.actions.repoLog.results.output.contains("Initial commit")
             message: "Log should contain initial commit message"
+
+      seed-resolvers-branch-and-diff:
+        description: Verify read-only branch and diff resolvers run against seed repo
+        extends: [_git-init]
+        command: [run, resolver]
+        args: ["-o", "json"]
+        tags: [provider, git]
+        assertions:
+          - expression: __exitCode == 0
+          - expression: __output.seedBranch.currentBranch != ""
+            message: "Seed branch should report non-empty currentBranch"
+          - expression: __output.seedDiff.changedFiles == 0
+            message: "Clean HEAD..HEAD diff should report 0 changed files"

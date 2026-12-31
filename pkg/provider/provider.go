@@ -94,6 +94,7 @@ var builtinProviderNames = map[string]bool{
 	"metadata":    true,
 	"sleep":       true,
 	"directory":   true,
+	"git":         true,
 	"secret":      true,
 	"solution":    true,
 	"state":       true,

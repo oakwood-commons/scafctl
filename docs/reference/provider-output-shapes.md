@@ -230,13 +230,19 @@ transform:
 ```
 
 ### `git`
-Queries local or remote Git repositories and performs clone/checkout actions.
+Performs local or remote Git operations (`clone`, `pull`, `status`, `add`, `commit`, `push`, `checkout`, `branch`, `log`, `tag`, `remote`, `diff`, `merge-check`).
 
 | Capability | Fields | Type | Description |
 |-----------|--------|------|-------------|
-| from | `operation` | string | Git operation executed (`status`, `log`, `branch`, `remote`, etc.) |
-| | `result` / operation fields | any | Structured repository metadata (`branch`, `commit`, `clean`, `remotes`, etc.) |
-| action | `success` | bool | Whether the Git operation succeeded |
+| from / action | `success` | bool | Whether the Git operation succeeded |
+| | `output` | string | Command output |
+| | `error` | string | Error message if the operation failed |
+| | `operation` | string | Git operation executed |
+| | `path` | string | Repository path used |
+| from (`remote`) | `url`, `host`, `org`, `repo`, `httpUrl`, `sshUrl` | string | Redacted URL and parsed remote coordinates (`from` capability only) |
+| from / action (`branch`) | `currentBranch`, `detached`, `branches` | string, bool, []string | Active local branch, detached HEAD state, and local branch names |
+| from / action (`diff`) | `files`, `changedFiles`, `totalAdditions`, `totalDeletions` | []object, int | Per-file diff stats and totals |
+| from / action (`merge-check`) | `clean`, `treeOid`, `conflictedFiles` | bool, string, []string | 3-way merge result, resulting tree OID, and sorted conflicts |
 
 ### `file`
 Returns file content, or for `write-tree`, information about written files.

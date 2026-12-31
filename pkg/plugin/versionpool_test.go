@@ -2193,7 +2193,7 @@ func TestVersionPool_DeniedPluginsAndAdoptedExternalBypass(t *testing.T) {
 	t.Parallel()
 
 	execID := identity.NewPluginIdentity("exec", "official")
-	gitID := identity.NewPluginIdentity("git", "official")
+	hclID := identity.NewPluginIdentity("hcl", "official")
 
 	t.Run("denied plugin is rejected with ErrPluginDenied even when adopted or AllowExternal is true", func(t *testing.T) {
 		t.Parallel()
@@ -2225,12 +2225,12 @@ func TestVersionPool_DeniedPluginsAndAdoptedExternalBypass(t *testing.T) {
 			WithVersionPoolDeniedPlugins(denyPol))
 		t.Cleanup(vp.Shutdown)
 
-		vp.Adopt(gitID, semver.MustParse("1.2.0"), &Client{name: "git", path: "/fake/git"},
-			providerDep("git", "1.2.0"), []string{"git"})
+		vp.Adopt(hclID, semver.MustParse("1.2.0"), &Client{name: "hcl", path: "/fake/hcl"},
+			providerDep("hcl", "1.2.0"), []string{"hcl"})
 
 		for _, ver := range []string{"1.2.0", "^1.0.0", "latest", ""} {
 			acq, aErr := vp.EnsureAndAcquire(context.Background(), []solution.PluginDependency{
-				{Name: "git", Catalog: "official", Kind: solution.PluginKindProvider, Version: ver},
+				{Name: "hcl", Catalog: "official", Kind: solution.PluginKindProvider, Version: ver},
 			})
 			require.NoErrorf(t, aErr, "adopted plugin must be usable for version=%q", ver)
 			assert.Equalf(t, "1.2.0", acq.Deps[0].Version, "version=%q must pin to the adopted version", ver)
