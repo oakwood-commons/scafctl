@@ -187,8 +187,11 @@ scafctl auth token list
 # Remove only expired access tokens (preserves refresh tokens)
 scafctl auth token list --purge-expired
 
-# Clear cached tokens for one handler
+# Purge expired cached access tokens for Entra (preserves valid and refresh tokens)
 scafctl auth token purge entra
+
+# Clear the active Entra session and refresh tokens
+scafctl auth logout entra
 ~~~
 
 ---
