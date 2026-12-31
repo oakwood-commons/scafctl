@@ -59,6 +59,7 @@ func TestMCP_ProviderPolicyEnforcement(t *testing.T) {
 		WithServerVersion("test"),
 	)
 	require.NoError(t, err)
+	srv.cfgReloader = nil
 	defer srv.Close()
 
 	tmpDir := t.TempDir()
@@ -345,6 +346,7 @@ func TestMCP_EnsureProvider_EnforcesResolvedCatalogPolicyBeforeSpawnAndAcrossRel
 			WithServerVersion("test"),
 		)...)
 		require.NoError(t, err)
+		srv.cfgReloader = nil
 		defer srv.Close()
 		srv.resolvePlugins = pinnedResolver("untrusted", "1.0.0")
 
@@ -447,6 +449,7 @@ func TestMCP_EnsureProvider_EnforcesResolvedCatalogPolicyBeforeSpawnAndAcrossRel
 			WithServerVersion("test"),
 		)
 		require.NoError(t, err)
+		srv.cfgReloader = nil
 		defer srv.Close()
 
 		tmpDir := t.TempDir()
@@ -609,6 +612,7 @@ spec:
 			WithServerVersion("test"),
 		)
 		require.NoError(t, err)
+		listSrv.cfgReloader = nil
 		defer listSrv.Close()
 		listSrv.descriptorCache = descCache
 
