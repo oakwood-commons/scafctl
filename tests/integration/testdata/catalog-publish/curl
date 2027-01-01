@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+out_file=""
+hdr_file=""
+write_fmt=""
+url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) out_file="$2"; shift 2 ;;
+    -D) hdr_file="$2"; shift 2 ;;
+    -w) write_fmt="$2"; shift 2 ;;
+    -u|-H|-X|--data-binary) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+
+if [[ "$url" == *"service=ghcr.io"* ]]; then
+  exit 0
+fi
+
+if [[ "$url" == *"/token?scope=repository:"* ]]; then
+  sol="${url##*/solutions/}"
+  sol="${sol%%:*}"
+  code="200"
+  body='{"token":"test-token"}'
+  [ -f "${MOCK_STATE_DIR}/${sol}.token_code" ] && code="$(cat "${MOCK_STATE_DIR}/${sol}.token_code")"
+  [ -f "${MOCK_STATE_DIR}/${sol}.token_body" ] && body="$(cat "${MOCK_STATE_DIR}/${sol}.token_body")"
+  if [ -n "$out_file" ]; then printf '%s\n' "$body" > "$out_file"; fi
+  if [ -n "$write_fmt" ]; then printf '%s' "$code"; fi
+  exit 0
+fi
+
+if [[ "$url" == *"/manifests/latest" ]]; then
+  sol="${url%/manifests/latest}"
+  sol="${sol##*/solutions/}"
+  code="404"
+  body='{"errors":[{"code":"MANIFEST_UNKNOWN"}]}'
+  [ -f "${MOCK_STATE_DIR}/${sol}.latest_code" ] && code="$(cat "${MOCK_STATE_DIR}/${sol}.latest_code")"
+  [ -f "${MOCK_STATE_DIR}/${sol}.latest_body" ] && body="$(cat "${MOCK_STATE_DIR}/${sol}.latest_body")"
+  if [ -n "$out_file" ]; then printf '%s\n' "$body" > "$out_file"; fi
+  if [ -n "$hdr_file" ]; then
+    if [ -f "${MOCK_STATE_DIR}/${sol}.latest_digest" ]; then
+      printf 'HTTP/2 %s\r\ndocker-content-digest: %s\r\n\r\n' "$code" "$(cat "${MOCK_STATE_DIR}/${sol}.latest_digest")" > "$hdr_file"
+    else
+      printf 'HTTP/2 %s\r\n\r\n' "$code" > "$hdr_file"
+    fi
+  fi
+  if [ -n "$write_fmt" ]; then printf '%s' "$code"; fi
+  exit 0
+fi
+
+echo "unexpected curl url: $url" >&2
+exit 1

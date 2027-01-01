@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+printf 'cosign %s\n' "$*" >> "${MOCK_STATE_DIR}/calls.log"
+sub="${1:-}"
+image_ref="${!#}"
+sol="${image_ref##*/solutions/}"
+sol="${sol%@*}"
+digest="${image_ref##*@}"
+
+case "$sub" in
+  verify)
+    if [ -f "${MOCK_STATE_DIR}/${sol}.unsigned" ]; then
+      exit 1
+    fi
+    if [ -f "${MOCK_STATE_DIR}/${sol}.unsigned_digest" ] && grep -Fxq "$digest" "${MOCK_STATE_DIR}/${sol}.unsigned_digest"; then
+      exit 1
+    fi
+    exit 0
+    ;;
+  tree)
+    if [ -f "${MOCK_STATE_DIR}/${sol}.tree_fail" ]; then
+      exit 1
+    fi
+    if [ -f "${MOCK_STATE_DIR}/${sol}.tree_output" ]; then
+      cat "${MOCK_STATE_DIR}/${sol}.tree_output"
+    fi
+    exit 0
+    ;;
+  *)
+    echo "unexpected cosign command: $*" >&2
+    exit 1
+    ;;
+esac

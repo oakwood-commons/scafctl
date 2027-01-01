@@ -70,25 +70,38 @@ locally and in CI via `scafctl run action <name>`.
     `scafctl run action generate-index`, then uploads `dist/index.html` to the
     GitHub release
   - `benchmark` (`needs: [release]`): compares release benchmarks against the
-    previous release tag using `benchstat`
-  - `publish-tutorials` (`needs: [release]`) and `sign-tutorials`
-    (`needs: [publish-tutorials]`): package `examples/solutions/tutorials`, push
-    to `ghcr.io/oakwood-commons/solutions/scafctl-tutorials`, and sign via
-    `oakwood-commons/scafctl/.github/workflows/sign-plugin.yml@sign-plugin/v1`
+    previous release tag using `benchstat`. CLI releases do not publish catalog
+    solutions; catalog solutions are published independently when their files
+    change via `publish-tutorials.yml`.
 
-### 3. **`publish-tutorials.yml`** -- Tutorials Catalog Solution Publishing
+### 3. **`publish-tutorials.yml`** -- Publish Catalog Solutions
 
-- **Triggers**: Pushes to `main` touching `examples/solutions/tutorials/**` or
-  `.github/workflows/publish-tutorials.yml`, plus `workflow_dispatch` (optional
-  `version` override)
+- **Triggers**: Pull requests to `main` or `develop` and pushes to `main`
+  touching `examples/solutions/hello-world/**`, `examples/solutions/tutorials/**`,
+  `examples/solutions/catalog/**`, or `.github/workflows/publish-tutorials.yml`,
+  plus `workflow_dispatch` (optional `solution`, `version`, and boolean `force`
+  inputs)
 - **Jobs**:
-  - `publish`: builds `scafctl`, runs `validate --strict` and `test` on
-    `examples/solutions/tutorials/solution.yaml`, packages and pushes
-    `scafctl-tutorials` + SPDX SBOM referrer to `ghcr.io/oakwood-commons/solutions/scafctl-tutorials`
+  - `validate` (`pull_request`): builds `scafctl` and runs
+    `plugins install --if-missing`, `validate --strict`, and `test` for every
+    solution listed in `examples/solutions/catalog/catalog-manifest.txt`
+  - `publish` (`push` or `workflow_dispatch` on `oakwood-commons`): inspects
+    each solution's `:latest` manifest (`org.opencontainers.image.version` and
+    `dev.scafctl.build.commit`) and highest published stable version in GHCR,
+    skips unchanged solutions whose `:latest` digest has a valid Cosign
+    signature (re-queuing unsigned digests for `sign` without repackaging, and
+    exiting `0` cleanly when all solutions are up to date and signed), and for
+    new or changed solutions runs `plugins install --if-missing`,
+    `validate --strict`, and `test`, computes the next stable semver version
+    (using `metadata.version` when higher than the published stable baseline,
+    otherwise auto-incrementing the patch version without colliding with
+    existing tags; `workflow_dispatch` `version` overrides push with `--force`
+    and omit `--latest` for prereleases or versions below the published stable
+    baseline), packages, and pushes with `--latest` plus SPDX SBOM referrer
   - `sign` (`needs: [publish]`): calls
     `oakwood-commons/scafctl/.github/workflows/sign-plugin.yml@sign-plugin/v1`
-    to sign the solution artifact and attached SBOM referrers with keyless
-    Cosign OIDC
+    to sign each published solution artifact and attached SBOM referrers with
+    keyless Cosign OIDC
 
 ### 4. **`codeql.yml`** -- CodeQL Static Analysis
 
