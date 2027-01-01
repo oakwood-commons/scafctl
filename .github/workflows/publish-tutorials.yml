@@ -1,6 +1,15 @@
 name: Publish Catalog Solutions
 
 on:
+  pull_request:
+    branches:
+      - main
+      - develop
+    paths:
+      - "examples/solutions/hello-world/**"
+      - "examples/solutions/tutorials/**"
+      - "examples/solutions/catalog/**"
+      - ".github/workflows/publish-tutorials.yml"
   push:
     branches:
       - main
@@ -16,9 +25,14 @@ on:
         required: false
         type: string
       version:
-        description: Optional semver override (defaults to metadata.version in solution.yaml)
+        description: Optional semver override (defaults to metadata.version or next patch version)
         required: false
         type: string
+      force:
+        description: Republish even when solution files are unchanged since :latest
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,9 +41,101 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
+  validate:
+    name: Validate and Test Catalog Solutions
+    if: github.event_name == 'pull_request'
+    concurrency:
+      group: ${{ github.workflow }}-validate-${{ github.ref }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: "go.mod"
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            e2e/go.sum
+
+      - name: Build scafctl
+        run: CGO_ENABLED=0 GOWORK=off go build -trimpath -o "${RUNNER_TEMP}/scafctl" ./cmd/scafctl/scafctl.go
+
+      - name: Validate and test catalog solutions
+        env:
+          MANIFEST_FILE: examples/solutions/catalog/catalog-manifest.txt
+        run: |
+          set -euo pipefail
+          export XDG_CONFIG_HOME="${RUNNER_TEMP}/catalog-xdg-config"
+          export XDG_DATA_HOME="${RUNNER_TEMP}/catalog-xdg-data"
+          export XDG_CACHE_HOME="${RUNNER_TEMP}/catalog-xdg-cache"
+          export SCAFCTL_SECRET_KEY="$(openssl rand -base64 32)"
+          mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
+
+          if [ ! -f "$MANIFEST_FILE" ]; then
+            echo "::error::Catalog manifest not found: ${MANIFEST_FILE}"
+            exit 1
+          fi
+
+          STABLE_SEMVER_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
+          NAME_RE='^[a-z0-9][a-z0-9-]*$'
+          VALIDATED_COUNT=0
+
+          while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+            line="${raw_line%$'\r'}"
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%"${line##*[![:space:]]}"}"
+            case "$line" in
+              ""|\#*) continue ;;
+            esac
+
+            EXTRA=""
+            read -r SOL_NAME SOL_PATH EXTRA <<< "$line"
+            if [ -z "${SOL_NAME:-}" ] || [ -z "${SOL_PATH:-}" ] || [ -n "${EXTRA:-}" ]; then
+              echo "::error::Invalid manifest entry: ${line}"
+              exit 1
+            fi
+            if ! [[ "$SOL_NAME" =~ $NAME_RE ]]; then
+              echo "::error::Invalid catalog solution name in manifest: ${SOL_NAME}"
+              exit 1
+            fi
+            if [ ! -f "$SOL_PATH" ]; then
+              echo "::error::Catalog solution file not found: ${SOL_PATH}"
+              exit 1
+            fi
+
+            USAGE_JSON="$("${RUNNER_TEMP}/scafctl" get solution -f "$SOL_PATH" --usage -o json)"
+            META_NAME="$(printf '%s\n' "$USAGE_JSON" | jq -er '.name')"
+            META_VERSION="$(printf '%s\n' "$USAGE_JSON" | jq -er '.version')"
+            if [ "$META_NAME" != "$SOL_NAME" ]; then
+              echo "::error::Manifest name ${SOL_NAME} does not match metadata.name ${META_NAME} in ${SOL_PATH}"
+              exit 1
+            fi
+            if ! [[ "$META_VERSION" =~ $STABLE_SEMVER_RE ]]; then
+              echo "::error::Catalog solution ${SOL_NAME} metadata.version must be stable semver X.Y.Z, got ${META_VERSION}"
+              exit 1
+            fi
+
+            "${RUNNER_TEMP}/scafctl" plugins install --if-missing -f "$SOL_PATH"
+            "${RUNNER_TEMP}/scafctl" validate --strict -f "$SOL_PATH"
+            "${RUNNER_TEMP}/scafctl" test -f "$SOL_PATH"
+            VALIDATED_COUNT=$((VALIDATED_COUNT + 1))
+          done < "$MANIFEST_FILE"
+
+          if [ "$VALIDATED_COUNT" -eq 0 ]; then
+            echo "::error::No catalog solutions found in ${MANIFEST_FILE}"
+            exit 1
+          fi
+
   publish:
     name: Validate, Test, Package, and Push Catalog Solutions
-    if: github.repository_owner == 'oakwood-commons'
+    if: github.event_name != 'pull_request' && github.repository_owner == 'oakwood-commons'
     concurrency:
       group: catalog-publish-${{ github.repository_owner }}
       cancel-in-progress: false
@@ -61,6 +167,18 @@ jobs:
         # publishing job fetches declared plugins fresh over TLS.
         run: CGO_ENABLED=0 GOWORK=off go build -trimpath -o "${RUNNER_TEMP}/scafctl" ./cmd/scafctl/scafctl.go
 
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v2.6.3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Validate, test, package, and push catalog solutions
         id: push
         env:
@@ -69,9 +187,7 @@ jobs:
           REPO_OWNER: ${{ github.repository_owner }}
           INPUT_SOLUTION: ${{ inputs.solution }}
           INPUT_VERSION: ${{ inputs.version }}
-          EVENT_NAME: ${{ github.event_name }}
-          RUN_NUMBER: ${{ github.run_number }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
+          INPUT_FORCE: ${{ inputs.force }}
           MANIFEST_FILE: examples/solutions/catalog/catalog-manifest.txt
         run: |
           set -euo pipefail
@@ -86,26 +202,41 @@ jobs:
             exit 1
           fi
 
-          HIGHEST_TAG="$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)"
-          HIGHEST_VER="${HIGHEST_TAG#v}"
-          if [ -z "$HIGHEST_VER" ]; then
-            HIGHEST_VER="0.0.0"
-          fi
+          source .github/workflows/scripts/parse-referrers.sh
+
+          # Compare base MAJOR.MINOR.PATCH semver components in pure bash without GNU sort -V.
+          semver_gt() {
+            local a="${1%%-*}" b="${2%%-*}"
+            local a1 a2 a3 b1 b2 b3
+            IFS=. read -r a1 a2 a3 <<< "$a"
+            IFS=. read -r b1 b2 b3 <<< "$b"
+            a1=$((10#${a1:-0})); a2=$((10#${a2:-0})); a3=$((10#${a3:-0}))
+            b1=$((10#${b1:-0})); b2=$((10#${b2:-0})); b3=$((10#${b3:-0}))
+            if [ "$a1" -ne "$b1" ]; then [ "$a1" -gt "$b1" ]; return; fi
+            if [ "$a2" -ne "$b2" ]; then [ "$a2" -gt "$b2" ]; return; fi
+            [ "$a3" -gt "$b3" ]
+          }
 
           SEMVER_RE='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          STABLE_SEMVER_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
+          COMMIT_RE='^[0-9a-f]{7,40}$'
           NAME_RE='^[a-z0-9][a-z0-9-]*$'
+          MAX_PATCH_PROBES=50
 
           printf '%s\n' "$REGISTRY_TOKEN" | "${RUNNER_TEMP}/scafctl" catalog login ghcr.io --username "$REGISTRY_USER" --password-stdin
 
-          TARGET_SOLUTION="${INPUT_SOLUTION}"
-          if [ -z "$TARGET_SOLUTION" ] && [ -n "${INPUT_VERSION}" ]; then
+          TARGET_SOLUTION="${INPUT_SOLUTION:-}"
+          if [ -z "$TARGET_SOLUTION" ] && [ -n "${INPUT_VERSION:-}" ]; then
             TARGET_SOLUTION="scafctl-tutorials"
           fi
 
           IMAGE_REFS_FILE="${RUNNER_TEMP}/catalog-image-refs.json"
           IMAGE_REFS_JSON="[]"
           LAST_IMAGE_REF=""
+          TOTAL_ENTRIES=0
+          MATCHED_COUNT=0
           PUBLISHED_COUNT=0
+          QUEUED_SIGN_COUNT=0
           printf '%s\n' "$IMAGE_REFS_JSON" > "$IMAGE_REFS_FILE"
 
           while IFS= read -r raw_line || [ -n "$raw_line" ]; do
@@ -116,8 +247,9 @@ jobs:
               ""|\#*) continue ;;
             esac
 
-            read -r SOL_NAME SOL_PATH <<< "$line"
-            if [ -z "${SOL_NAME:-}" ] || [ -z "${SOL_PATH:-}" ]; then
+            EXTRA=""
+            read -r SOL_NAME SOL_PATH EXTRA <<< "$line"
+            if [ -z "${SOL_NAME:-}" ] || [ -z "${SOL_PATH:-}" ] || [ -n "${EXTRA:-}" ]; then
               echo "::error::Invalid manifest entry: ${line}"
               exit 1
             fi
@@ -129,16 +261,25 @@ jobs:
               echo "::error::Catalog solution file not found: ${SOL_PATH}"
               exit 1
             fi
+            TOTAL_ENTRIES=$((TOTAL_ENTRIES + 1))
             if [ -n "$TARGET_SOLUTION" ] && [ "$SOL_NAME" != "$TARGET_SOLUTION" ]; then
               continue
             fi
+            MATCHED_COUNT=$((MATCHED_COUNT + 1))
+            SOL_DIR="$(dirname "$SOL_PATH")"
 
-            "${RUNNER_TEMP}/scafctl" plugins install --if-missing -f "$SOL_PATH"
-            "${RUNNER_TEMP}/scafctl" validate --strict -f "$SOL_PATH"
-            "${RUNNER_TEMP}/scafctl" test -f "$SOL_PATH"
-
-            TAG_LATEST=false
-            ALLOW_FORCE=false
+            USAGE_JSON="$("${RUNNER_TEMP}/scafctl" get solution -f "$SOL_PATH" --usage -o json)"
+            META_NAME="$(printf '%s\n' "$USAGE_JSON" | jq -er '.name')"
+            META_VERSION="$(printf '%s\n' "$USAGE_JSON" | jq -er '.version')"
+            if [ "$META_NAME" != "$SOL_NAME" ]; then
+              echo "::error::Manifest name ${SOL_NAME} does not match metadata.name ${META_NAME} in ${SOL_PATH}"
+              exit 1
+            fi
+            if ! [[ "$META_VERSION" =~ $SEMVER_RE ]]; then
+              echo "::error::Invalid ${SOL_NAME} solution metadata.version: ${META_VERSION}"
+              exit 1
+            fi
+            META_BASE="${META_VERSION%%-*}"
 
             # Verify registry credentials first so GHCR 403 DENIED on missing packages is distinguished from auth failure.
             curl -fsSL -u "${REGISTRY_USER}:${REGISTRY_TOKEN}" "https://ghcr.io/token?service=ghcr.io" >/dev/null
@@ -146,30 +287,35 @@ jobs:
             TOKEN_CODE="$(curl -sS -o "$TOKEN_BODY" -w '%{http_code}' -u "${REGISTRY_USER}:${REGISTRY_TOKEN}" \
               "https://ghcr.io/token?scope=repository:${REPO_OWNER}/solutions/${SOL_NAME}:pull,push")"
             GHCR_TOKEN=""
+            LATEST_HTTP_CODE=""
             LITERAL_LATEST_DIGEST=""
             PUBLISHED_LATEST_VER=""
+            PUBLISHED_COMMIT=""
+            PUBLISHED_DIRTY=""
             if [ "$TOKEN_CODE" = "200" ]; then
               GHCR_TOKEN="$(jq -er '.token' "$TOKEN_BODY")"
               LATEST_HDR="${RUNNER_TEMP}/latest-${SOL_NAME}.hdr"
               LATEST_BODY="${RUNNER_TEMP}/latest-${SOL_NAME}.json"
-              LATEST_CODE="$(curl -sS -D "$LATEST_HDR" -o "$LATEST_BODY" -w '%{http_code}' \
+              LATEST_HTTP_CODE="$(curl -sS -D "$LATEST_HDR" -o "$LATEST_BODY" -w '%{http_code}' \
                 -H "Authorization: Bearer ${GHCR_TOKEN}" \
                 -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json" \
                 "https://ghcr.io/v2/${REPO_OWNER}/solutions/${SOL_NAME}/manifests/latest")"
-              if [ "$LATEST_CODE" = "200" ]; then
+              if [ "$LATEST_HTTP_CODE" = "200" ]; then
                 LITERAL_LATEST_DIGEST="$(grep -i '^docker-content-digest:' "$LATEST_HDR" | tail -n1 | sed 's/^[^:]*:[[:space:]]*//; s/\r$//' || true)"
                 if [ -z "$LITERAL_LATEST_DIGEST" ]; then
-                  LITERAL_LATEST_DIGEST="sha256:$(sha256sum "$LATEST_BODY" | awk '{print $1}')"
+                  LITERAL_LATEST_DIGEST="sha256:$(openssl dgst -sha256 "$LATEST_BODY" | awk '{print $NF}')"
                 fi
                 PUBLISHED_LATEST_VER="$(jq -er '.annotations["org.opencontainers.image.version"] // (.manifests[0].annotations["org.opencontainers.image.version"] // "")' "$LATEST_BODY")"
                 if [ -z "$PUBLISHED_LATEST_VER" ] || ! [[ "$PUBLISHED_LATEST_VER" =~ $SEMVER_RE ]]; then
                   echo "::error::Missing or invalid org.opencontainers.image.version in :latest manifest for ${SOL_NAME}: ${PUBLISHED_LATEST_VER}"
                   exit 1
                 fi
-              elif [ "$LATEST_CODE" = "404" ] || { [ "$LATEST_CODE" = "403" ] && grep -qi 'DENIED' "$LATEST_BODY"; }; then
+                PUBLISHED_COMMIT="$(jq -r '.annotations["dev.scafctl.build.commit"] // (.manifests[0].annotations["dev.scafctl.build.commit"] // "")' "$LATEST_BODY")"
+                PUBLISHED_DIRTY="$(jq -r '.annotations["dev.scafctl.build.dirty"] // (.manifests[0].annotations["dev.scafctl.build.dirty"] // "")' "$LATEST_BODY")"
+              elif [ "$LATEST_HTTP_CODE" = "404" ] || { [ "$LATEST_HTTP_CODE" = "403" ] && grep -qi 'DENIED' "$LATEST_BODY"; }; then
                 PUBLISHED_LATEST_VER="0.0.0"
               else
-                echo "::error::Failed to inspect literal :latest alias for ${SOL_NAME} (HTTP ${LATEST_CODE})"
+                echo "::error::Failed to inspect literal :latest alias for ${SOL_NAME} (HTTP ${LATEST_HTTP_CODE})"
                 exit 1
               fi
             elif [ "$TOKEN_CODE" = "403" ] && grep -qi 'DENIED' "$TOKEN_BODY"; then
@@ -180,88 +326,134 @@ jobs:
             fi
 
             # Ignore prerelease :latest entries when establishing the stable baseline.
-            STABLE_LATEST_VER="$PUBLISHED_LATEST_VER"
-            if [[ "$PUBLISHED_LATEST_VER" == *-* ]]; then
-              STABLE_LATEST_VER="0.0.0"
+            STABLE_LATEST_VER="0.0.0"
+            if [[ "$PUBLISHED_LATEST_VER" =~ $STABLE_SEMVER_RE ]]; then
+              STABLE_LATEST_VER="$PUBLISHED_LATEST_VER"
             fi
 
-            if [ "$SOL_NAME" = "scafctl-tutorials" ]; then
-              REF_VER="$(printf '%s\n%s\n' "$HIGHEST_VER" "$STABLE_LATEST_VER" | sort -V | tail -n1)"
-            else
-              REF_VER="$STABLE_LATEST_VER"
+            HIGHEST_PUBLISHED_STABLE="0.0.0"
+            INSPECT_LATEST_EXIT=0
+            INSPECT_LATEST_ERR="${RUNNER_TEMP}/inspect-${SOL_NAME}-stable.err"
+            INSPECT_LATEST_JSON="$("${RUNNER_TEMP}/scafctl" catalog inspect "ghcr.io/${REPO_OWNER}/solutions/${SOL_NAME}" -o json 2>"$INSPECT_LATEST_ERR")" || INSPECT_LATEST_EXIT=$?
+            if [ "$INSPECT_LATEST_EXIT" -eq 0 ]; then
+              INSPECT_VER="$(printf '%s\n' "$INSPECT_LATEST_JSON" | jq -r '.version // ""')"
+              # RemoteCatalog.Resolve falls back to prereleases when no stable tag exists; accept stable X.Y.Z only.
+              if [[ "$INSPECT_VER" =~ $STABLE_SEMVER_RE ]]; then
+                HIGHEST_PUBLISHED_STABLE="$INSPECT_VER"
+              fi
+            elif [ "$INSPECT_LATEST_EXIT" -ne 4 ]; then
+              INSPECT_ERR_MSG="$(cat "$INSPECT_LATEST_ERR" 2>/dev/null || true)"
+              echo "::error::Failed to inspect ${SOL_NAME} remote tags (exit ${INSPECT_LATEST_EXIT}): ${INSPECT_ERR_MSG}"
+              exit 1
             fi
 
-            if [ -n "${INPUT_VERSION}" ]; then
+            BASE_STABLE="$STABLE_LATEST_VER"
+            if semver_gt "$HIGHEST_PUBLISHED_STABLE" "$BASE_STABLE"; then
+              BASE_STABLE="$HIGHEST_PUBLISHED_STABLE"
+            fi
+
+            if [ -z "${INPUT_VERSION:-}" ] && [ "${INPUT_FORCE:-false}" != "true" ]; then
+              if [ "$LATEST_HTTP_CODE" = "200" ] && [ "$STABLE_LATEST_VER" != "0.0.0" ] && [ "$PUBLISHED_DIRTY" != "true" ] && ! semver_gt "$META_BASE" "$PUBLISHED_LATEST_VER" && [[ "$PUBLISHED_COMMIT" =~ $COMMIT_RE ]]; then
+                RESOLVED_COMMIT="$(git rev-parse --verify --quiet "${PUBLISHED_COMMIT}^{commit}" 2>/dev/null || true)"
+                if [ -n "$RESOLVED_COMMIT" ] && git merge-base --is-ancestor "$RESOLVED_COMMIT" HEAD 2>/dev/null; then
+                  DIFF_EXIT=0
+                  git diff --quiet "${RESOLVED_COMMIT}..HEAD" -- "$SOL_DIR" || DIFF_EXIT=$?
+                  if [ "$DIFF_EXIT" -eq 0 ]; then
+                    EXISTING_IMAGE_REF="ghcr.io/${REPO_OWNER}/solutions/${SOL_NAME}@${LITERAL_LATEST_DIGEST}"
+                    SIGNATURES_VALID=false
+                    if [ -n "$LITERAL_LATEST_DIGEST" ] && cosign verify \
+                      --certificate-identity-regexp='^https://github\.com/oakwood-commons/scafctl/\.github/workflows/sign-plugin\.yml@refs/tags/sign-plugin/v[0-9]+$' \
+                      --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+                      "$EXISTING_IMAGE_REF" >/dev/null 2>&1; then
+                      # Match sign-plugin.yml@sign-plugin/v1 referrer discovery (cosign tree only);
+                      # OCI 1.1 Subject SBOM referrers are not signed by sign-plugin/v1, so
+                      # verifying /v2/.../referrers/ here would re-queue unchanged digests on every run.
+                      if TREE_OUTPUT="$(cosign tree "$EXISTING_IMAGE_REF" 2>/dev/null)"; then
+                        SIGNATURES_VALID=true
+                        REFERRER_DIGESTS="$(parse_referrers "$TREE_OUTPUT" "$LITERAL_LATEST_DIGEST")"
+                        for REF_DIGEST in $REFERRER_DIGESTS; do
+                          if ! cosign verify \
+                            --certificate-identity-regexp='^https://github\.com/oakwood-commons/scafctl/\.github/workflows/sign-plugin\.yml@refs/tags/sign-plugin/v[0-9]+$' \
+                            --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+                            "ghcr.io/${REPO_OWNER}/solutions/${SOL_NAME}@${REF_DIGEST}" >/dev/null 2>&1; then
+                            SIGNATURES_VALID=false
+                            break
+                          fi
+                        done
+                      fi
+                    fi
+                    if [ "$SIGNATURES_VALID" = true ]; then
+                      echo "Skipping ${SOL_NAME}: unchanged since ${PUBLISHED_LATEST_VER} (${PUBLISHED_COMMIT})"
+                      continue
+                    fi
+                    echo "Re-queuing ${SOL_NAME}: unchanged since ${PUBLISHED_LATEST_VER} (${PUBLISHED_COMMIT}) but ${LITERAL_LATEST_DIGEST} lacks a valid signature"
+                    IMAGE_REFS_JSON="$(jq -cn --argjson arr "$IMAGE_REFS_JSON" --arg ref "$EXISTING_IMAGE_REF" '$arr + [$ref]')"
+                    LAST_IMAGE_REF="$EXISTING_IMAGE_REF"
+                    QUEUED_SIGN_COUNT=$((QUEUED_SIGN_COUNT + 1))
+                    printf '%s\n' "$IMAGE_REFS_JSON" > "$IMAGE_REFS_FILE"
+                    continue
+                  elif [ "$DIFF_EXIT" -ne 1 ]; then
+                    echo "::error::Failed to diff ${SOL_DIR} against ${RESOLVED_COMMIT} (exit ${DIFF_EXIT})"
+                    exit 1
+                  fi
+                fi
+              fi
+            fi
+
+            "${RUNNER_TEMP}/scafctl" plugins install --if-missing -f "$SOL_PATH"
+            "${RUNNER_TEMP}/scafctl" validate --strict -f "$SOL_PATH"
+            "${RUNNER_TEMP}/scafctl" test -f "$SOL_PATH"
+
+            TAG_LATEST=false
+            ALLOW_FORCE=false
+            if [ -n "${INPUT_VERSION:-}" ]; then
               VERSION="${INPUT_VERSION#v}"
               if ! [[ "$VERSION" =~ $SEMVER_RE ]]; then
                 echo "::error::Invalid ${SOL_NAME} solution version override: ${INPUT_VERSION}"
                 exit 1
               fi
               ALLOW_FORCE=true
-              if [[ "$VERSION" != *-* ]] && [ "$(printf '%s\n%s\n' "$REF_VER" "$VERSION" | sort -V | tail -n1)" = "$VERSION" ]; then
+              if [[ "$VERSION" =~ $STABLE_SEMVER_RE ]] && ! semver_gt "$BASE_STABLE" "$VERSION"; then
                 TAG_LATEST=true
               fi
             else
-              META_VERSION="$("${RUNNER_TEMP}/scafctl" get solution -f "$SOL_PATH" --usage -o json | jq -er '.version')"
-              if ! [[ "$META_VERSION" =~ $SEMVER_RE ]]; then
-                echo "::error::Invalid ${SOL_NAME} solution metadata.version: ${META_VERSION}"
-                exit 1
-              fi
-
-              META_BASE="${META_VERSION%%-*}"
-              BASE_VER="$(printf '%s\n%s\n' "$REF_VER" "$META_BASE" | sort -V | tail -n1)"
-
-              INSPECT_FLAGS=()
-              if [[ "$META_VERSION" == *-* ]]; then
-                INSPECT_FLAGS+=(--pre-release)
-              fi
-
-              META_EXISTS=false
-              META_DIGEST=""
-              META_EXIT=0
-              META_ERR_FILE="${RUNNER_TEMP}/inspect-${SOL_NAME}-meta.err"
-              META_JSON="$("${RUNNER_TEMP}/scafctl" catalog inspect "ghcr.io/${REPO_OWNER}/solutions/${SOL_NAME}:${META_VERSION}" "${INSPECT_FLAGS[@]}" -o json 2>"$META_ERR_FILE")" || META_EXIT=$?
-              if [ "$META_EXIT" -eq 0 ]; then
-                META_EXISTS=true
-                META_DIGEST="$(printf '%s\n' "$META_JSON" | jq -er '.digest // ""')"
-              elif [ "$META_EXIT" -ne 4 ]; then
-                META_ERR="$(cat "$META_ERR_FILE" 2>/dev/null || true)"
-                echo "::error::Failed to inspect ${SOL_NAME}:${META_VERSION} (exit ${META_EXIT}): ${META_ERR}"
-                exit 1
-              fi
-
-              IS_NEWER=false
-              if [ "$REF_VER" = "0.0.0" ] || { [ "$META_BASE" != "$REF_VER" ] && [ "$(printf '%s\n%s\n' "$REF_VER" "$META_BASE" | sort -V | tail -n1)" = "$META_BASE" ]; }; then
-                IS_NEWER=true
-              fi
-
-              if [ "$META_EXISTS" = true ] && [ "$IS_NEWER" = true ] && [[ "$META_VERSION" != *-* ]] && [ "$LITERAL_LATEST_DIGEST" != "$META_DIGEST" ]; then
-                if [ -z "$META_DIGEST" ]; then
-                  echo "::error::Missing digest for published ${SOL_NAME}:${META_VERSION}"
-                  exit 1
-                fi
-                HDR_FILE="${RUNNER_TEMP}/manifest-${SOL_NAME}.hdr"
-                BODY_FILE="${RUNNER_TEMP}/manifest-${SOL_NAME}.json"
-                curl -fsSL -D "$HDR_FILE" -H "Authorization: Bearer ${GHCR_TOKEN}" \
-                  -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json" \
-                  -o "$BODY_FILE" \
-                  "https://ghcr.io/v2/${REPO_OWNER}/solutions/${SOL_NAME}/manifests/${META_DIGEST}"
-                CONTENT_TYPE="$(grep -i '^content-type:' "$HDR_FILE" | tail -n1 | sed 's/^[^:]*:[[:space:]]*//; s/\r$//')"
-                curl -fsSL -X PUT -H "Authorization: Bearer ${GHCR_TOKEN}" -H "Content-Type: ${CONTENT_TYPE}" --data-binary @"$BODY_FILE" \
-                  "https://ghcr.io/v2/${REPO_OWNER}/solutions/${SOL_NAME}/manifests/latest" >/dev/null
-                IMAGE_REF="ghcr.io/${REPO_OWNER}/solutions/${SOL_NAME}@${META_DIGEST}"
-                IMAGE_REFS_JSON="$(jq -cn --argjson arr "$IMAGE_REFS_JSON" --arg ref "$IMAGE_REF" '$arr + [$ref]')"
-                LAST_IMAGE_REF="$IMAGE_REF"
-                PUBLISHED_COUNT=$((PUBLISHED_COUNT + 1))
-                printf '%s\n' "$IMAGE_REFS_JSON" > "$IMAGE_REFS_FILE"
-                continue
-              elif [ "$META_EXISTS" = false ] && [ "$IS_NEWER" = true ]; then
-                VERSION="$META_VERSION"
-                if [[ "$VERSION" != *-* ]]; then
-                  TAG_LATEST=true
+              TAG_LATEST=true
+              if [ "$BASE_STABLE" = "0.0.0" ] || semver_gt "$META_BASE" "$BASE_STABLE"; then
+                IFS=. read -r MAJ MIN PAT <<< "$META_BASE"
+                if [[ "$META_VERSION" =~ $STABLE_SEMVER_RE ]]; then
+                  CANDIDATE_VER="$META_VERSION"
+                else
+                  CANDIDATE_VER="$META_BASE"
                 fi
               else
-                VERSION="${BASE_VER}-main.${RUN_NUMBER}.${RUN_ATTEMPT}"
+                IFS=. read -r MAJ MIN PAT <<< "$BASE_STABLE"
+                PAT=$((10#$PAT + 1))
+                CANDIDATE_VER="${MAJ}.${MIN}.${PAT}"
+              fi
+
+              VERSION=""
+              PROBE_COUNT=0
+              while [ "$PROBE_COUNT" -lt "$MAX_PATCH_PROBES" ]; do
+                PROBE_COUNT=$((PROBE_COUNT + 1))
+                PROBE_EXIT=0
+                PROBE_ERR="${RUNNER_TEMP}/inspect-${SOL_NAME}-probe.err"
+                "${RUNNER_TEMP}/scafctl" catalog inspect "ghcr.io/${REPO_OWNER}/solutions/${SOL_NAME}:${CANDIDATE_VER}" -o json >/dev/null 2>"$PROBE_ERR" || PROBE_EXIT=$?
+                if [ "$PROBE_EXIT" -eq 4 ]; then
+                  VERSION="$CANDIDATE_VER"
+                  break
+                elif [ "$PROBE_EXIT" -eq 0 ]; then
+                  PAT=$((10#$PAT + 1))
+                  CANDIDATE_VER="${MAJ}.${MIN}.${PAT}"
+                else
+                  PROBE_ERR_MSG="$(cat "$PROBE_ERR" 2>/dev/null || true)"
+                  echo "::error::Failed to inspect ${SOL_NAME}:${CANDIDATE_VER} (exit ${PROBE_EXIT}): ${PROBE_ERR_MSG}"
+                  exit 1
+                fi
+              done
+
+              if [ -z "$VERSION" ]; then
+                echo "::error::Could not find an unused stable version for ${SOL_NAME} after ${MAX_PATCH_PROBES} probes (last candidate: ${CANDIDATE_VER})"
+                exit 1
               fi
             fi
 
@@ -289,9 +481,18 @@ jobs:
             fi
           done < "$MANIFEST_FILE"
 
-          if [ "$PUBLISHED_COUNT" -eq 0 ]; then
-            echo "::error::No catalog solutions matched manifest filter (INPUT_SOLUTION=${INPUT_SOLUTION})"
+          if [ "$TOTAL_ENTRIES" -eq 0 ]; then
+            echo "::error::No catalog solutions found in ${MANIFEST_FILE}"
             exit 1
+          fi
+          if [ -n "$TARGET_SOLUTION" ] && [ "$MATCHED_COUNT" -eq 0 ]; then
+            echo "::error::No catalog solutions matched manifest filter (INPUT_SOLUTION=${INPUT_SOLUTION:-})"
+            exit 1
+          fi
+          if [ "$PUBLISHED_COUNT" -eq 0 ] && [ "$QUEUED_SIGN_COUNT" -eq 0 ]; then
+            echo "All catalog solutions are up to date -- nothing to publish."
+          elif [ "$PUBLISHED_COUNT" -eq 0 ]; then
+            echo "All catalog solutions are up to date (re-queued ${QUEUED_SIGN_COUNT} unsigned digest(s) for signing)."
           fi
 
       - name: Emit published image references
@@ -313,7 +514,7 @@ jobs:
   sign:
     name: Sign Catalog Solution OCI Artifact
     needs: [publish]
-    if: ${{ !cancelled() && github.repository_owner == 'oakwood-commons' && needs.publish.outputs.image-refs != '' && needs.publish.outputs.image-refs != '[]' }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.repository_owner == 'oakwood-commons' && needs.publish.outputs.image-refs != '' && needs.publish.outputs.image-refs != '[]' }}
     strategy:
       fail-fast: false
       matrix:

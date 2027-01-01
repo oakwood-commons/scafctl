@@ -5,9 +5,12 @@ package integration
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -155,6 +158,49 @@ func TestCatalogSolutionsManifestAndWorkflows(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal(publishBytes, &publishDoc))
 	assertWorkflowNoInlineExpressions(t, "publish-tutorials.yml", publishDoc)
 
+	publishPerms, ok := publishDoc["permissions"].(map[string]any)
+	require.True(t, ok, "publish-tutorials.yml must declare top-level permissions")
+	assert.Equal(t, map[string]any{"contents": "read"}, publishPerms)
+
+	publishOn, ok := publishDoc["on"].(map[string]any)
+	require.True(t, ok, "publish-tutorials.yml must define an on trigger map")
+
+	expectedPaths := []any{
+		"examples/solutions/hello-world/**",
+		"examples/solutions/tutorials/**",
+		"examples/solutions/catalog/**",
+		".github/workflows/publish-tutorials.yml",
+	}
+	prTrigger, ok := publishOn["pull_request"].(map[string]any)
+	require.True(t, ok, "publish-tutorials.yml must define on.pull_request")
+	assert.Equal(t, []any{"main", "develop"}, prTrigger["branches"])
+	assert.Equal(t, expectedPaths, prTrigger["paths"])
+
+	pushTrigger, ok := publishOn["push"].(map[string]any)
+	require.True(t, ok, "publish-tutorials.yml must define on.push")
+	assert.Equal(t, []any{"main"}, pushTrigger["branches"])
+	assert.Equal(t, expectedPaths, pushTrigger["paths"])
+
+	wfDispatch, ok := publishOn["workflow_dispatch"].(map[string]any)
+	require.True(t, ok, "publish-tutorials.yml must define on.workflow_dispatch")
+	dispatchInputs, ok := wfDispatch["inputs"].(map[string]any)
+	require.True(t, ok)
+	forceInput, ok := dispatchInputs["force"].(map[string]any)
+	require.True(t, ok, "publish-tutorials.yml workflow_dispatch.inputs must define force")
+	assert.Equal(t, "boolean", forceInput["type"])
+	assert.Equal(t, false, forceInput["default"])
+
+	publishJobs, ok := publishDoc["jobs"].(map[string]any)
+	require.True(t, ok, "publish-tutorials.yml must define jobs")
+	validateJob, ok := publishJobs["validate"].(map[string]any)
+	require.True(t, ok, "publish-tutorials.yml must define validate job")
+	assert.Equal(t, "github.event_name == 'pull_request'", validateJob["if"])
+
+	publishJob, ok := publishJobs["publish"].(map[string]any)
+	require.True(t, ok, "publish-tutorials.yml must define publish job")
+	assert.Equal(t, "github.event_name != 'pull_request' && github.repository_owner == 'oakwood-commons'", publishJob["if"])
+	require.Contains(t, publishJobs, "sign")
+
 	publishText := string(publishBytes)
 	for _, marker := range []string{
 		"examples/solutions/hello-world/**",
@@ -165,18 +211,34 @@ func TestCatalogSolutionsManifestAndWorkflows(t *testing.T) {
 		"validate --strict -f",
 		"test -f",
 		"manifests/latest",
+		"dev.scafctl.build.commit",
+		"dev.scafctl.build.dirty",
+		"cosign verify",
+		"git merge-base --is-ancestor",
+		"git diff --quiet",
+		"HIGHEST_PUBLISHED_STABLE",
+		`Skipping ${SOL_NAME}: unchanged since`,
+		`Re-queuing ${SOL_NAME}: unchanged since`,
+		"All catalog solutions are up to date -- nothing to publish.",
 		"fromJSON(needs.publish.outputs.image-refs)",
 		"id: publish-refs",
 		"if: always()",
 		"!cancelled()",
 		"sign-plugin.yml@sign-plugin/v1",
 		`TARGET_SOLUTION="scafctl-tutorials"`,
-		`if [ "$SOL_NAME" = "scafctl-tutorials" ]; then`,
 	} {
 		assert.Contains(t, publishText, marker)
 	}
-	assert.NotContains(t, publishText, `TARGET_SOLUTION="tutorials"`)
-	assert.NotContains(t, publishText, `if [ "$SOL_NAME" = "tutorials" ]; then`)
+	for _, forbidden := range []string{
+		`TARGET_SOLUTION="tutorials"`,
+		`if [ "$SOL_NAME" = "scafctl-tutorials" ]; then`,
+		`if [ "$SOL_NAME" = "tutorials" ]; then`,
+		"HIGHEST_VER",
+		"-main.",
+		"-release.",
+	} {
+		assert.NotContains(t, publishText, forbidden)
+	}
 
 	releasePath := filepath.Join(root, ".github", "workflows", "release.yml")
 	releaseBytes, err := os.ReadFile(releasePath) //nolint:gosec // reading workflow fixture
@@ -187,23 +249,19 @@ func TestCatalogSolutionsManifestAndWorkflows(t *testing.T) {
 
 	releaseJobs, ok := releaseDoc["jobs"].(map[string]any)
 	require.True(t, ok)
-	require.Contains(t, releaseJobs, "publish-tutorials")
-	require.Contains(t, releaseJobs, "sign-tutorials")
+	assert.NotContains(t, releaseJobs, "publish-tutorials")
+	assert.NotContains(t, releaseJobs, "sign-tutorials")
 
 	releaseText := string(releaseBytes)
-	for _, marker := range []string{
-		"examples/solutions/catalog/catalog-manifest.txt",
-		"plugins install --if-missing -f",
-		"fromJSON(needs.publish-tutorials.outputs.image-refs)",
-		"id: publish-refs",
-		"if: always()",
-		"!cancelled()",
-		"sign-plugin.yml@sign-plugin/v1",
-		`if [ "$SOL_NAME" = "scafctl-tutorials" ]; then`,
+	for _, forbidden := range []string{
+		"publish-tutorials",
+		"sign-tutorials",
+		"catalog-manifest.txt",
+		"-release.",
+		"-main.",
 	} {
-		assert.Contains(t, releaseText, marker)
+		assert.NotContains(t, releaseText, forbidden)
 	}
-	assert.NotContains(t, releaseText, `if [ "$SOL_NAME" = "tutorials" ]; then`)
 }
 
 func TestCatalogSolutionsValidateTestUsageAndPackage(t *testing.T) {
@@ -804,5 +862,753 @@ func TestCatalogSolutionsEndToEnd(t *testing.T) {
 			require.NoError(t, statErr)
 			assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 		}
+	})
+}
+
+func extractWorkflowStepRun(t *testing.T, wfDoc map[string]any, jobID, stepName, stepID string) string {
+	t.Helper()
+
+	jobs, ok := wfDoc["jobs"].(map[string]any)
+	require.True(t, ok)
+	jobMap, ok := jobs[jobID].(map[string]any)
+	require.True(t, ok, "missing job %s", jobID)
+	rawSteps, ok := jobMap["steps"].([]any)
+	require.True(t, ok, "missing steps in job %s", jobID)
+	for _, rawStep := range rawSteps {
+		stepMap, isMap := rawStep.(map[string]any)
+		require.True(t, isMap)
+		if stepID != "" && stepMap["id"] == stepID {
+			run, hasRun := stepMap["run"].(string)
+			require.True(t, hasRun, "step id %s missing run", stepID)
+			return run
+		}
+		if stepName != "" && stepMap["name"] == stepName {
+			run, hasRun := stepMap["run"].(string)
+			require.True(t, hasRun, "step %s missing run", stepName)
+			return run
+		}
+	}
+	require.FailNow(t, "workflow step not found", "job=%s name=%s id=%s", jobID, stepName, stepID)
+	return ""
+}
+
+func runGitFixtureCmd(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "git %v failed: %s", args, string(out))
+	return strings.TrimSpace(string(out))
+}
+
+type mockCatalogRegistryState struct {
+	TokenCode        string
+	TokenBody        string
+	LatestCode       string
+	LatestVersion    string
+	LatestCommit     string
+	LatestDirty      string
+	LatestDigest     string
+	Unsigned         bool
+	UnsignedDigest   string
+	TreeOutput       string
+	TreeFail         bool
+	RawLatestBody    string
+	InspectLatestRC  string
+	InspectLatestVer string
+	InspectTagFail   string
+	ForceLatestFalse bool
+	ExistingTags     []string
+}
+
+func TestCatalogSolutionsPublishWorkflowScript(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS == "windows" {
+		t.Skip("workflow bash script tests require a POSIX shell")
+	}
+	for _, tool := range []string{"bash", "git", "jq", "openssl"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not available on PATH: %v", tool, err)
+		}
+	}
+
+	root := findProjectRoot()
+	publishBytes, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "publish-tutorials.yml")) //nolint:gosec // reading workflow fixture
+	require.NoError(t, err)
+	var publishDoc map[string]any
+	require.NoError(t, yaml.Unmarshal(publishBytes, &publishDoc))
+
+	validateScript := extractWorkflowStepRun(t, publishDoc, "validate", "Validate and test catalog solutions", "")
+	pushScript := extractWorkflowStepRun(t, publishDoc, "publish", "", "push")
+	refsScript := extractWorkflowStepRun(t, publishDoc, "publish", "", "publish-refs")
+
+	type fixtureRepo struct {
+		repoDir    string
+		runnerTemp string
+		stateDir   string
+		binDir     string
+		firstSHA   string
+		secondSHA  string
+	}
+
+	setupFixture := func(t *testing.T, manifestContent string, solVersions map[string]string) fixtureRepo {
+		t.Helper()
+		base := t.TempDir()
+		repoDir := filepath.Join(base, "repo")
+		runnerTemp := filepath.Join(base, "runner-temp")
+		stateDir := filepath.Join(base, "state")
+		binDir := filepath.Join(base, "bin")
+		for _, dir := range []string{repoDir, runnerTemp, stateDir, binDir} {
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+		}
+
+		parseReferrersScript, readRefErr := os.ReadFile(filepath.Join(root, ".github", "workflows", "scripts", "parse-referrers.sh")) //nolint:gosec // reading workflow script fixture
+		require.NoError(t, readRefErr)
+		require.NoError(t, os.MkdirAll(filepath.Join(repoDir, ".github", "workflows", "scripts"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".github", "workflows", "scripts", "parse-referrers.sh"), parseReferrersScript, 0o600))
+
+		runGitFixtureCmd(t, repoDir, "init")
+		runGitFixtureCmd(t, repoDir, "config", "user.name", "Test User")
+		runGitFixtureCmd(t, repoDir, "config", "user.email", "test@example.com")
+
+		manifestRel := filepath.Join("examples", "solutions", "catalog", "catalog-manifest.txt")
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(repoDir, manifestRel)), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(repoDir, manifestRel), []byte(manifestContent), 0o600))
+
+		solPaths := map[string]string{
+			"hello-world":       filepath.Join("examples", "solutions", "hello-world", "solution.yaml"),
+			"scafctl-tutorials": filepath.Join("examples", "solutions", "tutorials", "solution.yaml"),
+		}
+		for name, rel := range solPaths {
+			ver := solVersions[name]
+			if ver == "" {
+				ver = "0.1.0"
+			}
+			abs := filepath.Join(repoDir, rel)
+			require.NoError(t, os.MkdirAll(filepath.Dir(abs), 0o700))
+			content := fmt.Sprintf("apiVersion: scafctl.io/v1\nkind: Solution\nmetadata:\n  name: %s\n  version: %s\n", name, ver)
+			require.NoError(t, os.WriteFile(abs, []byte(content), 0o600))
+		}
+
+		runGitFixtureCmd(t, repoDir, "add", ".")
+		runGitFixtureCmd(t, repoDir, "commit", "-m", "initial catalog solutions")
+		firstSHA := runGitFixtureCmd(t, repoDir, "rev-parse", "--short", "HEAD")
+
+		// Modify only scafctl-tutorials payload without bumping metadata.version.
+		tutReadme := filepath.Join(repoDir, "examples", "solutions", "tutorials", "README.md")
+		require.NoError(t, os.WriteFile(tutReadme, []byte("# Updated tutorial lab\n"), 0o600))
+		runGitFixtureCmd(t, repoDir, "add", ".")
+		runGitFixtureCmd(t, repoDir, "commit", "-m", "update tutorial lab")
+		secondSHA := runGitFixtureCmd(t, repoDir, "rev-parse", "--short", "HEAD")
+
+		stubDir := filepath.Join(root, "tests", "integration", "testdata", "catalog-publish")
+		require.NoError(t, os.Symlink(filepath.Join(stubDir, "curl"), filepath.Join(binDir, "curl")))
+		require.NoError(t, os.Symlink(filepath.Join(stubDir, "cosign"), filepath.Join(binDir, "cosign")))
+		require.NoError(t, os.Symlink(filepath.Join(stubDir, "scafctl"), filepath.Join(runnerTemp, "scafctl")))
+
+		return fixtureRepo{
+			repoDir:    repoDir,
+			runnerTemp: runnerTemp,
+			stateDir:   stateDir,
+			binDir:     binDir,
+			firstSHA:   firstSHA,
+			secondSHA:  secondSHA,
+		}
+	}
+
+	writeRegistryState := func(t *testing.T, stateDir, sol string, st mockCatalogRegistryState) {
+		t.Helper()
+		if st.TokenCode != "" {
+			require.NoError(t, os.WriteFile(filepath.Join(stateDir, sol+".token_code"), []byte(st.TokenCode), 0o600))
+		}
+		if st.TokenBody != "" {
+			require.NoError(t, os.WriteFile(filepath.Join(stateDir, sol+".token_body"), []byte(st.TokenBody), 0o600))
+		}
+		if st.LatestCode != "" {
+			require.NoError(t, os.WriteFile(filepath.Join(stateDir, sol+".latest_code"), []byte(st.LatestCode), 0o600))
+		}
+		if st.RawLatestBody != "" {
+			require.NoError(t, os.WriteFile(filepath.Join(stateDir, sol+".latest_body"), []byte(st.RawLatestBody), 0o600))
+		} else {
+			switch st.LatestCode {
+			case "200":
+				anns := map[string]string{
+					"org.opencontainers.image.version": st.LatestVersion,
+					"dev.scafctl.build.commit":         st.LatestCommit,
+				}
+				if st.LatestDirty != "" {
+					anns["dev.scafctl.build.dirty"] = st.LatestDirty
+				}
+				doc := map[string]any{"annotations": anns}
+				raw, encErr := json.Marshal(doc)
+				require.NoError(t, encErr)
+				require.NoError(t, os.WriteFile(filepath.Join(stateDir, sol+".latest_body"), raw, 0o600))
+			case "403":
+				require.NoError(t, os.WriteFile(filepath.Join(stateDir, sol+".latest_body"), []byte(`{"errors":[{"code":"DENIED"}]}`), 0o600))
+			}
+		}
+		if st.LatestDigest != "" {
+			require.NoError(t, os.WriteFile(filepath.Join(stateDir, sol+".latest_digest"), []byte(st.LatestDigest), 0o600))
+		}
+		if st.Unsigned {
+			require.NoError(t, os.WriteFile(filepath.Join(stateDir, sol+".unsigned"), []byte("1"), 0o600))
+		}
+		if st.UnsignedDigest != "" {
+			require.NoError(t, os.WriteFile(filepath.Join(stateDir, sol+".unsigned_digest"), []byte(st.UnsignedDigest+"\n"), 0o600))
+		}
+		if st.TreeOutput != "" {
+			require.NoError(t, os.WriteFile(filepath.Join(stateDir, sol+".tree_output"), []byte(st.TreeOutput), 0o600))
+		}
+		if st.TreeFail {
+			require.NoError(t, os.WriteFile(filepath.Join(stateDir, sol+".tree_fail"), []byte("1"), 0o600))
+		}
+		if st.InspectLatestRC != "" {
+			require.NoError(t, os.WriteFile(filepath.Join(stateDir, sol+".inspect_latest_rc"), []byte(st.InspectLatestRC), 0o600))
+		}
+		if st.InspectLatestVer != "" {
+			require.NoError(t, os.WriteFile(filepath.Join(stateDir, sol+".inspect_latest_ver"), []byte(st.InspectLatestVer), 0o600))
+		}
+		if st.InspectTagFail != "" {
+			require.NoError(t, os.WriteFile(filepath.Join(stateDir, sol+".inspect_tag_fail"), []byte(st.InspectTagFail), 0o600))
+		}
+		if st.ForceLatestFalse {
+			require.NoError(t, os.WriteFile(filepath.Join(stateDir, sol+".force_latest_false"), []byte("1"), 0o600))
+		}
+		if len(st.ExistingTags) > 0 {
+			require.NoError(t, os.WriteFile(filepath.Join(stateDir, sol+".existing_tags"), []byte(strings.Join(st.ExistingTags, "\n")+"\n"), 0o600))
+		}
+	}
+
+	runWorkflowBash := func(t *testing.T, fx fixtureRepo, script string, extraEnv map[string]string) (string, string, int) {
+		t.Helper()
+		ghOut := filepath.Join(fx.runnerTemp, "github-output.txt")
+		require.NoError(t, os.WriteFile(ghOut, nil, 0o600))
+		env := mergeSubprocessEnv(os.Environ(), map[string]string{
+			"PATH":           fx.binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+			"RUNNER_TEMP":    fx.runnerTemp,
+			"MOCK_STATE_DIR": fx.stateDir,
+			"GITHUB_OUTPUT":  ghOut,
+			"MANIFEST_FILE":  "examples/solutions/catalog/catalog-manifest.txt",
+			"REGISTRY_USER":  "octocat",
+			"REGISTRY_TOKEN": "token",
+			"REPO_OWNER":     "oakwood-commons",
+			"INPUT_SOLUTION": "",
+			"INPUT_VERSION":  "",
+			"INPUT_FORCE":    "false",
+		}, false)
+		env = mergeSubprocessEnv(env, extraEnv, false)
+
+		cmd := exec.CommandContext(t.Context(), "bash", "-c", script) //nolint:gosec // executing workflow bash step in isolated test
+		cmd.Dir = fx.repoDir
+		cmd.Env = env
+		out, runErr := cmd.CombinedOutput()
+		rc := 0
+		if runErr != nil {
+			var exitErr *exec.ExitError
+			if errors.As(runErr, &exitErr) {
+				rc = exitErr.ExitCode()
+			} else {
+				rc = 1
+			}
+		}
+		ghBytes, readErr := os.ReadFile(ghOut) //nolint:gosec // reading temp GITHUB_OUTPUT fixture
+		require.NoError(t, readErr)
+		return string(out), string(ghBytes), rc
+	}
+
+	defaultManifest := "hello-world examples/solutions/hello-world/solution.yaml\nscafctl-tutorials examples/solutions/tutorials/solution.yaml\n"
+
+	t.Run("validate job checks all manifest entries and rejects invalid entries", func(t *testing.T) {
+		t.Parallel()
+		fx := setupFixture(t, defaultManifest, nil)
+		out, _, rc := runWorkflowBash(t, fx, validateScript, nil)
+		require.Equal(t, 0, rc, out)
+		calls, readErr := os.ReadFile(filepath.Join(fx.stateDir, "calls.log")) //nolint:gosec // test log
+		require.NoError(t, readErr)
+		assert.Contains(t, string(calls), "validate --strict -f examples/solutions/hello-world/solution.yaml")
+		assert.Contains(t, string(calls), "validate --strict -f examples/solutions/tutorials/solution.yaml")
+		assert.Contains(t, string(calls), "test -f examples/solutions/tutorials/solution.yaml")
+
+		badCases := []struct {
+			name     string
+			manifest string
+			versions map[string]string
+			solBody  string
+			wantErr  string
+		}{
+			{
+				name:     "extra token",
+				manifest: "hello-world examples/solutions/hello-world/solution.yaml extra-token\n",
+				wantErr:  "Invalid manifest entry",
+			},
+			{
+				name:     "invalid solution name",
+				manifest: "Bad_Name examples/solutions/hello-world/solution.yaml\n",
+				wantErr:  "Invalid catalog solution name",
+			},
+			{
+				name:     "missing solution file",
+				manifest: "hello-world examples/solutions/does-not-exist/solution.yaml\n",
+				wantErr:  "Catalog solution file not found",
+			},
+			{
+				name:     "prerelease metadata.version",
+				manifest: "hello-world examples/solutions/hello-world/solution.yaml\n",
+				versions: map[string]string{"hello-world": "0.1.0-rc.1"},
+				wantErr:  "must be stable semver X.Y.Z",
+			},
+			{
+				name:     "name mismatch",
+				manifest: "hello-world examples/solutions/tutorials/solution.yaml\n",
+				wantErr:  "does not match metadata.name",
+			},
+			{
+				name:     "empty manifest",
+				manifest: "# comments only\n\n",
+				wantErr:  "No catalog solutions found",
+			},
+		}
+		for _, bc := range badCases {
+			t.Run(bc.name, func(t *testing.T) {
+				t.Parallel()
+				badFx := setupFixture(t, bc.manifest, bc.versions)
+				badOut, _, badRC := runWorkflowBash(t, badFx, validateScript, nil)
+				assert.NotEqual(t, 0, badRC)
+				assert.Contains(t, badOut, bc.wantErr)
+			})
+		}
+	})
+
+	t.Run("skips unchanged solutions and exits 0 cleanly when nothing changed", func(t *testing.T) {
+		t.Parallel()
+		fx := setupFixture(t, defaultManifest, nil)
+		writeRegistryState(t, fx.stateDir, "hello-world", mockCatalogRegistryState{
+			LatestCode: "200", LatestVersion: "0.1.0", LatestCommit: fx.firstSHA,
+			InspectLatestRC: "0", InspectLatestVer: "0.1.0",
+		})
+		writeRegistryState(t, fx.stateDir, "scafctl-tutorials", mockCatalogRegistryState{
+			LatestCode: "200", LatestVersion: "0.1.0", LatestCommit: fx.secondSHA,
+			InspectLatestRC: "0", InspectLatestVer: "0.1.0",
+		})
+
+		out, _, rc := runWorkflowBash(t, fx, pushScript, nil)
+		require.Equal(t, 0, rc, out)
+		assert.Contains(t, out, fmt.Sprintf("Skipping hello-world: unchanged since 0.1.0 (%s)", fx.firstSHA))
+		assert.Contains(t, out, fmt.Sprintf("Skipping scafctl-tutorials: unchanged since 0.1.0 (%s)", fx.secondSHA))
+		assert.Contains(t, out, "All catalog solutions are up to date -- nothing to publish.")
+
+		calls, readErr := os.ReadFile(filepath.Join(fx.stateDir, "calls.log")) //nolint:gosec // test log
+		require.NoError(t, readErr)
+		assert.NotContains(t, string(calls), "package solution")
+		assert.NotContains(t, string(calls), "catalog push")
+
+		_, refsOut, refsRC := runWorkflowBash(t, fx, refsScript, nil)
+		require.Equal(t, 0, refsRC)
+		assert.Contains(t, refsOut, "image-refs=[]")
+	})
+
+	t.Run("re-queues unsigned unchanged :latest digest for signing without repackaging", func(t *testing.T) {
+		t.Parallel()
+		fx := setupFixture(t, defaultManifest, nil)
+		unsignedDigest := "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		writeRegistryState(t, fx.stateDir, "hello-world", mockCatalogRegistryState{
+			LatestCode: "200", LatestVersion: "0.1.0", LatestCommit: fx.firstSHA,
+			InspectLatestRC: "0", InspectLatestVer: "0.1.0",
+		})
+		writeRegistryState(t, fx.stateDir, "scafctl-tutorials", mockCatalogRegistryState{
+			LatestCode: "200", LatestVersion: "0.1.0", LatestCommit: fx.secondSHA,
+			LatestDigest: unsignedDigest, Unsigned: true,
+			InspectLatestRC: "0", InspectLatestVer: "0.1.0",
+		})
+
+		out, _, rc := runWorkflowBash(t, fx, pushScript, nil)
+		require.Equal(t, 0, rc, out)
+		assert.Contains(t, out, fmt.Sprintf("Skipping hello-world: unchanged since 0.1.0 (%s)", fx.firstSHA))
+		assert.Contains(t, out, fmt.Sprintf("Re-queuing scafctl-tutorials: unchanged since 0.1.0 (%s) but %s lacks a valid signature", fx.secondSHA, unsignedDigest))
+		assert.Contains(t, out, "All catalog solutions are up to date (re-queued 1 unsigned digest(s) for signing).")
+
+		calls, readErr := os.ReadFile(filepath.Join(fx.stateDir, "calls.log")) //nolint:gosec // test log
+		require.NoError(t, readErr)
+		assert.NotContains(t, string(calls), "package solution")
+		assert.NotContains(t, string(calls), "catalog push")
+
+		_, refsOut, refsRC := runWorkflowBash(t, fx, refsScript, nil)
+		require.Equal(t, 0, refsRC)
+		assert.Contains(t, refsOut, "ghcr.io/oakwood-commons/solutions/scafctl-tutorials@"+unsignedDigest)
+		assert.NotContains(t, refsOut, "hello-world@")
+	})
+
+	t.Run("re-queues unchanged :latest digest when SBOM referrer signature is missing or cosign tree fails", func(t *testing.T) {
+		t.Parallel()
+		fx := setupFixture(t, defaultManifest, nil)
+		primaryDigest := "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		sbomDigest := "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+		sigDigest := "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+		treeWithSBOM := fmt.Sprintf(
+			"Supply Chain Security Related artifacts: ghcr.io/oakwood-commons/solutions/scafctl-tutorials@%s\n"+
+				"├── 📦 SBOMs for an image tag\n"+
+				"   └── %s\n"+
+				"└── 🔐 Signatures for an image tag\n"+
+				"   └── %s\n",
+			primaryDigest, sbomDigest, sigDigest,
+		)
+		writeRegistryState(t, fx.stateDir, "hello-world", mockCatalogRegistryState{
+			LatestCode: "200", LatestVersion: "0.1.0", LatestCommit: fx.firstSHA,
+			LatestDigest: primaryDigest, TreeOutput: treeWithSBOM,
+			InspectLatestRC: "0", InspectLatestVer: "0.1.0",
+		})
+		writeRegistryState(t, fx.stateDir, "scafctl-tutorials", mockCatalogRegistryState{
+			LatestCode: "200", LatestVersion: "0.1.0", LatestCommit: fx.secondSHA,
+			LatestDigest: primaryDigest, TreeOutput: treeWithSBOM, UnsignedDigest: sbomDigest,
+			InspectLatestRC: "0", InspectLatestVer: "0.1.0",
+		})
+
+		out, _, rc := runWorkflowBash(t, fx, pushScript, nil)
+		require.Equal(t, 0, rc, out)
+		assert.Contains(t, out, fmt.Sprintf("Skipping hello-world: unchanged since 0.1.0 (%s)", fx.firstSHA))
+		assert.Contains(t, out, fmt.Sprintf("Re-queuing scafctl-tutorials: unchanged since 0.1.0 (%s) but %s lacks a valid signature", fx.secondSHA, primaryDigest))
+
+		calls, readErr := os.ReadFile(filepath.Join(fx.stateDir, "calls.log")) //nolint:gosec // test log
+		require.NoError(t, readErr)
+		assert.NotContains(t, string(calls), "package solution")
+		assert.NotContains(t, string(calls), "catalog push")
+		assert.Contains(t, string(calls), "cosign verify")
+		assert.Contains(t, string(calls), "@"+sbomDigest)
+		assert.NotContains(t, string(calls), "@"+sigDigest)
+
+		_, refsOut, refsRC := runWorkflowBash(t, fx, refsScript, nil)
+		require.Equal(t, 0, refsRC)
+		assert.Contains(t, refsOut, "ghcr.io/oakwood-commons/solutions/scafctl-tutorials@"+primaryDigest)
+		assert.NotContains(t, refsOut, "hello-world@")
+
+		fxTreeFail := setupFixture(t, "hello-world examples/solutions/hello-world/solution.yaml\n", nil)
+		writeRegistryState(t, fxTreeFail.stateDir, "hello-world", mockCatalogRegistryState{
+			LatestCode: "200", LatestVersion: "0.1.0", LatestCommit: fxTreeFail.secondSHA,
+			LatestDigest: primaryDigest, TreeFail: true,
+			InspectLatestRC: "0", InspectLatestVer: "0.1.0",
+		})
+		outTreeFail, _, rcTreeFail := runWorkflowBash(t, fxTreeFail, pushScript, nil)
+		require.Equal(t, 0, rcTreeFail, outTreeFail)
+		assert.Contains(t, outTreeFail, "Re-queuing hello-world:")
+	})
+
+	t.Run("publishes changed solution with auto-incremented patch skipping colliding tags", func(t *testing.T) {
+		t.Parallel()
+		fx := setupFixture(t, defaultManifest, nil)
+		writeRegistryState(t, fx.stateDir, "hello-world", mockCatalogRegistryState{
+			LatestCode: "200", LatestVersion: "0.1.0", LatestCommit: fx.secondSHA,
+			InspectLatestRC: "0", InspectLatestVer: "0.1.0",
+		})
+		writeRegistryState(t, fx.stateDir, "scafctl-tutorials", mockCatalogRegistryState{
+			LatestCode: "200", LatestVersion: "0.1.0", LatestCommit: fx.firstSHA,
+			InspectLatestRC: "0", InspectLatestVer: "0.1.0",
+			ExistingTags: []string{"0.1.0", "0.1.1"},
+		})
+
+		out, _, rc := runWorkflowBash(t, fx, pushScript, nil)
+		require.Equal(t, 0, rc, out)
+		assert.Contains(t, out, fmt.Sprintf("Skipping hello-world: unchanged since 0.1.0 (%s)", fx.secondSHA))
+
+		calls, readErr := os.ReadFile(filepath.Join(fx.stateDir, "calls.log")) //nolint:gosec // test log
+		require.NoError(t, readErr)
+		assert.Contains(t, string(calls), "package solution -f examples/solutions/tutorials/solution.yaml --version 0.1.2")
+		assert.Contains(t, string(calls), "catalog push scafctl-tutorials@0.1.2 --kind solution --origin built -c ghcr.io/oakwood-commons -o json --latest")
+		assert.NotContains(t, string(calls), "catalog push hello-world@")
+
+		_, refsOut, refsRC := runWorkflowBash(t, fx, refsScript, nil)
+		require.Equal(t, 0, refsRC)
+		assert.Contains(t, refsOut, "ghcr.io/oakwood-commons/solutions/scafctl-tutorials@sha256:")
+		assert.NotContains(t, refsOut, "hello-world@sha256:")
+	})
+
+	t.Run("publishes brand-new solutions on 404 or 403 DENIED at metadata.version", func(t *testing.T) {
+		t.Parallel()
+		fx := setupFixture(t, defaultManifest, map[string]string{
+			"hello-world":       "0.1.0",
+			"scafctl-tutorials": "0.2.0",
+		})
+		writeRegistryState(t, fx.stateDir, "hello-world", mockCatalogRegistryState{
+			LatestCode: "403", InspectLatestRC: "4",
+		})
+		writeRegistryState(t, fx.stateDir, "scafctl-tutorials", mockCatalogRegistryState{
+			TokenCode: "403", TokenBody: `{"errors":[{"code":"DENIED"}]}`, InspectLatestRC: "4",
+		})
+
+		out, _, rc := runWorkflowBash(t, fx, pushScript, nil)
+		require.Equal(t, 0, rc, out)
+		calls, readErr := os.ReadFile(filepath.Join(fx.stateDir, "calls.log")) //nolint:gosec // test log
+		require.NoError(t, readErr)
+		assert.Contains(t, string(calls), "catalog push hello-world@0.1.0 --kind solution --origin built -c ghcr.io/oakwood-commons -o json --latest")
+		assert.Contains(t, string(calls), "catalog push scafctl-tutorials@0.2.0 --kind solution --origin built -c ghcr.io/oakwood-commons -o json --latest")
+	})
+
+	t.Run("honors multi-digit metadata.version bumps above published stable", func(t *testing.T) {
+		t.Parallel()
+		fx := setupFixture(t, "scafctl-tutorials examples/solutions/tutorials/solution.yaml\n", map[string]string{
+			"scafctl-tutorials": "0.10.0",
+		})
+		writeRegistryState(t, fx.stateDir, "scafctl-tutorials", mockCatalogRegistryState{
+			LatestCode: "200", LatestVersion: "0.2.0", LatestCommit: fx.secondSHA,
+			InspectLatestRC: "0", InspectLatestVer: "0.2.0",
+		})
+
+		out, _, rc := runWorkflowBash(t, fx, pushScript, nil)
+		require.Equal(t, 0, rc, out)
+		calls, readErr := os.ReadFile(filepath.Join(fx.stateDir, "calls.log")) //nolint:gosec // test log
+		require.NoError(t, readErr)
+		assert.Contains(t, string(calls), "catalog push scafctl-tutorials@0.10.0 --kind solution --origin built -c ghcr.io/oakwood-commons -o json --latest")
+	})
+
+	t.Run("does not skip prerelease :latest and ignores prerelease inspect fallback", func(t *testing.T) {
+		t.Parallel()
+		fx := setupFixture(t, "scafctl-tutorials examples/solutions/tutorials/solution.yaml\n", nil)
+		writeRegistryState(t, fx.stateDir, "scafctl-tutorials", mockCatalogRegistryState{
+			LatestCode: "200", LatestVersion: "0.1.0-main.5.1", LatestCommit: fx.secondSHA,
+			InspectLatestRC: "0", InspectLatestVer: "0.1.0",
+		})
+
+		out, _, rc := runWorkflowBash(t, fx, pushScript, nil)
+		require.Equal(t, 0, rc, out)
+		calls, readErr := os.ReadFile(filepath.Join(fx.stateDir, "calls.log")) //nolint:gosec // test log
+		require.NoError(t, readErr)
+		assert.Contains(t, string(calls), "catalog push scafctl-tutorials@0.1.1")
+
+		// When only prerelease tags exist, catalog inspect returns prerelease; publish metadata.version 0.1.0.
+		fxOnlyPre := setupFixture(t, "scafctl-tutorials examples/solutions/tutorials/solution.yaml\n", nil)
+		writeRegistryState(t, fxOnlyPre.stateDir, "scafctl-tutorials", mockCatalogRegistryState{
+			LatestCode: "200", LatestVersion: "0.1.0-main.5.1", LatestCommit: fxOnlyPre.secondSHA,
+			InspectLatestRC: "0", InspectLatestVer: "0.1.0-main.5.1",
+		})
+		outPre, _, rcPre := runWorkflowBash(t, fxOnlyPre, pushScript, nil)
+		require.Equal(t, 0, rcPre, outPre)
+		callsPre, readPreErr := os.ReadFile(filepath.Join(fxOnlyPre.stateDir, "calls.log")) //nolint:gosec // test log
+		require.NoError(t, readPreErr)
+		assert.Contains(t, string(callsPre), "catalog push scafctl-tutorials@0.1.0 --kind solution --origin built -c ghcr.io/oakwood-commons -o json --latest")
+	})
+
+	t.Run("publishes when dev.scafctl.build.commit is missing, dirty, or not an ancestor", func(t *testing.T) {
+		t.Parallel()
+		fxMissing := setupFixture(t, "hello-world examples/solutions/hello-world/solution.yaml\n", nil)
+		writeRegistryState(t, fxMissing.stateDir, "hello-world", mockCatalogRegistryState{
+			LatestCode: "200", LatestVersion: "0.1.0", LatestCommit: "",
+			InspectLatestRC: "0", InspectLatestVer: "0.1.0",
+		})
+		outMissing, _, rcMissing := runWorkflowBash(t, fxMissing, pushScript, nil)
+		require.Equal(t, 0, rcMissing, outMissing)
+		callsMissing, errMissing := os.ReadFile(filepath.Join(fxMissing.stateDir, "calls.log")) //nolint:gosec // test log
+		require.NoError(t, errMissing)
+		assert.Contains(t, string(callsMissing), "catalog push hello-world@0.1.1")
+
+		fxDirty := setupFixture(t, "hello-world examples/solutions/hello-world/solution.yaml\n", nil)
+		writeRegistryState(t, fxDirty.stateDir, "hello-world", mockCatalogRegistryState{
+			LatestCode: "200", LatestVersion: "0.1.0", LatestCommit: fxDirty.secondSHA, LatestDirty: "true",
+			InspectLatestRC: "0", InspectLatestVer: "0.1.0",
+		})
+		outDirty, _, rcDirty := runWorkflowBash(t, fxDirty, pushScript, nil)
+		require.Equal(t, 0, rcDirty, outDirty)
+		callsDirty, errDirty := os.ReadFile(filepath.Join(fxDirty.stateDir, "calls.log")) //nolint:gosec // test log
+		require.NoError(t, errDirty)
+		assert.Contains(t, string(callsDirty), "catalog push hello-world@0.1.1")
+
+		fxNonAnc := setupFixture(t, "hello-world examples/solutions/hello-world/solution.yaml\n", nil)
+		writeRegistryState(t, fxNonAnc.stateDir, "hello-world", mockCatalogRegistryState{
+			LatestCode: "200", LatestVersion: "0.1.0", LatestCommit: "deadbeef",
+			InspectLatestRC: "0", InspectLatestVer: "0.1.0",
+		})
+		outNonAnc, _, rcNonAnc := runWorkflowBash(t, fxNonAnc, pushScript, nil)
+		require.Equal(t, 0, rcNonAnc, outNonAnc)
+		callsNonAnc, errNonAnc := os.ReadFile(filepath.Join(fxNonAnc.stateDir, "calls.log")) //nolint:gosec // test log
+		require.NoError(t, errNonAnc)
+		assert.Contains(t, string(callsNonAnc), "catalog push hello-world@0.1.1")
+	})
+
+	t.Run("INPUT_FORCE, INPUT_SOLUTION filtering, and filter mismatch", func(t *testing.T) {
+		t.Parallel()
+		fx := setupFixture(t, defaultManifest, nil)
+		writeRegistryState(t, fx.stateDir, "hello-world", mockCatalogRegistryState{
+			LatestCode: "200", LatestVersion: "0.1.0", LatestCommit: fx.secondSHA,
+			InspectLatestRC: "0", InspectLatestVer: "0.1.0",
+		})
+		writeRegistryState(t, fx.stateDir, "scafctl-tutorials", mockCatalogRegistryState{
+			LatestCode: "200", LatestVersion: "0.1.0", LatestCommit: fx.firstSHA,
+			InspectLatestRC: "0", InspectLatestVer: "0.1.0",
+		})
+
+		// Filter to a single unchanged solution with force=true; sibling is untouched.
+		out, _, rc := runWorkflowBash(t, fx, pushScript, map[string]string{
+			"INPUT_SOLUTION": "hello-world",
+			"INPUT_FORCE":    "true",
+		})
+		require.Equal(t, 0, rc, out)
+		calls, readErr := os.ReadFile(filepath.Join(fx.stateDir, "calls.log")) //nolint:gosec // test log
+		require.NoError(t, readErr)
+		assert.Contains(t, string(calls), "catalog push hello-world@0.1.1 --kind solution --origin built -c ghcr.io/oakwood-commons -o json --latest")
+		assert.NotContains(t, string(calls), "scafctl-tutorials@")
+
+		mismatchOut, _, mismatchRC := runWorkflowBash(t, fx, pushScript, map[string]string{"INPUT_SOLUTION": "does-not-exist"})
+		assert.NotEqual(t, 0, mismatchRC)
+		assert.Contains(t, mismatchOut, "No catalog solutions matched manifest filter")
+	})
+
+	t.Run("INPUT_VERSION override forces version, sets --latest accurately, and scopes to scafctl-tutorials", func(t *testing.T) {
+		t.Parallel()
+		fx := setupFixture(t, defaultManifest, nil)
+		writeRegistryState(t, fx.stateDir, "hello-world", mockCatalogRegistryState{
+			LatestCode: "404", InspectLatestRC: "4",
+		})
+		writeRegistryState(t, fx.stateDir, "scafctl-tutorials", mockCatalogRegistryState{
+			LatestCode: "200", LatestVersion: "0.5.0", LatestCommit: fx.secondSHA,
+			InspectLatestRC: "0", InspectLatestVer: "0.5.0",
+		})
+
+		// Override below BASE_STABLE pushes scafctl-tutorials with --force without --latest; hello-world is skipped by default filter.
+		outLow, _, rcLow := runWorkflowBash(t, fx, pushScript, map[string]string{"INPUT_VERSION": "0.4.0"})
+		require.Equal(t, 0, rcLow, outLow)
+		callsLow, errLow := os.ReadFile(filepath.Join(fx.stateDir, "calls.log")) //nolint:gosec // test log
+		require.NoError(t, errLow)
+		assert.Contains(t, string(callsLow), "catalog push scafctl-tutorials@0.4.0 --kind solution --origin built -c ghcr.io/oakwood-commons -o json --force\n")
+		assert.NotContains(t, string(callsLow), "hello-world@")
+
+		// Prerelease override >= BASE_STABLE pushes with --force and without --latest.
+		require.NoError(t, os.WriteFile(filepath.Join(fx.stateDir, "calls.log"), nil, 0o600))
+		outPre, _, rcPre := runWorkflowBash(t, fx, pushScript, map[string]string{"INPUT_VERSION": "0.6.0-rc.1"})
+		require.Equal(t, 0, rcPre, outPre)
+		callsPre, errPre := os.ReadFile(filepath.Join(fx.stateDir, "calls.log")) //nolint:gosec // test log
+		require.NoError(t, errPre)
+		assert.Contains(t, string(callsPre), "catalog push scafctl-tutorials@0.6.0-rc.1 --kind solution --origin built -c ghcr.io/oakwood-commons -o json --force\n")
+
+		// Equality override == BASE_STABLE pushes with --force --latest.
+		require.NoError(t, os.WriteFile(filepath.Join(fx.stateDir, "calls.log"), nil, 0o600))
+		outEq, _, rcEq := runWorkflowBash(t, fx, pushScript, map[string]string{"INPUT_VERSION": "0.5.0"})
+		require.Equal(t, 0, rcEq, outEq)
+		callsEq, errEq := os.ReadFile(filepath.Join(fx.stateDir, "calls.log")) //nolint:gosec // test log
+		require.NoError(t, errEq)
+		assert.Contains(t, string(callsEq), "catalog push scafctl-tutorials@0.5.0 --kind solution --origin built -c ghcr.io/oakwood-commons -o json --force --latest")
+
+		// Override above BASE_STABLE pushes with --force --latest.
+		require.NoError(t, os.WriteFile(filepath.Join(fx.stateDir, "calls.log"), nil, 0o600))
+		outHigh, _, rcHigh := runWorkflowBash(t, fx, pushScript, map[string]string{"INPUT_VERSION": "v0.6.0"})
+		require.Equal(t, 0, rcHigh, outHigh)
+		callsHigh, errHigh := os.ReadFile(filepath.Join(fx.stateDir, "calls.log")) //nolint:gosec // test log
+		require.NoError(t, errHigh)
+		assert.Contains(t, string(callsHigh), "catalog push scafctl-tutorials@0.6.0 --kind solution --origin built -c ghcr.io/oakwood-commons -o json --force --latest")
+
+		// Invalid semver override fails fast.
+		outBad, _, rcBad := runWorkflowBash(t, fx, pushScript, map[string]string{"INPUT_VERSION": "not-semver"})
+		assert.NotEqual(t, 0, rcBad)
+		assert.Contains(t, outBad, "Invalid scafctl-tutorials solution version override")
+	})
+
+	t.Run("publish failure paths and partial-failure publish-refs preservation", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("empty manifest fails", func(t *testing.T) {
+			t.Parallel()
+			fx := setupFixture(t, "# empty\n", nil)
+			out, _, rc := runWorkflowBash(t, fx, pushScript, nil)
+			assert.NotEqual(t, 0, rc)
+			assert.Contains(t, out, "No catalog solutions found")
+		})
+
+		t.Run("manifest name mismatch fails before package", func(t *testing.T) {
+			t.Parallel()
+			fx := setupFixture(t, "hello-world examples/solutions/tutorials/solution.yaml\n", nil)
+			out, _, rc := runWorkflowBash(t, fx, pushScript, nil)
+			assert.NotEqual(t, 0, rc)
+			assert.Contains(t, out, "does not match metadata.name")
+		})
+
+		t.Run("GHCR token 401 error fails", func(t *testing.T) {
+			t.Parallel()
+			fx := setupFixture(t, "hello-world examples/solutions/hello-world/solution.yaml\n", nil)
+			writeRegistryState(t, fx.stateDir, "hello-world", mockCatalogRegistryState{
+				TokenCode: "401", TokenBody: `{"errors":[{"code":"UNAUTHORIZED"}]}`,
+			})
+			out, _, rc := runWorkflowBash(t, fx, pushScript, nil)
+			assert.NotEqual(t, 0, rc)
+			assert.Contains(t, out, "Failed to acquire GHCR scope token")
+		})
+
+		t.Run("unexpected latest manifest HTTP 500 and invalid version annotation fail", func(t *testing.T) {
+			t.Parallel()
+			fx500 := setupFixture(t, "hello-world examples/solutions/hello-world/solution.yaml\n", nil)
+			writeRegistryState(t, fx500.stateDir, "hello-world", mockCatalogRegistryState{LatestCode: "500"})
+			out500, _, rc500 := runWorkflowBash(t, fx500, pushScript, nil)
+			assert.NotEqual(t, 0, rc500)
+			assert.Contains(t, out500, "Failed to inspect literal :latest alias")
+
+			fxBadVer := setupFixture(t, "hello-world examples/solutions/hello-world/solution.yaml\n", nil)
+			writeRegistryState(t, fxBadVer.stateDir, "hello-world", mockCatalogRegistryState{
+				LatestCode: "200", RawLatestBody: `{"annotations":{"org.opencontainers.image.version":"invalid"}}`,
+			})
+			outBadVer, _, rcBadVer := runWorkflowBash(t, fxBadVer, pushScript, nil)
+			assert.NotEqual(t, 0, rcBadVer)
+			assert.Contains(t, outBadVer, "Missing or invalid org.opencontainers.image.version")
+		})
+
+		t.Run("non-4 catalog inspect errors fail in baseline and probe loop", func(t *testing.T) {
+			t.Parallel()
+			fxBase := setupFixture(t, "hello-world examples/solutions/hello-world/solution.yaml\n", nil)
+			writeRegistryState(t, fxBase.stateDir, "hello-world", mockCatalogRegistryState{
+				LatestCode: "404", InspectLatestRC: "8",
+			})
+			outBase, _, rcBase := runWorkflowBash(t, fxBase, pushScript, nil)
+			assert.NotEqual(t, 0, rcBase)
+			assert.Contains(t, outBase, "Failed to inspect hello-world remote tags (exit 8)")
+
+			fxProbe := setupFixture(t, "hello-world examples/solutions/hello-world/solution.yaml\n", nil)
+			writeRegistryState(t, fxProbe.stateDir, "hello-world", mockCatalogRegistryState{
+				LatestCode: "404", InspectLatestRC: "4", InspectTagFail: "8",
+			})
+			outProbe, _, rcProbe := runWorkflowBash(t, fxProbe, pushScript, nil)
+			assert.NotEqual(t, 0, rcProbe)
+			assert.Contains(t, outProbe, "Failed to inspect hello-world:0.1.0 (exit 8)")
+		})
+
+		t.Run("MAX_PATCH_PROBES exhaustion fails cleanly", func(t *testing.T) {
+			t.Parallel()
+			fx := setupFixture(t, "scafctl-tutorials examples/solutions/tutorials/solution.yaml\n", nil)
+			tags := make([]string, 0, 51)
+			for i := 0; i <= 50; i++ {
+				tags = append(tags, fmt.Sprintf("0.1.%d", i))
+			}
+			writeRegistryState(t, fx.stateDir, "scafctl-tutorials", mockCatalogRegistryState{
+				LatestCode: "200", LatestVersion: "0.1.0", LatestCommit: fx.firstSHA,
+				InspectLatestRC: "0", InspectLatestVer: "0.1.0",
+				ExistingTags: tags,
+			})
+			out, _, rc := runWorkflowBash(t, fx, pushScript, nil)
+			assert.NotEqual(t, 0, rc)
+			assert.Contains(t, out, "Could not find an unused stable version for scafctl-tutorials after 50 probes")
+		})
+
+		t.Run("latestTagged false fails and partial-failure publish-refs keeps pushed refs", func(t *testing.T) {
+			t.Parallel()
+			fxLatest := setupFixture(t, "hello-world examples/solutions/hello-world/solution.yaml\n", nil)
+			writeRegistryState(t, fxLatest.stateDir, "hello-world", mockCatalogRegistryState{
+				LatestCode: "404", InspectLatestRC: "4", ForceLatestFalse: true,
+			})
+			outLatest, _, rcLatest := runWorkflowBash(t, fxLatest, pushScript, nil)
+			assert.NotEqual(t, 0, rcLatest)
+			assert.Contains(t, outLatest, "failed to tag :latest")
+
+			fxPartial := setupFixture(t, defaultManifest, nil)
+			writeRegistryState(t, fxPartial.stateDir, "hello-world", mockCatalogRegistryState{
+				LatestCode: "404", InspectLatestRC: "4",
+			})
+			writeRegistryState(t, fxPartial.stateDir, "scafctl-tutorials", mockCatalogRegistryState{
+				TokenCode: "401", TokenBody: `{"errors":[{"code":"UNAUTHORIZED"}]}`,
+			})
+
+			outPartial, _, rcPartial := runWorkflowBash(t, fxPartial, pushScript, nil)
+			assert.NotEqual(t, 0, rcPartial)
+			assert.Contains(t, outPartial, "Failed to acquire GHCR scope token")
+
+			_, refsOut, refsRC := runWorkflowBash(t, fxPartial, refsScript, nil)
+			require.Equal(t, 0, refsRC)
+			assert.Contains(t, refsOut, "ghcr.io/oakwood-commons/solutions/hello-world@sha256:")
+			assert.NotContains(t, refsOut, "scafctl-tutorials@sha256:")
+		})
 	})
 }

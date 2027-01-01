@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+printf '%s\n' "$*" >> "${MOCK_STATE_DIR}/calls.log"
+cmd="${1:-}"
+sub="${2:-}"
+
+case "$cmd $sub" in
+  "catalog login")
+    cat >/dev/null || true
+    exit 0
+    ;;
+  "get solution")
+    sol_file=""
+    while [ "$#" -gt 0 ]; do
+      if [ "$1" = "-f" ]; then sol_file="$2"; shift 2; else shift; fi
+    done
+    sol_name="$(awk '/^  name:/ {print $2; exit}' "$sol_file")"
+    sol_ver="$(awk '/^  version:/ {print $2; exit}' "$sol_file")"
+    printf '{"name":"%s","version":"%s"}\n' "$sol_name" "$sol_ver"
+    ;;
+  "plugins install"|"validate "*|"test "*|"package solution")
+    exit 0
+    ;;
+  "catalog inspect")
+    ref="${3:-}"
+    rest="${ref##*/solutions/}"
+    if [[ "$rest" == *:* ]]; then
+      sol="${rest%%:*}"
+      tag="${rest#*:}"
+      if [ -f "${MOCK_STATE_DIR}/${sol}.inspect_tag_fail" ]; then
+        echo "registry timeout" >&2
+        exit "$(cat "${MOCK_STATE_DIR}/${sol}.inspect_tag_fail")"
+      fi
+      if [ -f "${MOCK_STATE_DIR}/${sol}.existing_tags" ] && grep -Fxq "$tag" "${MOCK_STATE_DIR}/${sol}.existing_tags"; then
+        printf '{"version":"%s","digest":"sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}\n' "$tag"
+        exit 0
+      fi
+      exit 4
+    fi
+    sol="$rest"
+    rc=4
+    [ -f "${MOCK_STATE_DIR}/${sol}.inspect_latest_rc" ] && rc="$(cat "${MOCK_STATE_DIR}/${sol}.inspect_latest_rc")"
+    if [ "$rc" -eq 0 ]; then
+      ver="$(cat "${MOCK_STATE_DIR}/${sol}.inspect_latest_ver")"
+      printf '{"version":"%s"}\n' "$ver"
+      exit 0
+    fi
+    exit "$rc"
+    ;;
+  "catalog push")
+    target="${3:-}"
+    sol="${target%@*}"
+    ver="${target#*@}"
+    has_latest=false
+    for arg in "$@"; do
+      if [ "$arg" = "--latest" ]; then has_latest=true; fi
+    done
+    if [ -f "${MOCK_STATE_DIR}/${sol}.force_latest_false" ]; then
+      has_latest=false
+    fi
+    hex="$(printf '%s' "${sol}@${ver}" | openssl dgst -sha256 | awk '{print $NF}')"
+    printf '{"digest":"sha256:%s","latestTagged":%s}\n' "$hex" "$has_latest"
+    ;;
+  *)
+    echo "unexpected scafctl invocation: $*" >&2
+    exit 1
+    ;;
+esac
