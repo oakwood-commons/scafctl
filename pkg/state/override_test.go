@@ -301,3 +301,198 @@ func BenchmarkApplyOverrides(b *testing.B) {
 		}
 	}
 }
+
+func TestHasActiveSaveTarget(t *testing.T) {
+	t.Parallel()
+
+	dynExpr := celexp.Expression("__params.save == true")
+	falseExpr := celexp.Expression("false")
+	resName := "saveFlag"
+
+	tests := []struct {
+		name string
+		cfg  *Config
+		want bool
+	}{
+		{
+			name: "nil config",
+			cfg:  nil,
+			want: false,
+		},
+		{
+			name: "load-only config has no save target",
+			cfg: &Config{
+				Load: &LoadConfig{Provider: FileProviderName},
+			},
+			want: false,
+		},
+		{
+			name: "state.enabled literal false disables save targets",
+			cfg: &Config{
+				Enabled: &spec.ValueRef{Literal: false},
+				Save:    []SaveTarget{{Provider: FileProviderName}},
+			},
+			want: false,
+		},
+		{
+			name: "state.enabled string false disables save targets",
+			cfg: &Config{
+				Enabled: &spec.ValueRef{Literal: "false"},
+				Save:    []SaveTarget{{Provider: FileProviderName}},
+			},
+			want: false,
+		},
+		{
+			name: "state.enabled string zero disables save targets",
+			cfg: &Config{
+				Enabled: &spec.ValueRef{Literal: "0"},
+				Save:    []SaveTarget{{Provider: FileProviderName}},
+			},
+			want: false,
+		},
+		{
+			name: "state.enabled empty string disables save targets",
+			cfg: &Config{
+				Enabled: &spec.ValueRef{Literal: ""},
+				Save:    []SaveTarget{{Provider: FileProviderName}},
+			},
+			want: false,
+		},
+		{
+			name: "state.enabled numeric zero disables save targets",
+			cfg: &Config{
+				Enabled: &spec.ValueRef{Literal: 0},
+				Save:    []SaveTarget{{Provider: FileProviderName}},
+			},
+			want: false,
+		},
+		{
+			name: "state.enabled int64 zero disables save targets",
+			cfg: &Config{
+				Enabled: &spec.ValueRef{Literal: int64(0)},
+				Save:    []SaveTarget{{Provider: FileProviderName}},
+			},
+			want: false,
+		},
+		{
+			name: "state.enabled float64 zero disables save targets",
+			cfg: &Config{
+				Enabled: &spec.ValueRef{Literal: float64(0)},
+				Save:    []SaveTarget{{Provider: FileProviderName}},
+			},
+			want: false,
+		},
+		{
+			name: "state.enabled expr false disables save targets",
+			cfg: &Config{
+				Enabled: &spec.ValueRef{Expr: &falseExpr},
+				Save:    []SaveTarget{{Provider: FileProviderName}},
+			},
+			want: false,
+		},
+		{
+			name: "single save target with enabled literal false",
+			cfg: &Config{
+				Save: []SaveTarget{{Provider: FileProviderName, Enabled: &spec.ValueRef{Literal: false}}},
+			},
+			want: false,
+		},
+		{
+			name: "single save target with enabled string false",
+			cfg: &Config{
+				Save: []SaveTarget{{Provider: FileProviderName, Enabled: &spec.ValueRef{Literal: "false"}}},
+			},
+			want: false,
+		},
+		{
+			name: "single save target with enabled string zero",
+			cfg: &Config{
+				Save: []SaveTarget{{Provider: FileProviderName, Enabled: &spec.ValueRef{Literal: "0"}}},
+			},
+			want: false,
+		},
+		{
+			name: "single save target with enabled empty string",
+			cfg: &Config{
+				Save: []SaveTarget{{Provider: FileProviderName, Enabled: &spec.ValueRef{Literal: ""}}},
+			},
+			want: false,
+		},
+		{
+			name: "single save target with enabled numeric zero",
+			cfg: &Config{
+				Save: []SaveTarget{{Provider: FileProviderName, Enabled: &spec.ValueRef{Literal: 0}}},
+			},
+			want: false,
+		},
+		{
+			name: "single save target with enabled expr false",
+			cfg: &Config{
+				Save: []SaveTarget{{Provider: FileProviderName, Enabled: &spec.ValueRef{Expr: &falseExpr}}},
+			},
+			want: false,
+		},
+		{
+			name: "default enabled with save target",
+			cfg: &Config{
+				Save: []SaveTarget{{Provider: FileProviderName}},
+			},
+			want: true,
+		},
+		{
+			name: "state.enabled literal true with save target",
+			cfg: &Config{
+				Enabled: &spec.ValueRef{Literal: true},
+				Save:    []SaveTarget{{Provider: FileProviderName}},
+			},
+			want: true,
+		},
+		{
+			name: "state.enabled truthy string and target truthy int with save target",
+			cfg: &Config{
+				Enabled: &spec.ValueRef{Literal: "yes"},
+				Save:    []SaveTarget{{Provider: FileProviderName, Enabled: &spec.ValueRef{Literal: 1}}},
+			},
+			want: true,
+		},
+		{
+			name: "dynamic state.enabled expression treated as active",
+			cfg: &Config{
+				Enabled: &spec.ValueRef{Expr: &dynExpr},
+				Save:    []SaveTarget{{Provider: FileProviderName}},
+			},
+			want: true,
+		},
+		{
+			name: "dynamic target.enabled resolver ref treated as active",
+			cfg: &Config{
+				Save: []SaveTarget{{Provider: FileProviderName, Enabled: &spec.ValueRef{Resolver: &resName}}},
+			},
+			want: true,
+		},
+		{
+			name: "nested ValueRef map in target.enabled literal treated as active",
+			cfg: &Config{
+				Save: []SaveTarget{{Provider: FileProviderName, Enabled: &spec.ValueRef{Literal: map[string]any{"rslvr": resName}}}},
+			},
+			want: true,
+		},
+		{
+			name: "second target active when first is statically falsy",
+			cfg: &Config{
+				Save: []SaveTarget{
+					{Provider: FileProviderName, Enabled: &spec.ValueRef{Literal: "false"}},
+					{Provider: FileProviderName},
+				},
+			},
+			want: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, HasActiveSaveTarget(tc.cfg))
+		})
+	}
+}

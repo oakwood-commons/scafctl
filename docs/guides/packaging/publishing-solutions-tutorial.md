@@ -55,7 +55,7 @@ flowchart TB
 | **Distribution** | Checked out via `git clone` | Published to `ghcr.io/<org>/solutions/<name>:<version>` and run with zero clone |
 
 > [!IMPORTANT]
-> **Avoid `no-default-action` in catalog solutions.** When a consumer runs `scafctl run solution <name>` without `-a`/`--action`, `scafctl` executes every workflow action where `explicit` is `false` (the default) plus its dependencies. If *every* action in a `solution.yaml` sets `explicit: true`, a bare `run solution` executes zero actions -- `scafctl validate` flags this with the `no-default-action` warning (fatal under `scafctl validate --strict`).
+> **Provide a default action in catalog solutions.** When a consumer runs `scafctl run solution <name>` without `-a`/`--action`, `scafctl` executes every workflow action where `explicit` is `false` (the default) plus its dependencies. If *every* action sets `explicit: true`, `scafctl validate` surfaces the `no-default-action` `info` notice and a bare `scafctl run solution <name>` warns on stderr and lists the available `--action <name>` targets instead of running a default workflow.
 
 ---
 

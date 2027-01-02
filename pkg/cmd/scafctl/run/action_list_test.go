@@ -1094,3 +1094,244 @@ spec:
 	assert.Equal(t, "scafctl run solution -f "+actionPath+" --cwd "+rootDir, got[0].Command)
 	assert.Equal(t, "scafctl run action deploy -f "+actionPath+" --cwd "+rootDir, got[1].Command)
 }
+
+func TestSolutionOptions_AllExplicitWarning(t *testing.T) {
+	t.Parallel()
+
+	const allExplicitSolutionYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: task-runner
+  version: 1.0.0
+spec:
+  resolvers:
+    env:
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: dev
+  workflow:
+    actions:
+      build:
+        alias: b
+        description: Compile the binary
+        explicit: true
+        provider: message
+        inputs:
+          message: "building"
+      lint:
+        alias: l
+        description: Run linters
+        explicit: true
+        provider: message
+        inputs:
+          message: "linting"
+      test:
+        description: Run unit tests
+        explicit: true
+        provider: message
+        inputs:
+          message: "testing"
+`
+
+	runSolutionForTest := func(t *testing.T, yamlText string, configure func(*SolutionOptions, *settings.Run)) (string, string) {
+		t.Helper()
+		tmpDir := t.TempDir()
+		solPath := filepath.Join(tmpDir, "harness.yaml")
+		require.NoError(t, os.WriteFile(solPath, []byte(yamlText), 0o600))
+
+		var stdout, stderr bytes.Buffer
+		cliParams := settings.NewCliParams()
+		cliParams.ExitOnError = false
+		cliParams.NoColor = true
+		streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+
+		opts := &SolutionOptions{
+			ActionTimeout: 10 * time.Second,
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				File:            solPath,
+				OutputDir:       tmpDir,
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+			},
+		}
+		if configure != nil {
+			configure(opts, cliParams)
+		}
+
+		ctx := writer.WithWriter(logger.WithLogger(context.Background(), logger.Get(0)), writer.New(streams, cliParams))
+		err := opts.Run(ctx)
+		require.NoError(t, err, "stderr: %s", stderr.String())
+		return stdout.String(), stderr.String()
+	}
+
+	t.Run("warns with future-error notice when no finally, outputs, or saved state", func(t *testing.T) {
+		t.Parallel()
+		_, stderr := runSolutionForTest(t, allExplicitSolutionYAML, nil)
+		assert.Contains(t, stderr, "no default actions; use --action <name> to run one of: build, lint, test (this will become an error in a later release)")
+		assert.Contains(t, stderr, "Available actions:")
+		assert.Contains(t, stderr, "  build (b)  Compile the binary")
+		assert.Contains(t, stderr, "  lint (l)   Run linters")
+		assert.Contains(t, stderr, "  test       Run unit tests")
+	})
+
+	t.Run("warns without future-error notice and still executes finally", func(t *testing.T) {
+		t.Parallel()
+		withFinally := allExplicitSolutionYAML + `    finally:
+      cleanup:
+        provider: file
+        inputs:
+          operation: write
+          path: cleanup-marker.txt
+          content: "cleaned"
+`
+		var outDir string
+		_, stderr := runSolutionForTest(t, withFinally, func(opts *SolutionOptions, _ *settings.Run) {
+			outDir = opts.OutputDir
+		})
+		assert.Contains(t, stderr, "no default actions; use --action <name> to run one of: build, lint, test")
+		assert.NotContains(t, stderr, "error in a later release")
+		assert.Contains(t, stderr, "Available actions:")
+		data, err := os.ReadFile(filepath.Join(outDir, "cleanup-marker.txt"))
+		require.NoError(t, err)
+		assert.Equal(t, "cleaned", string(data))
+	})
+
+	t.Run("warns without future-error notice when workflow.outputs is declared", func(t *testing.T) {
+		t.Parallel()
+		withOutputs := allExplicitSolutionYAML + `    outputs:
+      summary:
+        value: "ready"
+`
+		stdout, stderr := runSolutionForTest(t, withOutputs, func(opts *SolutionOptions, _ *settings.Run) {
+			opts.Output = "json"
+		})
+		assert.Contains(t, stderr, "no default actions; use --action <name> to run one of: build, lint, test")
+		assert.NotContains(t, stderr, "error in a later release")
+		assert.Contains(t, stderr, "Available actions:")
+
+		var envelope map[string]any
+		require.NoError(t, json.Unmarshal([]byte(stdout), &envelope))
+		assert.Equal(t, "succeeded", envelope["status"])
+		outputs, ok := envelope["outputs"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "ready", outputs["summary"])
+	})
+
+	t.Run("state.save suppresses future-error notice unless literally disabled", func(t *testing.T) {
+		t.Parallel()
+		stateDir := t.TempDir()
+		activeStateYAML := `state:
+  save:
+    - provider: file
+      inputs:
+        path: ` + filepath.ToSlash(filepath.Join(stateDir, "saved.json")) + "\n" + allExplicitSolutionYAML
+
+		_, activeStderr := runSolutionForTest(t, activeStateYAML, nil)
+		assert.Contains(t, activeStderr, "no default actions; use --action <name> to run one of: build, lint, test")
+		assert.NotContains(t, activeStderr, "error in a later release")
+
+		disabledStateYAML := `state:
+  enabled: false
+  save:
+    - provider: file
+      inputs:
+        path: ` + filepath.ToSlash(filepath.Join(stateDir, "disabled.json")) + "\n" + allExplicitSolutionYAML
+
+		_, disabledStderr := runSolutionForTest(t, disabledStateYAML, nil)
+		assert.Contains(t, disabledStderr, "this will become an error in a later release")
+
+		disabledTargetYAML := `state:
+  save:
+    - provider: file
+      enabled: false
+      inputs:
+        path: ` + filepath.ToSlash(filepath.Join(stateDir, "disabled-target.json")) + "\n" + allExplicitSolutionYAML
+
+		_, disabledTargetStderr := runSolutionForTest(t, disabledTargetYAML, nil)
+		assert.Contains(t, disabledTargetStderr, "this will become an error in a later release")
+
+		dynamicStateYAML := `state:
+  enabled:
+    expr: '_.env == "prod"'
+  save:
+    - provider: file
+      inputs:
+        path: ` + filepath.ToSlash(filepath.Join(stateDir, "dynamic.json")) + "\n" + allExplicitSolutionYAML
+
+		_, dynamicStderr := runSolutionForTest(t, dynamicStateYAML, nil)
+		assert.NotContains(t, dynamicStderr, "error in a later release")
+	})
+
+	t.Run("dry-run emits the same warning on stderr while preserving stdout", func(t *testing.T) {
+		t.Parallel()
+		stdout, stderr := runSolutionForTest(t, allExplicitSolutionYAML, func(opts *SolutionOptions, _ *settings.Run) {
+			opts.DryRun = true
+		})
+		assert.Contains(t, stderr, "no default actions; use --action <name> to run one of: build, lint, test (this will become an error in a later release)")
+		assert.Contains(t, stderr, "Available actions:")
+		assert.Contains(t, stdout, "0 action(s) planned")
+	})
+
+	t.Run("no warning when --action is passed or when a default action exists", func(t *testing.T) {
+		t.Parallel()
+		_, selectedStderr := runSolutionForTest(t, allExplicitSolutionYAML, func(opts *SolutionOptions, _ *settings.Run) {
+			opts.ActionNames = []string{"build"}
+		})
+		assert.NotContains(t, selectedStderr, "no default actions")
+		assert.NotContains(t, selectedStderr, "Available actions:")
+
+		mixedYAML := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: mixed-tasks
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      defaultStep:
+        provider: message
+        inputs:
+          message: "ok"
+      optInStep:
+        explicit: true
+        provider: message
+        inputs:
+          message: "opt-in"
+`
+		_, mixedStderr := runSolutionForTest(t, mixedYAML, nil)
+		assert.NotContains(t, mixedStderr, "no default actions")
+		assert.NotContains(t, mixedStderr, "Available actions:")
+	})
+
+	t.Run("quiet flag and quiet output format hide warning and list", func(t *testing.T) {
+		t.Parallel()
+		_, quietFlagStderr := runSolutionForTest(t, allExplicitSolutionYAML, func(_ *SolutionOptions, cli *settings.Run) {
+			cli.IsQuiet = true
+		})
+		assert.Empty(t, quietFlagStderr)
+
+		_, quietFmtStderr := runSolutionForTest(t, allExplicitSolutionYAML, func(opts *SolutionOptions, _ *settings.Run) {
+			opts.Output = "quiet"
+		})
+		assert.Empty(t, quietFmtStderr)
+	})
+
+	t.Run("json output keeps stdout parseable and embedder binary name works", func(t *testing.T) {
+		t.Parallel()
+		stdout, stderr := runSolutionForTest(t, allExplicitSolutionYAML, func(opts *SolutionOptions, cli *settings.Run) {
+			opts.Output = "json"
+			opts.BinaryName = "mycli"
+			cli.BinaryName = "mycli"
+		})
+		assert.Contains(t, stderr, "no default actions; use --action <name> to run one of: build, lint, test")
+		assert.Contains(t, stderr, "Available actions:")
+		var envelope map[string]any
+		require.NoError(t, json.Unmarshal([]byte(stdout), &envelope))
+		assert.Equal(t, "succeeded", envelope["status"])
+	})
+}

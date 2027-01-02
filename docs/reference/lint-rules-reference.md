@@ -7,7 +7,7 @@ weight: 36
 
 # Validation & Lint Rules Reference
 
-Complete catalog of all **98** solution validation rules generated directly from `pkg/lint` (51 errors, 35 warnings, 12 info).
+Complete catalog of all **98** solution validation rules generated directly from `pkg/lint` (51 errors, 34 warnings, 13 info).
 
 Browse rules live in your terminal with `scafctl validate rules -i` or explain a single rule with `scafctl validate rules <rule-name>`.
 
@@ -79,10 +79,9 @@ Browse rules live in your terminal with `scafctl validate rules -i` or explain a
 | [`http-mutating-in-resolver`](#http-mutating-in-resolver) | `warning` | `provider` | No | A resolver step sends an HTTP PUT, PATCH, DELETE, GraphQL mutation POST, or generic REST POST request using the 'http' provider. |
 | [`hyphenated-name`](#hyphenated-name) | `warning` | `naming` | Yes | A resolver name contains hyphens, which require bracket notation in CEL expressions. |
 | [`internal-on-finally`](#internal-on-finally) | `warning` | `workflow` | No | A finally action has internal: true, which has no effect because finally actions are never listed as runnable entrypoints. |
-| [`missing-default-output-dir`](#missing-default-output-dir) | `warning` | `workflow` | No | A standalone or bundled solution uses file 'write-tree' without setting spec.workflow.defaultOutputDir. |
+| [`missing-default-output-dir`](#missing-default-output-dir) | `warning` | `workflow` | No | A solution uses file 'write-tree' without setting spec.workflow.defaultOutputDir. |
 | [`missing-fallback-source`](#missing-fallback-source) | `warning` | `structure` | No | All sources in a resolver's resolve.with list have 'when' conditions with no unconditional fallback. |
 | [`missing-template-dependency`](#missing-template-dependency) | `warning` | `dependency` | No | A go-template render-tree resolver reads external template files that reference resolvers not listed in its dependsOn and not otherwise reachable in its dependency graph. |
-| [`no-default-action`](#no-default-action) | `warning` | `workflow` | No | Every action in spec.workflow.actions sets 'explicit: true' in a file-bundled or non-task solution, leaving no default workflow action. |
 | [`non-validation-provider`](#non-validation-provider) | `warning` | `provider` | No | A validate.with step uses a provider that does not declare the validation capability. |
 | [`parameter-missing-default`](#parameter-missing-default) | `warning` | `structure` | No | A resolver depends on an unconditional 'parameter' source that has no 'default', and there is no other unconditional source guaranteed to produce a value. |
 | [`parameter-numeric-matches`](#parameter-numeric-matches) | `warning` | `type-inference` | No | A resolver reads a 'parameter' source with a bare numeric default and no explicit 'type', yet a transform or validate CEL expression calls matches() on the value. |
@@ -105,6 +104,7 @@ Browse rules live in your terminal with `scafctl validate rules -i` or explain a
 | [`immutable-without-checkpoint`](#immutable-without-checkpoint) | `info` | `state` | No | The solution has immutable resolvers and workflow actions, but no state.save target sets checkpoint: true. |
 | [`long-timeout`](#long-timeout) | `info` | `performance` | No | An action has a timeout exceeding 10 minutes. |
 | [`missing-description`](#missing-description) | `info` | `documentation` | No | A resolver or action does not have a description field. |
+| [`no-default-action`](#no-default-action) | `info` | `workflow` | No | Every action in spec.workflow.actions sets 'explicit: true', leaving no default workflow action. |
 | [`permissive-result-schema`](#permissive-result-schema) | `info` | `schema` | No | An action's resultSchema is defined but doesn't specify a type, making it accept any value. |
 | [`redundant-depends-on`](#redundant-depends-on) | `info` | `dependency` | No | A resolver's dependsOn entries are already inferred from value references (expr:, rslvr:, tmpl:). |
 | [`solution-source-unresolved`](#solution-source-unresolved) | `info` | `provider` | No | A 'solution' provider step specifies a literal 'inputs.source' file path or catalog reference that cannot be resolved offline during lint. |
@@ -1157,7 +1157,7 @@ spec:
           path: ./tmp/out.txt
 ```
 
-## Warning Rules (35)
+## Warning Rules (34)
 
 ### `builtin-in-bundle-plugins`
 
@@ -1458,9 +1458,9 @@ A finally action has internal: true, which has no effect because finally actions
 - **Category:** `workflow`
 - **Auto-Fixable:** No
 
-A standalone or bundled solution uses file 'write-tree' without setting spec.workflow.defaultOutputDir.
+A solution uses file 'write-tree' without setting spec.workflow.defaultOutputDir.
 
-**Why:** Multi-file tree generation without spec.workflow.defaultOutputDir either scatters files directly into the caller's working directory when --output-dir is omitted (if basePath is '.') or double-nests when --output-dir is supplied (if basePath is './output'). Task/action files (actions.yaml, actions.yml, taskfile.yaml, taskfile.yml) are exempt.
+**Why:** Multi-file tree generation without spec.workflow.defaultOutputDir either scatters files directly into the caller's working directory when --output-dir is omitted (if basePath is '.') or double-nests when --output-dir is supplied (if basePath is './output').
 
 **How to fix:** Set spec.workflow.defaultOutputDir to an isolated subfolder (for example 'defaultOutputDir: ./output' or 'defaultOutputDir: my-app') with 'basePath: .', or set 'defaultOutputDir: .' to opt into writing directly to the working directory.
 
@@ -1545,46 +1545,6 @@ resolvers:
               rslvr: templateSource
             data:
               rslvr: _
-```
-
-### `no-default-action`
-
-- **Severity:** `warning`
-- **Category:** `workflow`
-- **Auto-Fixable:** No
-
-Every action in spec.workflow.actions sets 'explicit: true' in a file-bundled or non-task solution, leaving no default workflow action.
-
-**Why:** Running 'run solution <name>' (or 'run solution -f ./solution.yaml') without '--action' excludes 'explicit: true' actions unless a non-explicit action depends on them. When every action is explicit, a bare 'run solution' executes zero actions, surprising consumers who expect a default workflow. Unbundled task/action files ('actions.yaml', 'actions.yml', 'taskfile.yaml', 'taskfile.yml' without 'bundle.include') are exempt, even when they declare 'bundle.plugins', because their tasks are invoked selectively via 'run action <name>'.
-
-**How to fix:** Omit 'explicit: true' (or set 'explicit: false') on at least one primary workflow action so bare 'run solution' executes the default workflow, or name repo task-runner files 'actions.yaml' when all tasks are meant to be invoked selectively.
-
-**Examples:**
-
-```yaml
-# Problem: bare 'run solution' runs zero actions
-spec:
-  workflow:
-    actions:
-      deploy:
-        explicit: true
-        provider: exec
-        inputs:
-          command: ./deploy.sh
-
-# Fix: keep the primary action default and mark only auxiliary tasks explicit
-spec:
-  workflow:
-    actions:
-      deploy:
-        provider: exec
-        inputs:
-          command: ./deploy.sh
-      teardown:
-        explicit: true
-        provider: exec
-        inputs:
-          command: ./teardown.sh
 ```
 
 ### `non-validation-provider`
@@ -2085,11 +2045,11 @@ spec:
 - **Category:** `usage`
 - **Auto-Fixable:** No
 
-A resolver is defined but never referenced by any other resolver, action input, when clause, or expression. Severity is context-dependent: internal: true resolvers are always WARNING; public resolvers are INFO in workflow-less solutions, toolbox workflows where every action sets explicit: true, and unbundled task/action files, and WARNING when a default workflow exists.
+A resolver is defined but never referenced by any other resolver, action input, when clause, or expression. Severity is context-dependent: internal: true resolvers are always WARNING; public resolvers are INFO in workflow-less solutions and workflows where every action sets explicit: true (with no finally steps), and WARNING when a default workflow exists.
 
-**Why:** Unused resolvers add complexity and often indicate a typo in a reference or leftover configuration. Resolvers marked 'internal: true' are excluded from default resolver output and always warn when unreferenced. Public ('internal: false') terminal resolvers, by contrast, are the intended 'run resolver <name>' query outputs in workflow-less solutions, in toolbox workflows where all actions set 'explicit: true' (with no 'finally' phase), and in unbundled task/action files ('actions.yaml', 'actions.yml', 'taskfile.yaml', 'taskfile.yml' without 'bundle.include'), so they are reported at INFO instead of WARNING. An explicit but empty 'workflow: {}' counts as having a workflow and stays at WARNING.
+**Why:** Unused resolvers add complexity and often indicate a typo in a reference or leftover configuration. Resolvers marked 'internal: true' are excluded from default resolver output and always warn when unreferenced. Public ('internal: false') terminal resolvers, by contrast, are the intended 'run resolver <name>' query outputs in workflow-less solutions and in workflows where all actions set 'explicit: true' (with no 'finally' phase), so they are reported at INFO instead of WARNING. An explicit but empty 'workflow: {}' counts as having a workflow and stays at WARNING.
 
-**How to fix:** Remove the unused resolver, reference it in an action input (rslvr: resolverName), use it in a CEL expression (_.resolverName), or add it to dependsOn. For public query resolvers in workflow-less, all-explicit toolbox, or unbundled task/action files, no action is needed -- the INFO finding is informational; mark internal helper resolvers 'internal: true' so accidental orphans still warn.
+**How to fix:** Remove the unused resolver, reference it in an action input (rslvr: resolverName), use it in a CEL expression (_.resolverName), or add it to dependsOn. For public query resolvers in workflow-less or all-explicit workflows, no action is needed -- the INFO finding is informational; mark internal helper resolvers 'internal: true' so accidental orphans still warn.
 
 ### `unused-template`
 
@@ -2103,7 +2063,7 @@ A test template (name starting with '_') is defined but not referenced by any te
 
 **How to fix:** Either remove the unused template or reference it from a test case using 'extends: _template-name'.
 
-## Info Rules (12)
+## Info Rules (13)
 
 ### `deferred-validation-not-fail-fast`
 
@@ -2190,6 +2150,46 @@ A resolver or action does not have a description field.
 **Why:** Descriptions help others understand what each resolver/action does. They appear in inspect_solution output and documentation.
 
 **How to fix:** Add a description field: description: "Brief explanation of what this does"
+
+### `no-default-action`
+
+- **Severity:** `info`
+- **Category:** `workflow`
+- **Auto-Fixable:** No
+
+Every action in spec.workflow.actions sets 'explicit: true', leaving no default workflow action.
+
+**Why:** Running 'run solution' without '--action' excludes 'explicit: true' actions unless a non-explicit action depends on them. When every regular action is explicit, a bare 'run solution' executes zero regular actions (and warns on stderr). Task-runner workflows invoked selectively via 'run action <name>' or 'run solution --action <name>' intentionally set 'explicit: true' on every action, so this rule is informational and does not fail '--strict'.
+
+**How to fix:** If bare 'run solution' should execute a default workflow, omit 'explicit: true' (or set 'explicit: false') on at least one primary workflow action. If all actions are intentionally opt-in tasks invoked via 'run action <name>' or 'run solution --action <name>', no change is needed.
+
+**Examples:**
+
+```yaml
+# Problem: bare 'run solution' runs zero actions
+spec:
+  workflow:
+    actions:
+      deploy:
+        explicit: true
+        provider: exec
+        inputs:
+          command: ./deploy.sh
+
+# Fix: keep the primary action default and mark only auxiliary tasks explicit
+spec:
+  workflow:
+    actions:
+      deploy:
+        provider: exec
+        inputs:
+          command: ./deploy.sh
+      teardown:
+        explicit: true
+        provider: exec
+        inputs:
+          command: ./teardown.sh
+```
 
 ### `permissive-result-schema`
 

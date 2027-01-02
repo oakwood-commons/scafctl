@@ -130,6 +130,53 @@ func collectActionClosure(actions map[string]*Action, roots []string) map[string
 	return needed
 }
 
+// AllActionsExplicit reports whether w declares at least one non-nil regular
+// action and every non-nil regular action has Explicit set to true.
+func AllActionsExplicit(w *Workflow) bool {
+	if w == nil || len(w.Actions) == 0 {
+		return false
+	}
+	hasAction := false
+	for _, act := range w.Actions {
+		if act == nil {
+			continue
+		}
+		hasAction = true
+		if !act.Explicit {
+			return false
+		}
+	}
+	return hasAction
+}
+
+// HasFinallyActions reports whether w declares at least one non-nil action in
+// workflow.finally.
+func HasFinallyActions(w *Workflow) bool {
+	if w == nil {
+		return false
+	}
+	for _, act := range w.Finally {
+		if act != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// HasWorkflowOutputs reports whether w declares at least one non-nil output in
+// workflow.outputs.
+func HasWorkflowOutputs(w *Workflow) bool {
+	if w == nil {
+		return false
+	}
+	for _, out := range w.Outputs {
+		if out != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // VisibleActionNames returns sorted non-nil action names from actions. When
 // includeInternal is false, actions with Internal set to true are omitted
 // whenever at least one non-internal action exists; if every non-nil action is

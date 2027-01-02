@@ -522,7 +522,7 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 		}
 	}
 
-	if len(names) == 0 && len(sol.Spec.Workflow.Actions) > 0 && len(workflow.Actions) == 0 {
+	if len(names) == 0 && action.AllActionsExplicit(sol.Spec.Workflow) {
 		return o.failNoDefaultActions(ctx, sol, sel.Source)
 	}
 
@@ -1036,34 +1036,9 @@ func (o *ActionOptions) exitWithCode(ctx context.Context, err error, code int) e
 // returns InvalidInput when bare 'run action' is invoked on a workflow whose
 // regular actions are all marked explicit: true.
 func (o *ActionOptions) failNoDefaultActions(ctx context.Context, sol *solution.Solution, src source.Classification) error {
-	var actions []inspect.ActionUsage
-	invPrefix := settings.InvocationPrefix(o.BinaryName, settings.CommandPrefixFromContext(ctx))
-	opts := o.usageCommandOptions(src)
-	if usage, err := inspect.BuildUsage(ctx, sol, src.Ref, invPrefix, opts...); err == nil {
-		actions = usage.Actions
-	}
-	if len(actions) == 0 {
-		fallbackOpts := append(append([]inspect.RunCommandOption(nil), opts...), inspect.WithIncludeInternal(true))
-		if usage, err := inspect.BuildUsage(ctx, sol, src.Ref, invPrefix, fallbackOpts...); err == nil {
-			actions = usage.Actions
-		}
-	}
-
-	actionNames := make([]string, 0, len(actions))
-	for _, a := range actions {
-		actionNames = append(actionNames, a.Name)
-	}
-
-	if o.Output != "quiet" {
-		if w := writer.FromContext(ctx); w != nil && len(actions) > 0 {
-			w.PlainStderr("Available actions:")
-			for _, line := range inspect.FormatAvailableActions(actions) {
-				w.PlainStderr(line)
-			}
-		}
-	}
-
-	err := fmt.Errorf("no default actions; specify one of: %s", strings.Join(actionNames, ", "))
+	actions, actionNames := o.resolveAvailableActions(ctx, o.BinaryName, sol, src)
+	o.writeAvailableActions(ctx, actions)
+	err := errors.New(formatNoDefaultActionsMessage("specify one of", actionNames, false))
 	return o.failStructured(ctx, nil, err, exitcode.InvalidInput)
 }
 

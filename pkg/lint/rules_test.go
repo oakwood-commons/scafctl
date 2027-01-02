@@ -179,7 +179,9 @@ func TestRuleSummaryTextRegressionPins(t *testing.T) {
 
 	noDefaultRule, ok := GetRule("no-default-action")
 	require.True(t, ok)
-	assert.Contains(t, noDefaultRule.Why, "bundle.plugins")
+	assert.Equal(t, string(SeverityInfo), noDefaultRule.Severity)
+	assert.True(t, tiers["Info"]["no-default-action"])
+	assert.False(t, tiers["Warnings"]["no-default-action"])
 
 	assert.True(t, tiers["Errors"]["solution-input-missing"])
 	assert.True(t, tiers["Errors"]["solution-target-unknown"])

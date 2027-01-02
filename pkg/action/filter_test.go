@@ -518,3 +518,95 @@ func BenchmarkReferencedActionNames(b *testing.B) {
 		_ = ReferencedActionNames(w)
 	}
 }
+
+func TestAllActionsExplicit(t *testing.T) {
+	t.Parallel()
+
+	whenExpr := celexp.Expression(`_.action == "show"`)
+	tests := []struct {
+		name     string
+		workflow *Workflow
+		want     bool
+	}{
+		{
+			name:     "nil workflow",
+			workflow: nil,
+			want:     false,
+		},
+		{
+			name:     "empty actions",
+			workflow: &Workflow{},
+			want:     false,
+		},
+		{
+			name: "finally-only workflow",
+			workflow: &Workflow{
+				Finally: map[string]*Action{
+					"cleanup": {Explicit: true},
+				},
+			},
+			want: false,
+		},
+		{
+			name: "only nil action entries",
+			workflow: &Workflow{
+				Actions: map[string]*Action{
+					"ghost": nil,
+				},
+			},
+			want: false,
+		},
+		{
+			name: "mixed explicit and default",
+			workflow: &Workflow{
+				Actions: map[string]*Action{
+					"build":   {Explicit: false},
+					"release": {Explicit: true},
+				},
+			},
+			want: false,
+		},
+		{
+			name: "when-gated non-explicit action",
+			workflow: &Workflow{
+				Actions: map[string]*Action{
+					"show":    {When: &spec.Condition{Expr: &whenExpr}},
+					"cleanup": {Explicit: true},
+				},
+			},
+			want: false,
+		},
+		{
+			name: "all non-nil actions explicit",
+			workflow: &Workflow{
+				Actions: map[string]*Action{
+					"build": {Explicit: true},
+					"lint":  {Explicit: true},
+					"nil":   nil,
+				},
+			},
+			want: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, AllActionsExplicit(tc.workflow))
+		})
+	}
+}
+
+func TestHasFinallyActionsAndOutputs(t *testing.T) {
+	t.Parallel()
+
+	assert.False(t, HasFinallyActions(nil))
+	assert.False(t, HasFinallyActions(&Workflow{}))
+	assert.False(t, HasFinallyActions(&Workflow{Finally: map[string]*Action{"nil": nil}}))
+	assert.True(t, HasFinallyActions(&Workflow{Finally: map[string]*Action{"cleanup": {Name: "cleanup"}}}))
+
+	assert.False(t, HasWorkflowOutputs(nil))
+	assert.False(t, HasWorkflowOutputs(&Workflow{}))
+	assert.False(t, HasWorkflowOutputs(&Workflow{Outputs: map[string]*WorkflowOutput{"nil": nil}}))
+	assert.True(t, HasWorkflowOutputs(&Workflow{Outputs: map[string]*WorkflowOutput{"summary": {Value: &spec.ValueRef{Literal: "ok"}}}}))
+}

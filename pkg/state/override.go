@@ -144,6 +144,24 @@ func alwaysEnabled(enabled *spec.ValueRef) bool {
 	return ok && on && enabled.Expr == nil && enabled.Tmpl == nil && enabled.Resolver == nil && enabled.Secret == nil && enabled.Token == nil
 }
 
+// HasActiveSaveTarget reports whether cfg configures at least one state.save
+// target that is not statically disabled. It returns false when cfg is nil,
+// when cfg.Enabled is statically falsy under runtime truthiness rules, or when
+// every save target's Enabled is statically falsy. Dynamic conditions (rslvr,
+// tmpl, scrt, tkn, and non-"false" expr) are treated as active because they
+// cannot be evaluated before resolvers run.
+func HasActiveSaveTarget(cfg *Config) bool {
+	if cfg == nil || len(cfg.Save) == 0 || isStaticallyDisabledValueRef(cfg.Enabled) {
+		return false
+	}
+	for _, target := range cfg.Save {
+		if !isStaticallyDisabledValueRef(target.Enabled) {
+			return true
+		}
+	}
+	return false
+}
+
 // materializeExtends returns a copy of cfg in which every extends: load save
 // target carries the load block's provider and merged inputs: the load inputs,
 // overridden key by key by the target's own. A target is left unresolved

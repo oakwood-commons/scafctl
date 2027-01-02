@@ -7463,7 +7463,9 @@ followed by optional key=value / @file / @- resolver parameters.
 Local file paths must use -f/--file.
 
 The solution MUST define a workflow with actions. If no workflow is defined,
-the command will error and suggest using 'scafctl run resolver' instead.
+the command will error and suggest using 'scafctl run resolver' instead. When
+invoked without --action and every regular action sets explicit: true, available
+actions are listed with a warning on stderr.
 
 The execution proceeds in two phases:
 1. RESOLVER PHASE: Resolvers execute in dependency order (concurrent within phases; scoped to the selected actions when --action is set, unless --resolve-all is passed)

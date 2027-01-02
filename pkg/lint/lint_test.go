@@ -4662,7 +4662,7 @@ func TestLintWorkflow_NoDefaultAction(t *testing.T) {
 		expectRule bool
 	}{
 		{
-			name:     "flagged on solution.yaml when all actions are explicit",
+			name:     "reported at info on solution.yaml when all actions are explicit",
 			filePath: "solution.yaml",
 			actions: map[string]*action.Action{
 				"deploy":   {Name: "deploy", Description: "Deploy", Explicit: true},
@@ -4671,26 +4671,16 @@ func TestLintWorkflow_NoDefaultAction(t *testing.T) {
 			expectRule: true,
 		},
 		{
-			name:     "flagged when bundle is non-empty even with empty filePath",
-			filePath: "",
-			bundle:   solution.Bundle{Include: []string{"templates/**"}},
+			name:     "reported at info on harness.yaml when all actions are explicit",
+			filePath: "harness.yaml",
 			actions: map[string]*action.Action{
 				"deploy": {Name: "deploy", Description: "Deploy", Explicit: true},
 			},
 			expectRule: true,
 		},
 		{
-			name:     "flagged on bundled actions.yaml when bundle.include is non-empty",
+			name:     "reported at info on actions.yaml when all actions are explicit",
 			filePath: "actions.yaml",
-			bundle:   solution.Bundle{Include: []string{"scripts/**"}},
-			actions: map[string]*action.Action{
-				"build": {Name: "build", Description: "Build", Explicit: true},
-			},
-			expectRule: true,
-		},
-		{
-			name:     "flagged on solution.yaml when only bundle.plugins is declared and all actions are explicit",
-			filePath: "solution.yaml",
 			bundle: solution.Bundle{
 				Plugins: []solution.PluginDependency{{Name: "github", Kind: solution.PluginKindProvider, Version: "^1.0.0"}},
 			},
@@ -4700,94 +4690,34 @@ func TestLintWorkflow_NoDefaultAction(t *testing.T) {
 			expectRule: true,
 		},
 		{
-			name:     "not flagged on actions.yaml when only bundle.plugins is declared",
-			filePath: "actions.yaml",
-			bundle: solution.Bundle{
-				Plugins: []solution.PluginDependency{{Name: "github", Kind: solution.PluginKindProvider, Version: "^1.0.0"}},
-			},
-			actions: map[string]*action.Action{
-				"build": {Name: "build", Description: "Build", Explicit: true},
-			},
-			expectRule: false,
-		},
-		{
-			name:     "not flagged on taskfile.yaml when only bundle.plugins is declared",
-			filePath: "taskfile.yaml",
-			bundle: solution.Bundle{
-				Plugins: []solution.PluginDependency{{Name: "github", Kind: solution.PluginKindProvider, Version: "^1.0.0"}},
-			},
-			actions: map[string]*action.Action{
-				"check": {Name: "check", Description: "Check", Explicit: true},
-			},
-			expectRule: false,
-		},
-		{
-			name:     "not flagged on backslash-separated path to actions.yaml",
-			filePath: `C:\repo\actions.yaml`,
-			actions: map[string]*action.Action{
-				"build": {Name: "build", Description: "Build", Explicit: true},
-			},
-			expectRule: false,
-		},
-		{
-			name:     "not flagged on actions.yaml task runner without bundle",
-			filePath: "actions.yaml",
-			actions: map[string]*action.Action{
-				"build": {Name: "build", Description: "Build", Explicit: true},
-				"test":  {Name: "test", Description: "Test", Explicit: true},
-			},
-			expectRule: false,
-		},
-		{
-			name:     "not flagged on nested path/actions.yml task runner without bundle",
-			filePath: "/repo/actions.yml",
-			actions: map[string]*action.Action{
-				"lint": {Name: "lint", Description: "Lint", Explicit: true},
-			},
-			expectRule: false,
-		},
-		{
-			name:     "not flagged on taskfile.yaml without bundle",
+			name:     "reported at info on taskfile.yaml when all actions are explicit",
 			filePath: "taskfile.yaml",
 			actions: map[string]*action.Action{
 				"check": {Name: "check", Description: "Check", Explicit: true},
 			},
-			expectRule: false,
+			expectRule: true,
 		},
 		{
-			name:     "not flagged when filePath is empty and bundle is empty",
+			name:     "reported at info when filePath is empty",
 			filePath: "",
 			actions: map[string]*action.Action{
 				"deploy": {Name: "deploy", Description: "Deploy", Explicit: true},
 			},
-			expectRule: false,
+			expectRule: true,
 		},
 		{
-			name:     "not flagged when filePath is stdin and bundle is empty",
+			name:     "reported at info when filePath is stdin",
 			filePath: "-",
 			actions: map[string]*action.Action{
 				"deploy": {Name: "deploy", Description: "Deploy", Explicit: true},
 			},
-			expectRule: false,
-		},
-		{
-			name:     "flagged when sol.GetPath is solution.yaml and filePath is empty",
-			filePath: "",
-			solPath:  "solution.yaml",
-			actions: map[string]*action.Action{
-				"deploy": {Name: "deploy", Description: "Deploy", Explicit: true},
-			},
 			expectRule: true,
 		},
 		{
-			name:     "not flagged when sol.GetPath is actions.yaml with bundle.plugins and filePath is empty",
-			filePath: "",
-			solPath:  "actions.yaml",
-			bundle: solution.Bundle{
-				Plugins: []solution.PluginDependency{{Name: "github", Kind: solution.PluginKindProvider, Version: "^1.0.0"}},
-			},
+			name:     "not flagged when actions map has only nil entries",
+			filePath: "solution.yaml",
 			actions: map[string]*action.Action{
-				"build": {Name: "build", Description: "Build", Explicit: true},
+				"ghost": nil,
 			},
 			expectRule: false,
 		},
@@ -4821,7 +4751,8 @@ func TestLintWorkflow_NoDefaultAction(t *testing.T) {
 			findings := filterFindingsByRule(res, "no-default-action")
 			if tt.expectRule {
 				require.Len(t, findings, 1)
-				assert.Equal(t, SeverityWarning, findings[0].Severity)
+				assert.Equal(t, SeverityInfo, findings[0].Severity)
+				assert.Equal(t, 0, res.WarnCount)
 				assert.Equal(t, "workflow.actions", findings[0].Location)
 				assert.NotContains(t, findings[0].Message, "scafctl")
 				assert.NotContains(t, findings[0].Suggestion, "scafctl")
@@ -5015,7 +4946,10 @@ spec:
 		assert.Equal(t, 0, res.ErrorCount, "expected zero errors, got %+v", res.Findings)
 		assert.Equal(t, 0, res.WarnCount, "expected zero warnings, got %+v", res.Findings)
 		assert.Empty(t, filterFindingsByRule(res, "unbundled-test-file"))
-		assert.Empty(t, filterFindingsByRule(res, "no-default-action"))
+
+		noDefaultFindings := filterFindingsByRule(res, "no-default-action")
+		require.Len(t, noDefaultFindings, 1)
+		assert.Equal(t, SeverityInfo, noDefaultFindings[0].Severity)
 
 		unusedFindings := filterFindingsByRule(res, "unused-resolver")
 		require.Len(t, unusedFindings, 1, "public terminal resolver should be recorded at info")
@@ -5294,7 +5228,7 @@ func TestLint_DefaultOutputDirAndOutputDirVar(t *testing.T) {
 		assert.Contains(t, paramFindings[0].Message, "cannot reference secrets or sensitive resolvers")
 	})
 
-	t.Run("missing-default-output-dir fires for solution.yaml with write-tree but not actions.yaml", func(t *testing.T) {
+	t.Run("missing-default-output-dir fires for write-tree regardless of filename", func(t *testing.T) {
 		rawYAML := `apiVersion: scafctl.io/v1
 kind: Solution
 metadata:
@@ -5314,12 +5248,9 @@ spec:
 		var sol solution.Solution
 		require.NoError(t, sol.UnmarshalFromBytes([]byte(rawYAML)))
 
-		solRes := Solution(&sol, "/repo/solution.yaml", reg)
-		assert.Len(t, filterFindingsByRule(solRes, "missing-default-output-dir"), 1)
-
-		for _, exemptFile := range []string{"/repo/actions.yaml", "/repo/actions.yml", "/repo/taskfile.yaml", "/repo/taskfile.yml"} {
-			exemptRes := Solution(&sol, exemptFile, reg)
-			assert.Empty(t, filterFindingsByRule(exemptRes, "missing-default-output-dir"), "expected %s to be exempt", exemptFile)
+		for _, targetFile := range []string{"/repo/solution.yaml", "/repo/harness.yaml", "/repo/actions.yaml", "/repo/actions.yml", "/repo/taskfile.yaml", "/repo/taskfile.yml", "-"} {
+			fileRes := Solution(&sol, targetFile, reg)
+			assert.Len(t, filterFindingsByRule(fileRes, "missing-default-output-dir"), 1, "expected %s to report missing-default-output-dir", targetFile)
 		}
 
 		finallySol := &solution.Solution{

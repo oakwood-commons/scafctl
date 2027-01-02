@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/oakwood-commons/scafctl/pkg/action"
 	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
@@ -348,7 +349,7 @@ func BuildRunCommand(sol *solution.Solution, path, binaryName string, opts ...Ru
 	fullCommand := baseCommand + requiredFlags
 
 	var catalogCommand string
-	if hasWorkflow && catalog.IsValidName(sol.Metadata.Name) && !AllActionsExplicit(sol.Spec.Workflow) {
+	if hasWorkflow && catalog.IsValidName(sol.Metadata.Name) && !action.AllActionsExplicit(sol.Spec.Workflow) {
 		catalogCommand = command + " " + sol.Metadata.Name + requiredFlags
 	}
 
