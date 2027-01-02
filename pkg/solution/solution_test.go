@@ -6,6 +6,7 @@ package solution
 import (
 	"errors"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -1226,4 +1227,36 @@ func TestMetadata_IsZero(t *testing.T) {
 			assert.False(t, m.IsZero(), "Metadata with non-zero %s must not be zero", field.Name)
 		})
 	}
+}
+
+func TestSolution_HeaderSchemaTagsMatchConstants(t *testing.T) {
+	t.Parallel()
+
+	solType := reflect.TypeFor[Solution]()
+
+	apiField, ok := solType.FieldByName("APIVersion")
+	require.True(t, ok, "Solution must define APIVersion field")
+
+	wantAPIPattern := "^" + regexp.QuoteMeta(DefaultAPIVersion) + "$"
+	assert.Equal(t, wantAPIPattern, apiField.Tag.Get("pattern"),
+		"APIVersion schema pattern must match DefaultAPIVersion exactly")
+	assert.Equal(t, DefaultAPIVersion, apiField.Tag.Get("example"),
+		"APIVersion example tag must match DefaultAPIVersion")
+	assert.Contains(t, apiField.Tag.Get("patternDescription"), DefaultAPIVersion,
+		"APIVersion patternDescription must name DefaultAPIVersion")
+
+	apiRe := regexp.MustCompile(apiField.Tag.Get("pattern"))
+	assert.True(t, apiRe.MatchString(DefaultAPIVersion))
+	for _, rejected := range []string{"scafctl.io/v2", "scafctl.io/v1alpha1", "example.io/v1", "scafctl.io/v10", ""} {
+		assert.False(t, apiRe.MatchString(rejected), "APIVersion pattern must reject %q", rejected)
+	}
+
+	kindField, ok := solType.FieldByName("Kind")
+	require.True(t, ok, "Solution must define Kind field")
+
+	wantKindPattern := "^" + regexp.QuoteMeta(SolutionKind) + "$"
+	assert.Equal(t, wantKindPattern, kindField.Tag.Get("pattern"),
+		"Kind schema pattern must match SolutionKind")
+	assert.Equal(t, SolutionKind, kindField.Tag.Get("example"))
+	assert.Contains(t, kindField.Tag.Get("patternDescription"), SolutionKind)
 }

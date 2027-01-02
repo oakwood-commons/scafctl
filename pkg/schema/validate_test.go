@@ -5,8 +5,10 @@ package schema
 
 import (
 	"encoding/json"
+	"regexp"
 	"testing"
 
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -755,5 +757,320 @@ func TestValidateComposePartAgainstSchema(t *testing.T) {
 			require.NoError(t, err)
 			assert.NotEmpty(t, violations)
 		}
+	})
+}
+
+func TestValidateSolutionAgainstSchema_APIVersionAndMultiPropertyViolations(t *testing.T) {
+	t.Run("generated schema keeps apiVersion pattern in lockstep with DefaultAPIVersion", func(t *testing.T) {
+		resetSolutionSchemaOnce()
+		schemaBytes, err := GenerateSolutionSchema()
+		require.NoError(t, err)
+
+		var doc map[string]any
+		require.NoError(t, json.Unmarshal(schemaBytes, &doc))
+
+		props, ok := doc["properties"].(map[string]any)
+		require.True(t, ok)
+		apiProp, ok := props["apiVersion"].(map[string]any)
+		require.True(t, ok)
+
+		wantPattern := "^" + regexp.QuoteMeta(solution.DefaultAPIVersion) + "$"
+		assert.Equal(t, wantPattern, apiProp["pattern"])
+		assert.Contains(t, apiProp["patternDescription"], solution.DefaultAPIVersion)
+	})
+
+	t.Run("unsupported apiVersions fail and name supported value without raw escaped regex", func(t *testing.T) {
+		resetSolutionSchemaOnce()
+
+		for _, badVer := range []string{"scafctl.io/v2", "scafctl.io/v1alpha1", "example.io/v1"} {
+			data := map[string]any{
+				"apiVersion": badVer,
+				"kind":       "Solution",
+				"metadata": map[string]any{
+					"name": "header-test",
+				},
+			}
+
+			violations, err := ValidateSolutionAgainstSchema(data)
+			require.NoError(t, err)
+			require.Len(t, violations, 1, "apiVersion=%s", badVer)
+			assert.Equal(t, "apiVersion", violations[0].Path)
+			assert.Contains(t, violations[0].Message, solution.DefaultAPIVersion)
+			assert.Contains(t, violations[0].Message, badVer)
+			assert.NotContains(t, violations[0].Message, `\.io`)
+		}
+	})
+
+	t.Run("wrong apiVersion alongside sibling property and root violations reports all deterministically", func(t *testing.T) {
+		resetSolutionSchemaOnce()
+
+		data := map[string]any{
+			"apiVersion": "scafctl.io/v2",
+			"kind":       "solution",
+			"compose":    []any{123},
+			"spec": map[string]any{
+				"unknownSpecKey": true,
+			},
+			"unknownRootKey": "extra",
+		}
+
+		for range 10 {
+			violations, err := ValidateSolutionAgainstSchema(data)
+			require.NoError(t, err)
+			require.Len(t, violations, 6)
+
+			assert.Equal(t, "apiVersion", violations[0].Path)
+			assert.Contains(t, violations[0].Message, "scafctl.io/v1")
+
+			assert.Equal(t, "compose", violations[1].Path)
+
+			assert.Equal(t, "kind", violations[2].Path)
+			assert.Contains(t, violations[2].Message, "Solution")
+
+			assert.Equal(t, "spec", violations[3].Path)
+			assert.Contains(t, violations[3].Message, `"unknownSpecKey"`)
+
+			assert.Equal(t, "", violations[4].Path)
+			assert.Contains(t, violations[4].Message, `"unknownRootKey"`)
+
+			assert.Equal(t, "", violations[5].Path)
+			assert.Equal(t, `required: missing properties: ["metadata"]`, violations[5].Message)
+		}
+	})
+
+	t.Run("scalar root schema with patternDescription rewrites pattern error", func(t *testing.T) {
+		scalarSchema := []byte(`{
+			"type": "string",
+			"pattern": "^scafctl\\.io/v1$",
+			"patternDescription": "must be scafctl.io/v1"
+		}`)
+		violations, err := ValidateDataAgainstSchema(scalarSchema, "scafctl.io/v2")
+		require.NoError(t, err)
+		require.Len(t, violations, 1)
+		assert.Equal(t, "", violations[0].Path)
+		assert.Equal(t, `"scafctl.io/v2" does not match expected pattern (must be scafctl.io/v1)`, violations[0].Message)
+	})
+
+	t.Run("anonymous schema collects sibling property violations deterministically", func(t *testing.T) {
+		anonSchema := []byte(`{
+			"type": "object",
+			"properties": {
+				"alpha": {
+					"type": "string",
+					"pattern": "^v[0-9]+$",
+					"patternDescription": "must start with v followed by digits"
+				},
+				"beta": {"type": "integer", "minimum": 1},
+				"gamma": {"type": "boolean"}
+			},
+			"required": ["alpha", "reqField"],
+			"additionalProperties": false
+		}`)
+		data := map[string]any{
+			"alpha":    "bad",
+			"beta":     0,
+			"gamma":    "not-bool",
+			"extraKey": true,
+		}
+
+		for range 10 {
+			violations, err := ValidateDataAgainstSchema(anonSchema, data)
+			require.NoError(t, err)
+			require.Len(t, violations, 5)
+
+			assert.Equal(t, "alpha", violations[0].Path)
+			assert.Contains(t, violations[0].Message, "must start with v followed by digits")
+
+			assert.Equal(t, "beta", violations[1].Path)
+			assert.Equal(t, "gamma", violations[2].Path)
+
+			assert.Equal(t, "", violations[3].Path)
+			assert.Contains(t, violations[3].Message, `"extraKey"`)
+
+			assert.Equal(t, "", violations[4].Path)
+			assert.Equal(t, `required: missing properties: ["reqField"]`, violations[4].Message)
+		}
+	})
+
+	t.Run("anonymous schema with required property named root avoids false missing-property violation", func(t *testing.T) {
+		rootPropSchema := []byte(`{
+			"type": "object",
+			"properties": {
+				"root": {"type": "integer"},
+				"sibling": {"type": "string"}
+			},
+			"required": ["root"]
+		}`)
+
+		for range 10 {
+			presentInvalid, err := ValidateDataAgainstSchema(rootPropSchema, map[string]any{
+				"root":    "not-an-int",
+				"sibling": 123,
+			})
+			require.NoError(t, err)
+			require.Len(t, presentInvalid, 2)
+			assert.Equal(t, "root", presentInvalid[0].Path)
+			assert.Contains(t, presentInvalid[0].Message, "type:")
+			assert.Equal(t, "sibling", presentInvalid[1].Path)
+			assert.Contains(t, presentInvalid[1].Message, "type:")
+		}
+
+		genuinelyMissing, err := ValidateDataAgainstSchema(rootPropSchema, map[string]any{
+			"sibling": 123,
+		})
+		require.NoError(t, err)
+		require.Len(t, genuinelyMissing, 2)
+		assert.Equal(t, "sibling", genuinelyMissing[0].Path)
+		assert.Equal(t, "", genuinelyMissing[1].Path)
+		assert.Equal(t, `required: missing properties: ["root"]`, genuinelyMissing[1].Message)
+	})
+
+	t.Run("anonymous self-referencing schema keeps nested property path without synthetic root segment", func(t *testing.T) {
+		recursiveSchema := []byte(`{
+			"type": "object",
+			"properties": {
+				"name": {"type": "string"},
+				"child": {"$ref": "#"}
+			},
+			"required": ["name"]
+		}`)
+		violations, err := ValidateDataAgainstSchema(recursiveSchema, map[string]any{
+			"name":  "parent",
+			"child": map[string]any{},
+		})
+		require.NoError(t, err)
+		require.Len(t, violations, 1)
+		assert.Equal(t, "child", violations[0].Path)
+		assert.Equal(t, `required: missing properties: ["name"]`, violations[0].Message)
+	})
+
+	t.Run("dotted bracketed and escaped top-level property keys isolate without deleting prefix peers", func(t *testing.T) {
+		specialKeySchema := []byte(`{
+			"type": "object",
+			"properties": {
+				"a": {"type": "integer"},
+				"a.b": {"type": "integer"},
+				"a[0]": {"type": "integer"},
+				"a/b~c": {"type": "integer"},
+				"properties": {"type": "integer"},
+				"c": {"type": "integer"}
+			},
+			"required": ["a", "a.b"],
+			"additionalProperties": false
+		}`)
+
+		data := map[string]any{
+			"a":          1,
+			"a.b":        "bad",
+			"a[0]":       "bad",
+			"a/b~c":      "bad",
+			"properties": "bad",
+			"c":          "bad",
+			"extra]key":  "unknown",
+		}
+
+		for range 15 {
+			violations, err := ValidateDataAgainstSchema(specialKeySchema, data)
+			require.NoError(t, err)
+			require.Len(t, violations, 6)
+
+			assert.Equal(t, "a.b", violations[0].Path)
+			assert.Equal(t, "a/b~c", violations[1].Path)
+			assert.Equal(t, "a[0]", violations[2].Path)
+			assert.Equal(t, "c", violations[3].Path)
+			assert.Equal(t, "properties", violations[4].Path)
+			assert.Equal(t, "", violations[5].Path)
+			assert.Contains(t, violations[5].Message, `"extra]key"`)
+		}
+	})
+
+	t.Run("array element schema with JSON pointer navigation resolves patternDescription", func(t *testing.T) {
+		arrSchema := []byte(`{
+			"type": "array",
+			"items": {
+				"type": "string",
+				"pattern": "^v[0-9]+$",
+				"patternDescription": "must start with v followed by digits"
+			}
+		}`)
+		violations, err := ValidateDataAgainstSchema(arrSchema, []any{"bad"})
+		require.NoError(t, err)
+		require.Len(t, violations, 1)
+		assert.Contains(t, violations[0].Message, "must start with v followed by digits")
+	})
+
+	t.Run("anyOf indexed pointer and helper edge cases", func(t *testing.T) {
+		rawSchema := map[string]any{
+			"anyOf": []any{
+				map[string]any{
+					"type":               "string",
+					"pattern":            "^ok$",
+					"patternDescription": "must be ok",
+				},
+			},
+			"properties": map[string]any{
+				"a~b/c": map[string]any{
+					"patternDescription": "escaped pointer prop",
+				},
+			},
+		}
+		assert.Nil(t, lookupSchemaJSONPointer(nil, ""))
+		assert.Equal(t, rawSchema, lookupSchemaJSONPointer(rawSchema, "/"))
+		assert.Nil(t, lookupSchemaJSONPointer(rawSchema, "https://example.com/sub"))
+		assert.Equal(t, "must be ok", lookupSchemaJSONPointer(rawSchema, "/anyOf/0")["patternDescription"])
+		assert.Nil(t, lookupSchemaJSONPointer(rawSchema, "/anyOf/9"))
+		assert.Nil(t, lookupSchemaJSONPointer(rawSchema, "/anyOf/notanint"))
+		assert.Nil(t, lookupSchemaJSONPointer(rawSchema, "/anyOf/0/type/sub"))
+		assert.Equal(t, "escaped pointer prop", lookupSchemaJSONPointer(rawSchema, "/properties/a~0b~1c")["patternDescription"])
+
+		p, m := parseSchemaErrorLineWithSchema(`/anyOf/0: pattern: "no" does not match regular expression "^ok$"`, rawSchema)
+		assert.Equal(t, "anyOf[0]", p)
+		assert.Equal(t, `"no" does not match expected pattern (must be ok)`, m)
+
+		_, unchanged := parseSchemaErrorLineWithSchema(`/anyOf/0: pattern: "no" does not match regular expression "^other$"`, rawSchema)
+		assert.Equal(t, `pattern: "no" does not match regular expression "^other$"`, unchanged)
+
+		nestedIDPath, nestedIDMsg := parseValidatingChainWithSchema(
+			`validating https://example.com/root.json: validating /anyOf/0: validating https://example.com/sub.json: pattern: "no" does not match regular expression "^ok$"`,
+			rawSchema,
+		)
+		assert.Equal(t, "anyOf.0", nestedIDPath)
+		assert.Equal(t, `pattern: "no" does not match regular expression "^ok$"`, nestedIDMsg)
+
+		urnAnchorPath, urnAnchorMsg := parseValidatingChainWithSchema(
+			`validating urn:example:root: validating /properties/field: validating #localAnchor: missing required field`,
+			rawSchema,
+		)
+		assert.Equal(t, "field", urnAnchorPath)
+		assert.Equal(t, "missing required field", urnAnchorMsg)
+
+		anonFallbackPath, _ := parseValidatingChainWithSchema(
+			`validating <anonymous schema>: validating /properties/field: invalid value`,
+			nil,
+		)
+		assert.Equal(t, "field", anonFallbackPath)
+	})
+
+	t.Run("object isolation guards cross-property keywords and unknown required keys", func(t *testing.T) {
+		maxPropsSchema := []byte(`{
+			"type": "object",
+			"properties": {"a": {"type": "integer"}, "b": {"type": "string"}},
+			"maxProperties": 1
+		}`)
+		violations, err := ValidateDataAgainstSchema(maxPropsSchema, map[string]any{"a": "not-int", "b": "ok"})
+		require.NoError(t, err)
+		require.Len(t, violations, 1)
+
+		unknownRequiredSchema := []byte(`{
+			"type": "object",
+			"properties": {"a": {"type": "string"}},
+			"additionalProperties": false,
+			"required": ["extra"]
+		}`)
+		reqViolations, err := ValidateDataAgainstSchema(unknownRequiredSchema, map[string]any{"extra": "present"})
+		require.NoError(t, err)
+		require.Len(t, reqViolations, 1)
+		assert.Contains(t, reqViolations[0].Message, `"extra"`)
+		assert.NotContains(t, reqViolations[0].Message, "missing properties")
 	})
 }

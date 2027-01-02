@@ -204,3 +204,48 @@ spec:
 	assert.True(t, codes["http-mutating-in-resolver"])
 	assert.True(t, codes["unknown-provider-input"])
 }
+
+func TestDiagnostics_UnsupportedAPIVersionReportedAlongsideOtherFindings(t *testing.T) {
+	t.Parallel()
+
+	reg, err := builtin.DefaultRegistry(context.Background())
+	require.NoError(t, err)
+
+	content := []byte(`# Editor header check
+apiVersion: scafctl.io/v2
+kind: Solution
+metadata:
+  name: bad-header-lsp
+spec:
+  resolvers:
+    appName:
+      description: Resolver with undefined reference
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: _.missingRef
+`)
+
+	diags := Diagnostics(content, "solution.yaml", "scafctl", reg)
+	require.GreaterOrEqual(t, len(diags), 2)
+
+	var (
+		sawAPIVersionDiag bool
+		sawMissingRefDiag bool
+	)
+	for _, d := range diags {
+		if d.Code != nil && d.Code.Value == "schema-violation" && d.Range.Start.Line == 1 {
+			sawAPIVersionDiag = true
+			assert.Contains(t, d.Message, "scafctl.io/v1")
+			assert.Contains(t, d.Message, "scafctl.io/v2")
+		}
+		if d.Code != nil && d.Code.Value == "unknown-resolver-reference" {
+			sawMissingRefDiag = true
+		}
+	}
+
+	assert.True(t, sawAPIVersionDiag, "expected LSP diagnostic on line 1 (0-based) naming scafctl.io/v1: %+v", diags)
+	assert.True(t, sawMissingRefDiag, "expected sibling resolver diagnostic alongside apiVersion error: %+v", diags)
+}

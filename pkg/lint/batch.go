@@ -488,6 +488,15 @@ func isDiscoveredSolutionFile(filePath string, recognizedNames map[string]bool) 
 	return bytesHaveSolutionHeader(ext, raw)
 }
 
+const solutionAPIVersionPrefix = "scafctl.io/"
+
+func hasSolutionHeaderValues(apiVersion, kind string) bool {
+	trimmedAPI := strings.TrimSpace(apiVersion)
+	hasScafctlPrefix := len(trimmedAPI) >= len(solutionAPIVersionPrefix) &&
+		strings.EqualFold(trimmedAPI[:len(solutionAPIVersionPrefix)], solutionAPIVersionPrefix)
+	return hasScafctlPrefix || strings.EqualFold(strings.TrimSpace(kind), solution.SolutionKind)
+}
+
 func bytesHaveSolutionHeader(ext string, raw []byte) bool {
 	switch ext {
 	case ".yaml", ".yml":
@@ -514,35 +523,34 @@ func yamlBytesHaveSolutionHeader(raw []byte) bool {
 	if root.Kind != yaml.MappingNode {
 		return false
 	}
+	var apiVersion, kind string
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		kNode := root.Content[i]
 		vNode := root.Content[i+1]
+		if vNode.Kind != yaml.ScalarNode || vNode.Tag == "!!null" {
+			continue
+		}
 		switch kNode.Value {
 		case "apiVersion":
-			if vNode.Value == solution.DefaultAPIVersion {
-				return true
-			}
+			apiVersion = vNode.Value
 		case "kind":
-			if vNode.Value == solution.SolutionKind {
-				return true
-			}
+			kind = vNode.Value
 		}
 	}
-	return false
+	return hasSolutionHeaderValues(apiVersion, kind)
 }
 
 func jsonBytesHaveSolutionHeader(raw []byte) bool {
 	if len(raw) == 0 {
 		return false
 	}
-	var header struct {
-		APIVersion string `json:"apiVersion"`
-		Kind       string `json:"kind"`
-	}
-	if err := json.Unmarshal(raw, &header); err != nil {
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
 		return false
 	}
-	return header.APIVersion == solution.DefaultAPIVersion || header.Kind == solution.SolutionKind
+	apiVersion, _ := doc["apiVersion"].(string)
+	kind, _ := doc["kind"].(string)
+	return hasSolutionHeaderValues(apiVersion, kind)
 }
 
 func relativeDisplayPath(baseDir, absPath string) string {

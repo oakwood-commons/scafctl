@@ -4,10 +4,13 @@
 package schema
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -72,26 +75,203 @@ func ValidateDataAgainstSchema(schemaBytes []byte, data any) ([]Violation, error
 		return nil, fmt.Errorf("parsing schema: %w", err)
 	}
 
-	var schema jsonschema.Schema
-	if err := json.Unmarshal(jsonBytes, &schema); err != nil {
+	var s jsonschema.Schema
+	if err := json.Unmarshal(jsonBytes, &s); err != nil {
 		return nil, fmt.Errorf("unmarshalling schema: %w", err)
 	}
 
-	resolved, err := schema.Resolve(nil)
+	resolved, err := s.Resolve(nil)
 	if err != nil {
 		return nil, fmt.Errorf("resolving schema: %w", err)
 	}
 
-	if err := resolved.Validate(data); err != nil {
-		return parseValidationErrors(err), nil
+	valErr := resolved.Validate(data)
+	if valErr == nil {
+		return nil, nil
 	}
 
-	return nil, nil
+	var rawSchema map[string]any
+	_ = json.Unmarshal(jsonBytes, &rawSchema)
+
+	dataMap, isMap := data.(map[string]any)
+	if !isMap || !canIsolateTopLevelProperties(&s) {
+		return parseValidationErrorsWithSchema(valErr, rawSchema), nil
+	}
+
+	return collectObjectViolations(resolved, &s, rawSchema, dataMap, valErr), nil
 }
 
-// parseValidationErrors converts a jsonschema validation error into structured violations.
+// canIsolateTopLevelProperties reports whether top-level object properties can
+// be validated independently without altering cross-property schema semantics.
+func canIsolateTopLevelProperties(s *jsonschema.Schema) bool {
+	return s != nil &&
+		len(s.Properties) > 0 &&
+		s.Ref == "" &&
+		s.DynamicRef == "" &&
+		s.Enum == nil &&
+		s.Const == nil &&
+		s.AllOf == nil &&
+		s.AnyOf == nil &&
+		s.OneOf == nil &&
+		s.Not == nil &&
+		s.If == nil &&
+		s.PatternProperties == nil &&
+		s.PropertyNames == nil &&
+		s.DependentRequired == nil &&
+		s.DependentSchemas == nil &&
+		s.DependencyStrings == nil &&
+		s.DependencySchemas == nil &&
+		s.UnevaluatedProperties == nil &&
+		s.MinProperties == nil &&
+		s.MaxProperties == nil
+}
+
+type parsedViolation struct {
+	violation  Violation
+	topProp    string
+	hasTopProp bool
+}
+
+// collectObjectViolations iteratively collects violations across top-level
+// object properties so a failure in one property (visited in arbitrary map
+// iteration order) does not hide violations in sibling properties, unknown root
+// keys, or missing required properties.
+func collectObjectViolations(
+	resolved *jsonschema.Resolved,
+	s *jsonschema.Schema,
+	rawSchema map[string]any,
+	dataMap map[string]any,
+	firstErr error,
+) []Violation {
+	working := maps.Clone(dataMap)
+	var allViolations []Violation
+
+	curErr := firstErr
+	for range len(dataMap) + 1 {
+		batch := parseValidationErrorsInternal(curErr, rawSchema)
+		progressed := false
+		for _, pv := range batch {
+			v := pv.violation
+			if !pv.hasTopProp && v.Path == "" && strings.HasPrefix(v.Message, "required: missing properties:") {
+				filteredMsg, keep := filterGenuineMissingProperties(s.Required, dataMap)
+				if !keep {
+					continue
+				}
+				v.Message = filteredMsg
+			}
+			allViolations = append(allViolations, v)
+
+			if pv.hasTopProp {
+				if _, isDefinedProp := s.Properties[pv.topProp]; isDefinedProp {
+					if _, exists := working[pv.topProp]; exists {
+						delete(working, pv.topProp)
+						progressed = true
+					}
+				}
+			} else if v.Path == "" {
+				if keys := extractUnknownPropertyNames(v.Message); len(keys) > 0 {
+					for _, k := range keys {
+						if _, exists := working[k]; exists {
+							delete(working, k)
+							progressed = true
+						}
+					}
+				}
+			}
+		}
+		if !progressed {
+			break
+		}
+		curErr = resolved.Validate(working)
+		if curErr == nil {
+			break
+		}
+	}
+
+	slices.SortStableFunc(allViolations, func(a, b Violation) int {
+		aRoot := a.Path == ""
+		bRoot := b.Path == ""
+		if aRoot != bRoot {
+			if aRoot {
+				return 1
+			}
+			return -1
+		}
+		if aRoot {
+			return 0
+		}
+		if c := cmp.Compare(a.Path, b.Path); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Message, b.Message)
+	})
+	return allViolations
+}
+
+func filterGenuineMissingProperties(required []string, originalMap map[string]any) (string, bool) {
+	var missing []string
+	for _, req := range required {
+		if _, exists := originalMap[req]; !exists {
+			missing = append(missing, req)
+		}
+	}
+	if len(missing) == 0 {
+		return "", false
+	}
+	return fmt.Sprintf("required: missing properties: %q", missing), true
+}
+
+func extractUnknownPropertyNames(msg string) []string {
+	const prefix = `unknown key "`
+	idx := strings.Index(msg, prefix)
+	if idx < 0 {
+		return nil
+	}
+	rest := msg[idx+len("unknown key "):]
+	var keys []string
+	for {
+		rest = strings.TrimLeft(rest, " ,")
+		if !strings.HasPrefix(rest, `"`) {
+			break
+		}
+		end := 1
+		for end < len(rest) {
+			if rest[end] == '\\' && end+1 < len(rest) {
+				end += 2
+				continue
+			}
+			if rest[end] == '"' {
+				break
+			}
+			end++
+		}
+		if end >= len(rest) {
+			break
+		}
+		unquoted, err := strconv.Unquote(rest[:end+1])
+		rest = rest[end+1:]
+		if err == nil {
+			keys = append(keys, unquoted)
+		}
+	}
+	return keys
+}
+
+// parseValidationErrorsWithSchema converts a jsonschema validation error into structured violations.
 // The google/jsonschema-go library returns multi-line error strings.
-func parseValidationErrors(err error) []Violation {
+func parseValidationErrorsWithSchema(err error, rawSchema map[string]any) []Violation {
+	parsed := parseValidationErrorsInternal(err, rawSchema)
+	if parsed == nil {
+		return nil
+	}
+	violations := make([]Violation, len(parsed))
+	for i, pv := range parsed {
+		violations[i] = pv.violation
+	}
+	return violations
+}
+
+func parseValidationErrorsInternal(err error, rawSchema map[string]any) []parsedViolation {
 	if err == nil {
 		return nil
 	}
@@ -99,51 +279,65 @@ func parseValidationErrors(err error) []Violation {
 	errMsg := err.Error()
 	lines := strings.Split(errMsg, "\n")
 
-	var violations []Violation
+	var violations []parsedViolation
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
 
-		path, message := parseSchemaErrorLine(line)
-		violations = append(violations, Violation{
-			Path:    path,
-			Message: message,
-		})
+		violations = append(violations, parseSchemaErrorLineInternal(line, rawSchema))
 	}
 
 	if len(violations) == 0 {
-		violations = append(violations, Violation{
-			Path:    "",
-			Message: errMsg,
+		violations = append(violations, parsedViolation{
+			violation: Violation{
+				Path:    "",
+				Message: errMsg,
+			},
 		})
 	}
 
 	return violations
 }
 
-// parseSchemaErrorLine attempts to extract a path and message from a validation error line.
+// parseSchemaErrorLineWithSchema attempts to extract a path and message from a validation error line.
 // The google/jsonschema-go library formats errors as chains of "validating X:" prefixes
 // followed by the actual error message. This function collapses that chain into a dot-path.
-func parseSchemaErrorLine(line string) (path, message string) {
+func parseSchemaErrorLineWithSchema(line string, rawSchema map[string]any) (path, message string) {
+	pv := parseSchemaErrorLineInternal(line, rawSchema)
+	return pv.violation.Path, pv.violation.Message
+}
+
+func parseSchemaErrorLineInternal(line string, rawSchema map[string]any) parsedViolation {
 	line = strings.TrimPrefix(line, "- ")
 	line = strings.TrimPrefix(line, "at ")
 
 	// Handle "validating X: validating Y: ... actual message" chains
 	if strings.HasPrefix(line, "validating ") {
-		return parseValidatingChain(line)
+		return parseValidatingChainInternal(line, rawSchema)
 	}
 
 	if idx := strings.Index(line, ": "); idx > 0 {
 		candidate := line[:idx]
 		// JSON pointer paths start with /
 		if strings.HasPrefix(candidate, "/") {
-			return jsonPointerToDotPath(candidate), cleanSchemaMessage(line[idx+2:])
+			rawMsg := rewritePatternViolationMessage(line[idx+2:], rawSchema, candidate)
+			return parsedViolation{
+				violation: Violation{
+					Path:    jsonPointerToDotPath(candidate),
+					Message: cleanSchemaMessage(rawMsg),
+				},
+			}
 		}
 	}
 
-	return "", cleanSchemaMessage(line)
+	return parsedViolation{
+		violation: Violation{
+			Path:    "",
+			Message: cleanSchemaMessage(rewritePatternViolationMessage(line, rawSchema, "")),
+		},
+	}
 }
 
 // validatingPrefix is the prefix used by google/jsonschema-go in error chains.
@@ -153,7 +347,21 @@ const validatingPrefix = "validating "
 // into a dot-path and final message. It skips schema URLs, $defs type references,
 // and structural JSON pointer segments (properties, additionalProperties, items).
 func parseValidatingChain(line string) (string, string) {
+	return parseValidatingChainWithSchema(line, nil)
+}
+
+func parseValidatingChainWithSchema(line string, rawSchema map[string]any) (string, string) {
+	pv := parseValidatingChainInternal(line, rawSchema)
+	return pv.violation.Path, pv.violation.Message
+}
+
+func parseValidatingChainInternal(line string, rawSchema map[string]any) parsedViolation {
 	var segments []string
+	var lastSchemaPtr string
+	var topProp string
+	hasTopProp := false
+	sawSchemaFrame := false
+	atRootScope := true
 	remaining := line
 
 	for strings.HasPrefix(remaining, validatingPrefix) {
@@ -168,27 +376,68 @@ func parseValidatingChain(line string) (string, string) {
 		segment := remaining[:colonIdx]
 		remaining = remaining[colonIdx+2:]
 
-		// Skip schema URLs
-		if strings.HasPrefix(segment, "http://") || strings.HasPrefix(segment, "https://") {
+		// Skip synthetic anonymous-schema root frames ("root", "<anonymous schema>")
+		// and schema $id URIs/anchors; if nested inside an outer schema frame,
+		// update lastSchemaPtr so patternDescription lookup resolves against the
+		// active schema scope rather than a stale pointer.
+		if segment == "root" || segment == "<anonymous schema>" {
+			if sawSchemaFrame {
+				lastSchemaPtr = "/"
+				atRootScope = false
+			}
+			sawSchemaFrame = true
 			continue
 		}
+		if isSchemaIDSegment(segment) {
+			if sawSchemaFrame {
+				lastSchemaPtr = segment
+				atRootScope = false
+			}
+			sawSchemaFrame = true
+			continue
+		}
+		sawSchemaFrame = true
 
 		// Handle JSON pointer segments (e.g., /properties/spec, /$defs/SolutionSpec/properties/resolvers)
 		if strings.HasPrefix(segment, "/") {
+			if atRootScope {
+				if rest, ok := strings.CutPrefix(segment, "/properties/"); ok {
+					propToken := rest
+					if slashIdx := strings.IndexByte(rest, '/'); slashIdx >= 0 {
+						propToken = rest[:slashIdx]
+					}
+					topProp = unescapeJSONPointerToken(propToken)
+					hasTopProp = true
+				}
+				atRootScope = false
+			}
+
+			lastSchemaPtr = segment
 			parts := strings.Split(strings.TrimPrefix(segment, "/"), "/")
 			// Extract only property-name segments, skipping structural parts
 			var ptrSegments []string
 			skipNext := false
-			for _, part := range parts {
+			takeNextAsProp := false
+			for _, rawPart := range parts {
+				part := unescapeJSONPointerToken(rawPart)
 				if skipNext {
 					// Skip the type name after $defs
 					skipNext = false
 					continue
 				}
-				switch part {
+				if takeNextAsProp {
+					takeNextAsProp = false
+					if part != "" {
+						ptrSegments = append(ptrSegments, part)
+					}
+					continue
+				}
+				switch rawPart {
 				case "$defs":
 					skipNext = true // next segment is a type name
-				case "properties", "additionalProperties", "items":
+				case "properties":
+					takeNextAsProp = true // next segment is a literal property name
+				case "additionalProperties", "items":
 					// structural — skip
 				default:
 					if part != "" {
@@ -201,6 +450,8 @@ func parseValidatingChain(line string) (string, string) {
 			continue
 		}
 
+		atRootScope = false
+
 		// Skip CamelCase type names (schema type references like SolutionSpec, ResolverResolver)
 		if len(segment) > 0 && segment[0] >= 'A' && segment[0] <= 'Z' {
 			continue
@@ -208,14 +459,93 @@ func parseValidatingChain(line string) (string, string) {
 
 		// Keep lowercase property names as path segments
 		if segment != "" {
+			if !hasTopProp && len(segments) == 0 {
+				topProp = segment
+				hasTopProp = true
+			}
 			segments = appendDedupe(segments, segment)
 		}
 	}
 
 	dotPath := strings.Join(segments, ".")
+	remaining = rewritePatternViolationMessage(remaining, rawSchema, lastSchemaPtr)
 	message := cleanSchemaMessage(remaining)
 
-	return dotPath, message
+	return parsedViolation{
+		violation: Violation{
+			Path:    dotPath,
+			Message: message,
+		},
+		topProp:    topProp,
+		hasTopProp: hasTopProp,
+	}
+}
+
+func isSchemaIDSegment(segment string) bool {
+	if strings.HasPrefix(segment, "#") {
+		return true
+	}
+	if strings.HasPrefix(segment, "/") {
+		return false
+	}
+	return strings.Contains(segment, ":")
+}
+
+const (
+	patternErrPrefix = "pattern: "
+	patternErrInfix  = " does not match regular expression "
+)
+
+func rewritePatternViolationMessage(msg string, rawSchema map[string]any, schemaPtr string) string {
+	if rawSchema == nil || !strings.HasPrefix(msg, patternErrPrefix) {
+		return msg
+	}
+	node := lookupSchemaJSONPointer(rawSchema, schemaPtr)
+	if node == nil {
+		return msg
+	}
+	patternDesc, _ := node["patternDescription"].(string)
+	patternStr, _ := node["pattern"].(string)
+	if patternDesc == "" || patternStr == "" {
+		return msg
+	}
+	suffix := patternErrInfix + strconv.Quote(patternStr)
+	if !strings.HasSuffix(msg, suffix) {
+		return msg
+	}
+	quotedVal := strings.TrimSuffix(strings.TrimPrefix(msg, patternErrPrefix), suffix)
+	return fmt.Sprintf("%s does not match expected pattern (%s)", quotedVal, patternDesc)
+}
+
+func lookupSchemaJSONPointer(root map[string]any, ptr string) map[string]any {
+	if root == nil {
+		return nil
+	}
+	if ptr == "" || ptr == "/" {
+		return root
+	}
+	if !strings.HasPrefix(ptr, "/") {
+		return nil
+	}
+	parts := strings.Split(strings.TrimPrefix(ptr, "/"), "/")
+	var cur any = root
+	for _, rawPart := range parts {
+		part := unescapeJSONPointerToken(rawPart)
+		switch node := cur.(type) {
+		case map[string]any:
+			cur = node[part]
+		case []any:
+			idx, err := strconv.Atoi(part)
+			if err != nil || idx < 0 || idx >= len(node) {
+				return nil
+			}
+			cur = node[idx]
+		default:
+			return nil
+		}
+	}
+	m, _ := cur.(map[string]any)
+	return m
 }
 
 // appendDedupe appends s to the slice only if it differs from the last element.
@@ -247,8 +577,8 @@ func suffixPrefixOverlap(a, b []string) int {
 var defsPattern = regexp.MustCompile(`#?/?\$defs/[A-Za-z0-9_]+(?:/[A-Za-z0-9_\[\]]+)*`)
 
 // additionalPropsPattern matches "unexpected additional properties [\"key1\", \"key2\"]"
-// and rewrites it to the cleaner "unknown key \"key1\", \"key2\"" format.
-var additionalPropsPattern = regexp.MustCompile(`unexpected additional properties \[([^\]]+)\]`)
+// (or Go's space-separated %q slice format) and rewrites it to "unknown key ...".
+var additionalPropsPattern = regexp.MustCompile(`unexpected additional properties \[("(?:\\.|[^"\\])*"(?:,?\s*"(?:\\.|[^"\\])*")*)\]`)
 
 // cleanSchemaMessage strips verbose $defs/... references and rewrites common
 // schema validation phrases to produce cleaner, user-facing output.
@@ -290,9 +620,7 @@ func jsonPointerToDotPath(ptr string) string {
 	parts := strings.Split(ptr, "/")
 	var result strings.Builder
 	for i, part := range parts {
-		// Unescape JSON pointer encoding
-		part = strings.ReplaceAll(part, "~1", "/")
-		part = strings.ReplaceAll(part, "~0", "~")
+		part = unescapeJSONPointerToken(part)
 
 		if i > 0 {
 			// If part is numeric, use array bracket notation
@@ -307,6 +635,10 @@ func jsonPointerToDotPath(ptr string) string {
 		result.WriteString(part)
 	}
 	return result.String()
+}
+
+func unescapeJSONPointerToken(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "~1", "/"), "~0", "~")
 }
 
 // isNumeric returns true if s consists entirely of digits.
