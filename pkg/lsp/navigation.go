@@ -116,8 +116,9 @@ func prepareRenameFromIndex(idx *refindex.Index, pos protocol.Position) *protoco
 
 // Rename computes a WorkspaceEdit renaming the symbol under pos to newName. It
 // returns an error (surfaced to the client) when the cursor is not on a symbol,
-// or when the rename is rejected (invalid name, collision, or an unlocatable
-// reference that would make the rename partial).
+// or when the rename is rejected (split solution using compose, composed
+// partial file, invalid name, collision, or an unlocatable reference that would
+// make the rename partial).
 func Rename(content []byte, uri protocol.DocumentUri, pos protocol.Position, newName string) (*protocol.WorkspaceEdit, error) {
 	sol, idx, err := loadIndex(content)
 	if err != nil {

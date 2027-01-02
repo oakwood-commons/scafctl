@@ -6,10 +6,12 @@ package lsp
 import (
 	"testing"
 
+	"github.com/oakwood-commons/scafctl/pkg/refactor"
 	"github.com/oakwood-commons/scafctl/pkg/refindex"
 	"github.com/oakwood-commons/scafctl/pkg/sourcepos"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	glsp "github.com/tliron/glsp"
 	protocol "github.com/tliron/glsp/protocol_3_16"
 )
 
@@ -173,4 +175,158 @@ func TestRangeContains(t *testing.T) {
 	assert.True(t, rangeContains(r, protocol.Position{Line: 1, Character: 11})) // at end (inclusive)
 	assert.False(t, rangeContains(r, protocol.Position{Line: 1, Character: 12}))
 	assert.False(t, rangeContains(r, protocol.Position{Line: 0, Character: 5})) // wrong line
+}
+
+func TestRename_RefusesSplitSolutions(t *testing.T) {
+	t.Parallel()
+
+	const rootDoc = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: split-lsp
+compose:
+  - workflows/release.yaml
+spec:
+  calls:
+    fetch:
+      provider: message
+      inputs:
+        message: fetching
+  functions:
+    greet:
+      params:
+        - name: who
+      template: "hello {{ .args.who }}"
+  resolvers:
+    region:
+      resolve:
+        with:
+          - call: fetch
+    msg:
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              template:
+                tmpl: "{{ greet ._.region }}"
+  workflow:
+    actions:
+      build:
+        provider: message
+        inputs:
+          message: ok
+`
+
+	const composedDoc = `spec:
+  calls:
+    fetch:
+      provider: message
+      inputs:
+        message: fetching
+  functions:
+    greet:
+      params:
+        - name: who
+      template: "hello {{ .args.who }}"
+  resolvers:
+    region:
+      resolve:
+        with:
+          - call: fetch
+    msg:
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              template:
+                tmpl: "{{ greet ._.region }}"
+  workflow:
+    actions:
+      build:
+        provider: message
+        inputs:
+          message: ok
+`
+
+	defPos := func(t *testing.T, content string, kind refindex.SymbolKind, name string) protocol.Position {
+		t.Helper()
+		_, idx, err := loadIndex([]byte(content))
+		require.NoError(t, err)
+		def, ok := idx.Definition(kind, name)
+		require.True(t, ok, "expected definition for %s %q", kind, name)
+		return toLSPPosition(def.Range.Start)
+	}
+
+	kinds := []struct {
+		kind    refindex.SymbolKind
+		oldName string
+		newName string
+	}{
+		{refindex.SymbolResolver, "region", "area"},
+		{refindex.SymbolAction, "build", "compile"},
+		{refindex.SymbolCall, "fetch", "download"},
+		{refindex.SymbolFunction, "greet", "welcome"},
+	}
+
+	for _, kc := range kinds {
+		t.Run("compose_root_"+kc.kind.String(), func(t *testing.T) {
+			t.Parallel()
+			pos := defPos(t, rootDoc, kc.kind, kc.oldName)
+			we, err := Rename([]byte(rootDoc), navURI, pos, kc.newName)
+			require.ErrorIs(t, err, refactor.ErrComposeRoot)
+			assert.Nil(t, we)
+
+			sol, _, loadErr := loadIndex([]byte(rootDoc))
+			require.NoError(t, loadErr)
+			_, directErr := refactor.RenameSymbol(sol, kc.kind, kc.oldName, kc.newName)
+			require.Error(t, directErr)
+			assert.Equal(t, directErr.Error(), err.Error())
+
+			s := newTestServer(t)
+			noop := &glsp.Context{Notify: func(string, any) {}}
+			require.NoError(t, s.didOpen(noop, &protocol.DidOpenTextDocumentParams{
+				TextDocument: protocol.TextDocumentItem{URI: navURI, Text: rootDoc},
+			}))
+			srvEdit, srvErr := s.rename(nil, &protocol.RenameParams{
+				TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+					TextDocument: protocol.TextDocumentIdentifier{URI: navURI},
+					Position:     pos,
+				},
+				NewName: kc.newName,
+			})
+			require.ErrorIs(t, srvErr, refactor.ErrComposeRoot)
+			assert.Nil(t, srvEdit)
+			assert.Equal(t, directErr.Error(), srvErr.Error())
+		})
+
+		t.Run("composed_file_"+kc.kind.String(), func(t *testing.T) {
+			t.Parallel()
+			pos := defPos(t, composedDoc, kc.kind, kc.oldName)
+			we, err := Rename([]byte(composedDoc), navURI, pos, kc.newName)
+			require.ErrorIs(t, err, refactor.ErrComposedFile)
+			assert.Nil(t, we)
+
+			sol, _, loadErr := loadIndex([]byte(composedDoc))
+			require.NoError(t, loadErr)
+			_, directErr := refactor.RenameSymbol(sol, kc.kind, kc.oldName, kc.newName)
+			require.Error(t, directErr)
+			assert.Equal(t, directErr.Error(), err.Error())
+
+			s := newTestServer(t)
+			noop := &glsp.Context{Notify: func(string, any) {}}
+			require.NoError(t, s.didOpen(noop, &protocol.DidOpenTextDocumentParams{
+				TextDocument: protocol.TextDocumentItem{URI: navURI, Text: composedDoc},
+			}))
+			srvEdit, srvErr := s.rename(nil, &protocol.RenameParams{
+				TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+					TextDocument: protocol.TextDocumentIdentifier{URI: navURI},
+					Position:     pos,
+				},
+				NewName: kc.newName,
+			})
+			require.ErrorIs(t, srvErr, refactor.ErrComposedFile)
+			assert.Nil(t, srvEdit)
+			assert.Equal(t, directErr.Error(), srvErr.Error())
+		})
+	}
 }

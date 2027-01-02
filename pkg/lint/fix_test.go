@@ -4,6 +4,8 @@
 package lint
 
 import (
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -502,6 +504,103 @@ func TestResolverNameFromLocation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestComputeFixPlan_SplitSolutionRenamesRootOnly(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	wfDir := filepath.Join(dir, "workflows")
+	require.NoError(t, os.MkdirAll(wfDir, 0o750))
+
+	composedContent := `spec:
+  workflow:
+    actions:
+      deploy:
+        provider: message
+        inputs:
+          message:
+            rslvr: my-shared
+`
+	composedPath := filepath.Join(wfDir, "release.yaml")
+	require.NoError(t, os.WriteFile(composedPath, []byte(composedContent), 0o600))
+
+	rootContent := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: split-fix
+compose:
+  - workflows/release.yaml
+spec:
+  resolvers:
+    my-region:
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: us-east-1
+    my-shared:
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: prod
+    label:
+      dependsOn:
+        - my-region
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                rslvr: my-region
+`
+	rootPath := filepath.Join(dir, "solution.yaml")
+	require.NoError(t, os.WriteFile(rootPath, []byte(rootContent), 0o600))
+
+	plan, err := ComputeFixPlan([]byte(rootContent), rootPath, provider.NewRegistry())
+	require.NoError(t, err)
+	require.NotNil(t, plan)
+	assert.True(t, plan.Changed)
+	assert.Equal(t, 1, plan.AppliedCount())
+	assert.Equal(t, 1, plan.SkippedCount())
+
+	fixed := string(plan.NewContent)
+	assert.Contains(t, fixed, "myRegion:")
+	assert.Contains(t, fixed, "- myRegion")
+	assert.Contains(t, fixed, "rslvr: myRegion")
+	assert.NotContains(t, fixed, "my-region")
+	assert.Contains(t, fixed, "my-shared:", "resolver referenced in composed file must remain untouched")
+
+	dirRoot, rErr := os.OpenRoot(dir)
+	require.NoError(t, rErr)
+	defer func() { _ = dirRoot.Close() }()
+	composedGot, readErr := dirRoot.ReadFile("workflows/release.yaml")
+	require.NoError(t, readErr)
+	assert.Equal(t, composedContent, string(composedGot))
+}
+
+func TestComputeFixPlan_ComposedPartialSkipsHyphenatedRename(t *testing.T) {
+	t.Parallel()
+
+	const partialYAML = `spec:
+  resolvers:
+    my-region:
+      description: Deployment region
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: us-east-1
+`
+	plan, err := ComputeFixPlan([]byte(partialYAML), "workflows/release.yaml", provider.NewRegistry())
+	require.NoError(t, err)
+	require.NotNil(t, plan)
+	assert.False(t, plan.Changed)
+	assert.Equal(t, 0, plan.AppliedCount())
+	assert.Equal(t, 1, plan.SkippedCount())
+	assert.Equal(t, partialYAML, string(plan.NewContent))
 }
 
 func BenchmarkComputeFixPlan(b *testing.B) {

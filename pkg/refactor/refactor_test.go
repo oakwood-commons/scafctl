@@ -279,6 +279,187 @@ func TestApply_InsertionAtOffset(t *testing.T) {
 	assert.Equal(t, "abc-def", string(out))
 }
 
+const splitRootAllKindsFixture = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: split-root
+compose:
+  - workflows/release.yaml
+spec:
+  calls:
+    fetch:
+      provider: message
+      inputs:
+        message: fetching
+  functions:
+    greet:
+      params:
+        - name: who
+      template: "hello {{ .args.who }}"
+  resolvers:
+    region:
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              value: us-east-1
+  workflow:
+    actions:
+      build:
+        provider: message
+        inputs:
+          message: ok
+`
+
+const composedFileAllKindsFixture = `spec:
+  calls:
+    fetch:
+      provider: message
+      inputs:
+        message: fetching
+  functions:
+    greet:
+      params:
+        - name: who
+      template: "hello {{ .args.who }}"
+  resolvers:
+    region:
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              value: us-east-1
+  workflow:
+    actions:
+      build:
+        provider: message
+        inputs:
+          message: ok
+`
+
+func TestRenameSymbol_RefusesSplitSolutions(t *testing.T) {
+	t.Parallel()
+
+	kinds := []struct {
+		name    string
+		kind    refindex.SymbolKind
+		oldName string
+		newName string
+		callFn  func(*solution.Solution, string, string) (*RenameResult, error)
+	}{
+		{"resolver", refindex.SymbolResolver, "region", "area", RenameResolver},
+		{"action", refindex.SymbolAction, "build", "compile", RenameAction},
+		{"call", refindex.SymbolCall, "fetch", "download", RenameCall},
+		{"function", refindex.SymbolFunction, "greet", "welcome", RenameFunction},
+	}
+
+	for _, kc := range kinds {
+		t.Run("compose_root_"+kc.name, func(t *testing.T) {
+			t.Parallel()
+			sol := loadSolution(t, splitRootAllKindsFixture)
+			res, err := kc.callFn(sol, kc.oldName, kc.newName)
+			require.ErrorIs(t, err, ErrComposeRoot)
+			assert.Nil(t, res)
+
+			resTpl, errTpl := RenameSymbolWithTemplates(sol, kc.kind, kc.oldName, kc.newName, RenameOptions{
+				IncludeTemplates: true,
+				SolutionDir:      t.TempDir(),
+			})
+			require.ErrorIs(t, errTpl, ErrComposeRoot)
+			assert.Nil(t, resTpl)
+		})
+
+		t.Run("composed_file_"+kc.name, func(t *testing.T) {
+			t.Parallel()
+			sol := loadSolution(t, composedFileAllKindsFixture)
+			res, err := kc.callFn(sol, kc.oldName, kc.newName)
+			require.ErrorIs(t, err, ErrComposedFile)
+			assert.Nil(t, res)
+
+			resTpl, errTpl := RenameSymbolWithTemplates(sol, kc.kind, kc.oldName, kc.newName, RenameOptions{
+				IncludeTemplates: true,
+				SolutionDir:      t.TempDir(),
+			})
+			require.ErrorIs(t, errTpl, ErrComposedFile)
+			assert.Nil(t, resTpl)
+
+			lenientSol := &solution.Solution{}
+			require.NoError(t, lenientSol.LoadFromBytesLenient([]byte(composedFileAllKindsFixture)))
+			resLenient, errLenient := kc.callFn(lenientSol, kc.oldName, kc.newName)
+			require.ErrorIs(t, errLenient, ErrComposedFile)
+			assert.Nil(t, resLenient)
+		})
+	}
+}
+
+func TestRenameSymbol_AllowsHeaderlessWithMetadataAndPartialHeaders(t *testing.T) {
+	t.Parallel()
+
+	t.Run("no header but with metadata succeeds across all kinds", func(t *testing.T) {
+		t.Parallel()
+		y := `metadata:
+  name: headerless-tasks
+spec:
+  calls:
+    fetch:
+      provider: message
+      inputs:
+        message: fetching
+  functions:
+    greet:
+      params:
+        - name: who
+      template: "hello {{ .args.who }}"
+  resolvers:
+    region:
+      resolve:
+        with:
+          - call: fetch
+    msg:
+      dependsOn:
+        - region
+      resolve:
+        with:
+          - provider: go-template
+            inputs:
+              template:
+                tmpl: "{{ greet ._.region }}"
+  workflow:
+    actions:
+      build:
+        provider: message
+        inputs:
+          message:
+            expr: _.region
+`
+		resR, err := RenameResolver(loadSolution(t, y), "region", "area")
+		require.NoError(t, err)
+		assert.Len(t, resR.Edits, 4)
+
+		resA, err := RenameAction(loadSolution(t, y), "build", "compile")
+		require.NoError(t, err)
+		assert.Len(t, resA.Edits, 1)
+
+		resC, err := RenameCall(loadSolution(t, y), "fetch", "download")
+		require.NoError(t, err)
+		assert.Len(t, resC.Edits, 2)
+
+		resF, err := RenameFunction(loadSolution(t, y), "greet", "welcome")
+		require.NoError(t, err)
+		assert.Len(t, resF.Edits, 2)
+	})
+
+	t.Run("apiVersion alone or kind alone is not treated as composed file", func(t *testing.T) {
+		t.Parallel()
+		for _, header := range []string{"apiVersion: scafctl.io/v1\n", "kind: Solution\n"} {
+			sol := loadSolution(t, header+"spec:\n  resolvers:\n    region:\n      resolve:\n        with:\n          - provider: parameter\n            inputs:\n              value: us\n")
+			res, err := RenameResolver(sol, "region", "area")
+			require.NoError(t, err)
+			assert.Len(t, res.Edits, 1)
+		}
+	})
+}
+
 func BenchmarkRenameResolver(b *testing.B) {
 	sol := &solution.Solution{}
 	if err := sol.UnmarshalFromBytes([]byte(renameFixture)); err != nil {
