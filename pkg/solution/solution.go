@@ -60,11 +60,11 @@ func DefaultVersion() *semver.Version {
 type Solution struct {
 	// APIVersion defines the versioned schema of this representation of a Solution.
 	// Default: "scafctl.io/v1"
-	APIVersion string `json:"apiVersion" yaml:"apiVersion" doc:"The API version of the solution" example:"scafctl.io/v1" pattern:"^[a-z0-9]+\\.io/v[0-9]+(alpha[0-9]+|beta[0-9]+)?$"`
+	APIVersion string `json:"apiVersion" yaml:"apiVersion" doc:"The API version of the solution" example:"scafctl.io/v1" pattern:"^scafctl\\.io/v1$" patternDescription:"must be scafctl.io/v1"`
 
 	// Kind is a string value representing the REST resource this object represents.
 	// Must be "Solution".
-	Kind string `json:"kind" yaml:"kind" doc:"The kind of resource" example:"Solution" pattern:"^Solution$"`
+	Kind string `json:"kind" yaml:"kind" doc:"The kind of resource" example:"Solution" pattern:"^Solution$" patternDescription:"must be Solution"`
 
 	// Metadata describes the solution as a product. It is immutable per version
 	// and is indexed in the catalog. Metadata does not affect execution.

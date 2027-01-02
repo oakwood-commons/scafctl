@@ -284,3 +284,66 @@ func TestFixBatch_DryRunDiffAndWrite(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(diskAfterWrite), "myServiceName:")
 }
+
+func TestBytesHaveSolutionHeader_YAMLAndJSON(t *testing.T) {
+	t.Parallel()
+
+	yamlCases := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{name: "exact header", raw: "apiVersion: scafctl.io/v1\nkind: Solution\n", want: true},
+		{name: "scafctl.io/v2 with lowercase kind", raw: "apiVersion: scafctl.io/v2\nkind: solution\n", want: true},
+		{name: "scafctl.io/v1alpha1 with custom kind", raw: "apiVersion: scafctl.io/v1alpha1\nkind: Widget\n", want: true},
+		{name: "mixed-case Scafctl.io/v1 prefix", raw: "apiVersion: Scafctl.io/v1\nkind: Widget\n", want: true},
+		{name: "bare scafctl.io/ prefix", raw: "apiVersion: scafctl.io/\n", want: true},
+		{name: "foreign apiVersion with lowercase solution kind", raw: "apiVersion: example.io/v1\nkind: solution\n", want: true},
+		{name: "uppercase SOLUTION kind without apiVersion", raw: "kind: SOLUTION\nmetadata:\n  name: demo\n", want: true},
+		{name: "composed fragment without header", raw: "spec:\n  resolvers:\n    a:\n      type: string\n", want: false},
+		{name: "kubernetes deployment manifest", raw: "apiVersion: apps/v1\nkind: Deployment\n", want: false},
+		{name: "config file with scafctl.dev apiVersion", raw: "apiVersion: scafctl.dev/v1\nkind: Config\n", want: false},
+		{name: "rendered action graph", raw: "apiVersion: scafctl.oakwood-commons.github.io/v1alpha1\nkind: ActionGraph\n", want: false},
+		{name: "go-task taskfile", raw: "version: '3'\ntasks:\n  build:\n    cmds: [go build]\n", want: false},
+		{name: "null header values", raw: "apiVersion: null\nkind: ~\n", want: false},
+		{name: "non-scalar header values", raw: "apiVersion: [scafctl.io/v1]\nkind: {name: Solution}\n", want: false},
+		{name: "sequence root", raw: "- apiVersion: scafctl.io/v1\n", want: false},
+		{name: "empty file", raw: "", want: false},
+		{name: "unrendered template syntax", raw: "apiVersion: {{ .ver }}\n", want: false},
+	}
+
+	for _, tc := range yamlCases {
+		t.Run("yaml/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, bytesHaveSolutionHeader(".yaml", []byte(tc.raw)))
+			assert.Equal(t, tc.want, bytesHaveSolutionHeader(".yml", []byte(tc.raw)))
+		})
+	}
+
+	jsonCases := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{name: "exact header", raw: `{"apiVersion":"scafctl.io/v1","kind":"Solution"}`, want: true},
+		{name: "scafctl.io/v2 and lowercase kind", raw: `{"apiVersion":"scafctl.io/v2","kind":"solution"}`, want: true},
+		{name: "scafctl.io/v1alpha1 only", raw: `{"apiVersion":"scafctl.io/v1alpha1"}`, want: true},
+		{name: "foreign apiVersion and uppercase kind", raw: `{"apiVersion":"example.io/v1","kind":"SOLUTION"}`, want: true},
+		{name: "non-string apiVersion with valid Solution kind", raw: `{"apiVersion":123,"kind":"solution"}`, want: true},
+		{name: "unrelated PascalCase Kind key", raw: `{"Kind":"solution"}`, want: false},
+		{name: "package.json", raw: `{"name":"demo","version":"1.0.0"}`, want: false},
+		{name: "composed json without header", raw: `{"spec":{"resolvers":{}}}`, want: false},
+		{name: "json array root", raw: `[{"apiVersion":"scafctl.io/v1"}]`, want: false},
+		{name: "empty json", raw: ``, want: false},
+		{name: "malformed json", raw: `{"apiVersion":`, want: false},
+	}
+
+	for _, tc := range jsonCases {
+		t.Run("json/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, bytesHaveSolutionHeader(".json", []byte(tc.raw)))
+		})
+	}
+
+	assert.False(t, bytesHaveSolutionHeader(".txt", []byte("apiVersion: scafctl.io/v1\nkind: Solution\n")))
+}

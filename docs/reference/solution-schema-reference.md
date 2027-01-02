@@ -37,7 +37,7 @@ scafctl explain solution
 
 | Field | Type | Required | Constraints | Description |
 |-------|------|----------|-------------|-------------|
-| `apiVersion` | `string` | Yes | pattern: `^[a-z0-9]+\.io/v[0-9]+(alpha[0-9]+\|beta[0-9]+)?$` | The API version of the solution |
+| `apiVersion` | `string` | Yes | pattern: `^scafctl\.io/v1$` | The API version of the solution |
 | `kind` | `string` | Yes | pattern: `^Solution$` | The kind of resource |
 | `metadata` | `Metadata` | Yes | -- | Metadata about the solution |
 | `metadata.name` | `string` | Yes | len: 3..60; pattern: `^[a-z0-9]([a-z0-9-]+[a-z0-9])?$` | The unique name of the solution |

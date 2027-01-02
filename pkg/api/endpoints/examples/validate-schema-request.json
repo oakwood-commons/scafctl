@@ -1,7 +1,7 @@
 {
   "schema": "solution",
   "data": {
-    "apiVersion": "scafctl.io/v1beta1",
+    "apiVersion": "scafctl.io/v1",
     "kind": "Solution",
     "metadata": { "name": "my-solution" },
     "spec": { "resolvers": {} }
