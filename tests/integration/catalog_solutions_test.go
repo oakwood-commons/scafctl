@@ -4,6 +4,7 @@
 package integration
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
+	"github.com/go-logr/logr"
+	"github.com/oakwood-commons/scafctl/pkg/catalog"
 	"github.com/oakwood-commons/scafctl/pkg/cmd/scafctl"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	"github.com/oakwood-commons/scafctl/pkg/paths"
@@ -24,6 +28,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
+	"github.com/oakwood-commons/scafctl/pkg/solution/builder"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/stretchr/testify/assert"
@@ -31,7 +36,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const catalogSolutionTestTimeout = 2 * time.Minute
+const (
+	catalogSolutionTestTimeout = 2 * time.Minute
+	canonicalCatalogSourceURL  = "https://github.com/oakwood-commons/scafctl"
+)
 
 type catalogManifestEntry struct {
 	Name string
@@ -148,8 +156,29 @@ func TestCatalogSolutionsManifestAndWorkflows(t *testing.T) {
 		var sol solution.Solution
 		require.NoError(t, sol.UnmarshalFromBytes(rawSol), "unmarshaling %s", entry.Path)
 		assert.Equal(t, entry.Name, sol.Metadata.Name, "manifest name must match metadata.name in %s", entry.Path)
+		assert.Equal(t, canonicalCatalogSourceURL, sol.Metadata.Source, "%s must declare canonical metadata.source", entry.Path)
 	}
 	assert.Equal(t, expectedNames, gotNames)
+
+	pkgEnv := isolatedCatalogEnv(t)
+	helloSolPath := filepath.Join(root, "examples", "solutions", "hello-world", "solution.yaml")
+	pkgOut, pkgErr, pkgCode := runScafctlWithEnvInDir(
+		t,
+		t.TempDir(),
+		pkgEnv,
+		"package", "solution",
+		"-f", helloSolPath,
+		"--strict",
+		"--skip-lint",
+		"--skip-tests",
+		"--no-vendor",
+	)
+	require.Equal(t, exitcode.Success, pkgCode, "package hello-world failed:\n%s\n%s", pkgOut, pkgErr)
+	localCat, err := catalog.NewLocalCatalogAt(filepath.Join(pkgEnv["XDG_DATA_HOME"], "scafctl", "catalog"), logr.Discard())
+	require.NoError(t, err)
+	helloInfo, err := builder.ResolveBuiltSolution(context.Background(), localCat, "hello-world", semver.MustParse("0.1.0"))
+	require.NoError(t, err)
+	assert.Equal(t, canonicalCatalogSourceURL, helloInfo.Annotations[catalog.AnnotationSource])
 
 	publishPath := filepath.Join(root, ".github", "workflows", "publish-tutorials.yml")
 	publishBytes, err := os.ReadFile(publishPath) //nolint:gosec // reading workflow fixture

@@ -345,6 +345,7 @@ type Client struct {
 	path         string
 	name         string
 	trackerSlot  *brokerTrackerSlot
+	hostServices *hostServiceGroup
 
 	// socketDir is the host-owned directory holding the plugin's unix socket,
 	// removed by Kill. Empty when the plugin creates its socket itself.
@@ -577,6 +578,7 @@ func newClientWithConnector(
 	opts ...ClientOption,
 ) (*Client, error) {
 	slot := newBrokerTrackerSlot()
+	hostServices := &hostServiceGroup{}
 	providerPlugin, client, socketDir, err := buildPluginClient(
 		pluginPath,
 		opts,
@@ -589,7 +591,7 @@ func newClientWithConnector(
 			return pluginConfig{
 				handshake:          HandshakeConfig,
 				pluginName:         PluginName,
-				grpcPlugin:         &GRPCPlugin{HostDeps: deps, peer: newPluginPeer(pluginPath)},
+				grpcPlugin:         &GRPCPlugin{HostDeps: deps, peer: newPluginPeer(pluginPath), hostServices: hostServices},
 				cmdFn:              cmdFn,
 				skipHostEnv:        o.sanitizeEnv,
 				logger:             logger,
@@ -606,6 +608,7 @@ func newClientWithConnector(
 		},
 	)
 	if err != nil {
+		hostServices.wait()
 		return nil, err
 	}
 
@@ -615,6 +618,7 @@ func newClientWithConnector(
 		path:         pluginPath,
 		name:         pluginNameFromPath(pluginPath),
 		trackerSlot:  slot,
+		hostServices: hostServices,
 		socketDir:    socketDir,
 	}, nil
 }
@@ -731,9 +735,11 @@ func (c *Client) Kill() {
 	if c == nil {
 		return
 	}
+	c.hostServices.cancelAll()
 	if c.pluginClient != nil {
 		c.pluginClient.Kill()
 	}
+	c.hostServices.wait()
 	removeSocketDir(c.socketDir)
 }
 
@@ -791,6 +797,7 @@ type AuthHandlerClient struct {
 	name            string
 	startupDuration time.Duration
 	hostDeps        *HostServiceDeps
+	hostServices    *hostServiceGroup
 
 	wrappersMu  sync.Mutex
 	multiLockMu sync.Mutex
@@ -817,6 +824,7 @@ func newAuthHandlerClientWithConnector(
 	// PromptBroker the HostService server sees. Resolving options a second
 	// time would allocate a different isolated broker.
 	var served *HostServiceDeps
+	hostServices := &hostServiceGroup{}
 	authPlugin, client, socketDir, err := buildPluginClient(
 		pluginPath,
 		opts,
@@ -826,7 +834,7 @@ func newAuthHandlerClientWithConnector(
 			return pluginConfig{
 				handshake:          AuthHandlerHandshakeConfig,
 				pluginName:         AuthHandlerPluginName,
-				grpcPlugin:         &AuthHandlerGRPCPlugin{HostDeps: o.hostDeps, peer: newPluginPeer(pluginPath)},
+				grpcPlugin:         &AuthHandlerGRPCPlugin{HostDeps: o.hostDeps, peer: newPluginPeer(pluginPath), hostServices: hostServices},
 				cmdFn:              cmdFn,
 				skipHostEnv:        o.sanitizeEnv,
 				logger:             logger,
@@ -843,6 +851,7 @@ func newAuthHandlerClientWithConnector(
 		},
 	)
 	if err != nil {
+		hostServices.wait()
 		return nil, err
 	}
 
@@ -853,6 +862,7 @@ func newAuthHandlerClientWithConnector(
 		name:            pluginNameFromPath(pluginPath),
 		startupDuration: time.Since(startupStart),
 		hostDeps:        served,
+		hostServices:    hostServices,
 		socketDir:       socketDir,
 	}, nil
 }
@@ -1027,9 +1037,14 @@ func (c *AuthHandlerClient) ActivateServerMode(ctx context.Context, settings []b
 // Kill terminates the plugin process and removes the directory that held its
 // socket. It is safe to call more than once.
 func (c *AuthHandlerClient) Kill() {
+	if c == nil {
+		return
+	}
+	c.hostServices.cancelAll()
 	if c.pluginClient != nil {
 		c.pluginClient.Kill()
 	}
+	c.hostServices.wait()
 	removeSocketDir(c.socketDir)
 }
 
