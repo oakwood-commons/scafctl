@@ -5,6 +5,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,7 +27,7 @@ func (s *Server) registerRefactorTools() {
 
 	s.addTool(newRenameTool(
 		"rename_resolver", "Rename Resolver", "resolver",
-		"Rename a resolver and every reference to it in a solution YAML file -- and optionally in discovered in-tree external Go template files when include_templates is true -- returning per-file rewritten content with comments and formatting preserved (only the affected identifiers change). Refuses without changes if the new name is invalid, collides with an existing resolver, or any reference in the solution or discovered in-tree templates cannot be located byte-exact -- so it never produces a partial, broken rename. External template discovery is heuristic (runtime-chosen directory paths cannot be statically resolved); top-level incomplete and reasons report any caveats or skipped out-of-tree files. Strictly read-only (never writes to disk); returns per-file rewritten content keyed by path under 'files' (and solution YAML under 'content') for you to write back.",
+		"Rename a resolver and every reference to it in a solution YAML file -- and optionally in discovered in-tree external Go template files when include_templates is true -- returning per-file rewritten content with comments and formatting preserved (only the affected identifiers change). Refuses without changes if the solution is split across files with compose (either a root with compose entries or a composed partial lacking apiVersion, kind, and metadata), if the new name is invalid or collides with an existing resolver, or if any reference in the solution or discovered in-tree templates cannot be located byte-exact -- so it never produces a partial, broken rename. External template discovery is heuristic (runtime-chosen directory paths cannot be statically resolved); top-level incomplete and reasons report any caveats or skipped out-of-tree files. Strictly read-only (never writes to disk); returns per-file rewritten content keyed by path under 'files' (and solution YAML under 'content') for you to write back.",
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return s.handleRename(ctx, request, refindex.SymbolResolver, "resolver")
 	})
@@ -40,7 +41,7 @@ func (s *Server) registerRefactorTools() {
 
 	s.addTool(newRenameTool(
 		"rename_action", "Rename Action", "action",
-		"Rename a workflow action and every reference to it in a solution YAML file -- and optionally in discovered in-tree external Go template files when include_templates is true -- returning per-file rewritten content with comments and formatting preserved (only the affected identifiers change). Rewrites dependsOn entries, CEL '__actions.name' uses, explicit template '.__actions.name' uses, and the definition. Refuses without changes if the new name is invalid, collides with an existing action, or any reference in the solution or discovered in-tree templates cannot be located byte-exact -- so it never produces a partial, broken rename. An action's 'alias' is independent and is not changed. External template discovery is heuristic; top-level incomplete and reasons report any caveats or skipped out-of-tree files. Strictly read-only (never writes to disk); returns per-file rewritten content keyed by path under 'files' (and solution YAML under 'content') for you to write back.",
+		"Rename a workflow action and every reference to it in a solution YAML file -- and optionally in discovered in-tree external Go template files when include_templates is true -- returning per-file rewritten content with comments and formatting preserved (only the affected identifiers change). Rewrites dependsOn entries, CEL '__actions.name' uses, explicit template '.__actions.name' uses, and the definition. Refuses without changes if the solution is split across files with compose (either a root with compose entries or a composed partial lacking apiVersion, kind, and metadata), if the new name is invalid or collides with an existing action, or if any reference in the solution or discovered in-tree templates cannot be located byte-exact -- so it never produces a partial, broken rename. An action's 'alias' is independent and is not changed. External template discovery is heuristic; top-level incomplete and reasons report any caveats or skipped out-of-tree files. Strictly read-only (never writes to disk); returns per-file rewritten content keyed by path under 'files' (and solution YAML under 'content') for you to write back.",
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return s.handleRename(ctx, request, refindex.SymbolAction, "action")
 	})
@@ -54,7 +55,7 @@ func (s *Server) registerRefactorTools() {
 
 	s.addTool(newRenameTool(
 		"rename_call", "Rename Call", "call",
-		"Rename a reusable call (spec.calls) and every 'call:' reference to it in a solution YAML file, returning rewritten content with comments and formatting preserved (only the affected identifiers change). Refuses without changes if the new name is invalid, collides with an existing call, or any reference cannot be located byte-exact -- so it never produces a partial, broken rename. Accepts include_templates for parity across rename tools, though external template scanning is a no-op because spec.calls are only referenced structurally via 'call:' in YAML, never in Go templates. Strictly read-only (never writes to disk); returns per-file rewritten content keyed by path under 'files' (and solution YAML under 'content') for you to write back.",
+		"Rename a reusable call (spec.calls) and every 'call:' reference to it in a solution YAML file, returning rewritten content with comments and formatting preserved (only the affected identifiers change). Refuses without changes if the solution is split across files with compose (either a root with compose entries or a composed partial lacking apiVersion, kind, and metadata), if the new name is invalid or collides with an existing call, or if any reference cannot be located byte-exact -- so it never produces a partial, broken rename. Accepts include_templates for parity across rename tools, though external template scanning is a no-op because spec.calls are only referenced structurally via 'call:' in YAML, never in Go templates. Strictly read-only (never writes to disk); returns per-file rewritten content keyed by path under 'files' (and solution YAML under 'content') for you to write back.",
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return s.handleRename(ctx, request, refindex.SymbolCall, "call")
 	})
@@ -68,7 +69,7 @@ func (s *Server) registerRefactorTools() {
 
 	s.addTool(newRenameTool(
 		"rename_function", "Rename Function", "function",
-		"Rename an author-defined function (spec.functions) and every '{{ name ... }}' invocation of it across templates (including other function bodies) in a solution YAML file -- and optionally in discovered in-tree external Go template files when include_templates is true -- returning per-file rewritten content with comments and formatting preserved (only the affected identifiers change). Built-in and extension functions that share the name are not touched. Refuses without changes if the new name is invalid, collides with an existing function, or any invocation in the solution or discovered in-tree templates cannot be located byte-exact -- so it never produces a partial, broken rename. External template discovery is heuristic; top-level incomplete and reasons report any caveats or skipped out-of-tree files. Strictly read-only (never writes to disk); returns per-file rewritten content keyed by path under 'files' (and solution YAML under 'content') for you to write back.",
+		"Rename an author-defined function (spec.functions) and every '{{ name ... }}' invocation of it across templates (including other function bodies) in a solution YAML file -- and optionally in discovered in-tree external Go template files when include_templates is true -- returning per-file rewritten content with comments and formatting preserved (only the affected identifiers change). Built-in and extension functions that share the name are not touched. Refuses without changes if the solution is split across files with compose (either a root with compose entries or a composed partial lacking apiVersion, kind, and metadata), if the new name is invalid or collides with an existing function, or if any invocation in the solution or discovered in-tree templates cannot be located byte-exact -- so it never produces a partial, broken rename. External template discovery is heuristic; top-level incomplete and reasons report any caveats or skipped out-of-tree files. Strictly read-only (never writes to disk); returns per-file rewritten content keyed by path under 'files' (and solution YAML under 'content') for you to write back.",
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return s.handleRename(ctx, request, refindex.SymbolFunction, "function")
 	})
@@ -224,8 +225,12 @@ func (s *Server) handleRename(_ context.Context, request mcp.CallToolRequest, ki
 		case refindex.SymbolFunction:
 			relatedTool = "find_function_references"
 		}
+		suggestion := fmt.Sprintf("Fix the new name, resolve the collision, or make ambiguous %s references explicit, then retry", symbolLabel)
+		if errors.Is(err, refactor.ErrComposeRoot) || errors.Is(err, refactor.ErrComposedFile) {
+			suggestion = fmt.Sprintf("Update the %s across the root solution and all composed files manually, then run lint_solution to verify", symbolLabel)
+		}
 		return newStructuredError(ErrCodeValidationError, err.Error(),
-			WithSuggestion(fmt.Sprintf("Fix the new name, resolve the collision, or make ambiguous %s references explicit, then retry", symbolLabel)),
+			WithSuggestion(suggestion),
 			WithRelatedTools(relatedTool)), nil
 	}
 

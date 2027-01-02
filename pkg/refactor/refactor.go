@@ -33,6 +33,17 @@ import (
 // IncludeTemplates is true and SolutionDir is empty.
 var ErrMissingSolutionDir = errors.New("include-templates requires a resolvable solution directory")
 
+// ErrComposeRoot is returned by RenameSymbolWithTemplates when the solution
+// declares compose entries, because renaming only the root file would leave
+// references in composed files unchanged.
+var ErrComposeRoot = errors.New("solution uses compose to split across multiple files; renaming in a split solution would leave references in other files unchanged")
+
+// ErrComposedFile is returned by RenameSymbolWithTemplates when the document
+// has no apiVersion, kind, or metadata (a composed partial file), because
+// renaming a single partial file would leave references in the root and
+// sibling files unchanged.
+var ErrComposedFile = errors.New("file has no apiVersion, kind, or metadata and appears to be a composed partial; renaming a single file would leave references in other files unchanged")
+
 // ResolverNamePattern is the canonical pattern a resolver name must match. It
 // mirrors the pattern enforced on resolver names and rslvr references in the
 // spec struct tags.
@@ -154,6 +165,41 @@ func validateNewName(kind refindex.SymbolKind, name string) error {
 	return nil
 }
 
+// isComposedFile reports whether sol lacks apiVersion, kind, and metadata,
+// identifying a composed partial YAML file rather than a standalone solution.
+// When sol has already passed through ApplyDefaults (such as via
+// LoadFromBytesLenient), it inspects the raw source bytes so defaulted header
+// fields do not mask a composed partial.
+func isComposedFile(sol *solution.Solution) bool {
+	if sol.APIVersion == "" && sol.Kind == "" && sol.Metadata.IsZero() {
+		return true
+	}
+	if !hasOnlyDefaultEnvelope(sol) {
+		return false
+	}
+	raw := sol.RawContent()
+	if len(raw) == 0 {
+		return false
+	}
+	var rawSol solution.Solution
+	if err := rawSol.UnmarshalFromBytes(raw); err != nil {
+		return false
+	}
+	return rawSol.APIVersion == "" && rawSol.Kind == "" && rawSol.Metadata.IsZero()
+}
+
+func hasOnlyDefaultEnvelope(sol *solution.Solution) bool {
+	if sol.APIVersion != solution.DefaultAPIVersion || sol.Kind != solution.SolutionKind {
+		return false
+	}
+	if sol.Metadata.Version == nil || !sol.Metadata.Version.Equal(solution.DefaultVersion()) {
+		return false
+	}
+	m := sol.Metadata
+	m.Version = nil
+	return m.IsZero()
+}
+
 // RenameSymbol computes the edits to rename a symbol of the given kind and every
 // reference to it within the single solution file. See
 // RenameSymbolWithTemplates for the refusal conditions and multi-file options.
@@ -167,6 +213,8 @@ func RenameSymbol(sol *solution.Solution, kind refindex.SymbolKind, oldName, new
 //
 // It returns an error, producing NO edits, when:
 //   - sol is nil;
+//   - sol declares compose entries (root of a multi-file solution);
+//   - sol has no apiVersion, kind, or metadata (a composed partial file);
 //   - newName is not a valid name;
 //   - newName equals oldName;
 //   - opts.IncludeTemplates is true and opts.SolutionDir is empty;
@@ -181,6 +229,12 @@ func RenameSymbol(sol *solution.Solution, kind refindex.SymbolKind, oldName, new
 func RenameSymbolWithTemplates(sol *solution.Solution, kind refindex.SymbolKind, oldName, newName string, opts RenameOptions) (*RenameResult, error) {
 	if sol == nil {
 		return nil, fmt.Errorf("rename %s: nil solution", kind)
+	}
+	if len(sol.Compose) > 0 {
+		return nil, fmt.Errorf("rename %s: %w", kind, ErrComposeRoot)
+	}
+	if isComposedFile(sol) {
+		return nil, fmt.Errorf("rename %s: %w", kind, ErrComposedFile)
 	}
 	if err := validateNewName(kind, newName); err != nil {
 		return nil, fmt.Errorf("rename %s: %w", kind, err)

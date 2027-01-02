@@ -175,6 +175,11 @@ does not block your rename. When a rename is refused, update the ambiguous
 reference to an explicit form (`._.name` in templates, `_.name` in CEL) and try
 again.
 
+Renaming also refuses when a solution is split across multiple YAML files with
+`compose:` -- both on a root file that declares `compose:` and on a composed
+partial file (which has `spec` or `bundle` without `apiVersion`, `kind`, or
+`metadata`) -- so references in sibling files are never left out of sync.
+
 ## Renaming actions
 
 `refactor rename action <old> <new>` renames a workflow action defined under
@@ -324,7 +329,7 @@ files were written and which remain unwritten.
 | Code | Meaning |
 | ---- | ------- |
 | 0    | Rename applied (or previewed with `--dry-run`) |
-| 2    | Validation error: invalid new name, name collision, undefined symbol, or an unlocatable reference blocked the rename |
+| 2    | Validation error: split/composed solution, invalid new name, name collision, undefined symbol, or an unlocatable reference blocked the rename |
 | 4    | The solution file could not be resolved, read, or parsed |
 
 ## Summary

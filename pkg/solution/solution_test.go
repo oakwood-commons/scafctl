@@ -1182,3 +1182,48 @@ func TestSolution_ComposedParts(t *testing.T) {
 		assert.NotContains(t, string(jb), "composedParts")
 	})
 }
+
+func TestMetadata_IsZero(t *testing.T) {
+	t.Parallel()
+
+	assert.True(t, (Metadata{}).IsZero())
+	assert.True(t, (Metadata{
+		Tags:        []string{},
+		Maintainers: []Contact{},
+		Links:       []Link{},
+		Annotations: map[string]string{},
+	}).IsZero())
+
+	mt := reflect.TypeFor[Metadata]()
+	for i := range mt.NumField() {
+		field := mt.Field(i)
+		t.Run(field.Name, func(t *testing.T) {
+			t.Parallel()
+			var m Metadata
+			fv := reflect.ValueOf(&m).Elem().Field(i)
+			//nolint:exhaustive // default fails immediately if Metadata adds an unhandled reflect.Kind
+			switch field.Type.Kind() {
+			case reflect.String:
+				fv.SetString("x")
+			case reflect.Slice:
+				fv.Set(reflect.MakeSlice(field.Type, 1, 1))
+			case reflect.Map:
+				mp := reflect.MakeMapWithSize(field.Type, 1)
+				mp.SetMapIndex(reflect.ValueOf("k"), reflect.ValueOf("v"))
+				fv.Set(mp)
+			case reflect.Pointer:
+				switch field.Type {
+				case reflect.TypeFor[*semver.Version]():
+					fv.Set(reflect.ValueOf(DefaultVersion()))
+				case reflect.TypeFor[*spec.Usage]():
+					fv.Set(reflect.ValueOf(&spec.Usage{}))
+				default:
+					t.Fatalf("unhandled pointer field %s (%s) in Metadata.IsZero test", field.Name, field.Type)
+				}
+			default:
+				t.Fatalf("unhandled field %s (%s) in Metadata.IsZero test", field.Name, field.Type)
+			}
+			assert.False(t, m.IsZero(), "Metadata with non-zero %s must not be zero", field.Name)
+		})
+	}
+}

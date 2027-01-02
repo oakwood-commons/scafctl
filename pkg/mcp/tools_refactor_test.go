@@ -11,7 +11,9 @@ import (
 	"testing"
 
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/oakwood-commons/scafctl/pkg/refactor"
 	"github.com/oakwood-commons/scafctl/pkg/refindex"
+	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -699,4 +701,154 @@ func TestHandleRenameCall_IncludeTemplatesIsNoOp(t *testing.T) {
 	filesMap := data["files"].(map[string]any)
 	assert.Len(t, filesMap, 1)
 	assert.Contains(t, filesMap, solPath)
+}
+
+func TestHandleRename_RefusesSplitSolutions(t *testing.T) {
+	t.Parallel()
+
+	const rootYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: mcp-split-root
+compose:
+  - workflows/release.yaml
+spec:
+  calls:
+    fetch:
+      provider: message
+      inputs:
+        message: fetching
+  functions:
+    greet:
+      params:
+        - name: who
+      template: "hello {{ .args.who }}"
+  resolvers:
+    region:
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              value: us-east-1
+  workflow:
+    actions:
+      build:
+        provider: message
+        inputs:
+          message: ok
+`
+
+	const composedYAML = `spec:
+  calls:
+    fetch:
+      provider: message
+      inputs:
+        message: fetching
+  functions:
+    greet:
+      params:
+        - name: who
+      template: "hello {{ .args.who }}"
+  resolvers:
+    region:
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              value: us-east-1
+  workflow:
+    actions:
+      build:
+        provider: message
+        inputs:
+          message: ok
+`
+
+	srv, err := NewServer(WithServerVersion("test"))
+	require.NoError(t, err)
+
+	dir := t.TempDir()
+	wfDir := filepath.Join(dir, "workflows")
+	require.NoError(t, os.MkdirAll(wfDir, 0o750))
+	rootPath := filepath.Join(dir, "solution.yaml")
+	composedPath := filepath.Join(wfDir, "release.yaml")
+	require.NoError(t, os.WriteFile(rootPath, []byte(rootYAML), 0o600))
+	require.NoError(t, os.WriteFile(composedPath, []byte(composedYAML), 0o600))
+
+	t.Cleanup(func() {
+		dirRoot, rErr := os.OpenRoot(dir)
+		require.NoError(t, rErr)
+		defer func() { _ = dirRoot.Close() }()
+		gotRoot, err1 := dirRoot.ReadFile("solution.yaml")
+		require.NoError(t, err1)
+		gotComposed, err2 := dirRoot.ReadFile("workflows/release.yaml")
+		require.NoError(t, err2)
+		assert.Equal(t, rootYAML, string(gotRoot))
+		assert.Equal(t, composedYAML, string(gotComposed))
+	})
+
+	tools := []struct {
+		toolName string
+		kind     refindex.SymbolKind
+		oldName  string
+		newName  string
+		handler  func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error)
+	}{
+		{"rename_resolver", refindex.SymbolResolver, "region", "area", renameResolver(srv)},
+		{"rename_action", refindex.SymbolAction, "build", "compile", renameAction(srv)},
+		{"rename_call", refindex.SymbolCall, "fetch", "download", renameCall(srv)},
+		{"rename_function", refindex.SymbolFunction, "greet", "welcome", renameFunction(srv)},
+	}
+
+	for _, tc := range tools {
+		t.Run("compose_root_"+tc.toolName, func(t *testing.T) {
+			t.Parallel()
+			sol := &solution.Solution{}
+			require.NoError(t, sol.UnmarshalFromBytes([]byte(rootYAML)))
+			_, wantErr := refactor.RenameSymbol(sol, tc.kind, tc.oldName, tc.newName)
+			require.ErrorIs(t, wantErr, refactor.ErrComposeRoot)
+
+			res, _ := callTool(t, tc.toolName, map[string]any{
+				"file":     rootPath,
+				"old_name": tc.oldName,
+				"new_name": tc.newName,
+			}, tc.handler)
+			assert.True(t, res.IsError)
+
+			var te struct {
+				Code       string `json:"code"`
+				Message    string `json:"message"`
+				Suggestion string `json:"suggestion"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(extractText(t, res)), &te))
+			assert.Equal(t, ErrCodeValidationError, te.Code)
+			assert.Equal(t, wantErr.Error(), te.Message)
+			assert.Contains(t, te.Suggestion, "composed files")
+		})
+
+		t.Run("composed_file_"+tc.toolName, func(t *testing.T) {
+			t.Parallel()
+			sol := &solution.Solution{}
+			require.NoError(t, sol.UnmarshalFromBytes([]byte(composedYAML)))
+			_, wantErr := refactor.RenameSymbol(sol, tc.kind, tc.oldName, tc.newName)
+			require.ErrorIs(t, wantErr, refactor.ErrComposedFile)
+
+			res, _ := callTool(t, tc.toolName, map[string]any{
+				"file":     composedPath,
+				"old_name": tc.oldName,
+				"new_name": tc.newName,
+			}, tc.handler)
+			assert.True(t, res.IsError)
+
+			var te struct {
+				Code       string `json:"code"`
+				Message    string `json:"message"`
+				Suggestion string `json:"suggestion"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(extractText(t, res)), &te))
+			assert.Equal(t, ErrCodeValidationError, te.Code)
+			assert.Equal(t, wantErr.Error(), te.Message)
+			assert.Contains(t, te.Suggestion, "composed files")
+		})
+	}
 }

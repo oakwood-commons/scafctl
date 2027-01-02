@@ -172,6 +172,23 @@ type Metadata struct {
 	Usage *spec.Usage `json:"usage,omitempty" yaml:"usage,omitempty" doc:"Optional user-facing usage documentation" required:"false"`
 }
 
+// IsZero reports whether every field of Metadata is empty or unset.
+func (m Metadata) IsZero() bool {
+	return m.Name == "" &&
+		m.Version == nil &&
+		m.DisplayName == "" &&
+		m.Description == "" &&
+		m.Category == "" &&
+		len(m.Tags) == 0 &&
+		len(m.Maintainers) == 0 &&
+		len(m.Links) == 0 &&
+		m.Icon == "" &&
+		m.Banner == "" &&
+		m.Source == "" &&
+		len(m.Annotations) == 0 &&
+		m.Usage == nil
+}
+
 // Catalog controls distribution and visibility of the solution.
 // Catalog metadata does not affect execution behavior.
 type Catalog struct {
