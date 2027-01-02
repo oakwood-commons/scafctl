@@ -7,6 +7,7 @@ metadata:
   displayName: Developer Environment Bootstrap
   description: Verify required CLI tools and minimum semver versions in parallel and non-destructively sync .env from .env.example.
   category: developer-tools
+  source: https://github.com/oakwood-commons/scafctl
   tags:
     - catalog
     - onboarding

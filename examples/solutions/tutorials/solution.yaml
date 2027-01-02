@@ -7,6 +7,7 @@ metadata:
   displayName: Tutorials Workspace
   description: Materialize runnable, OS-native tutorial lab files and offline guides into a local workspace.
   category: learning
+  source: https://github.com/oakwood-commons/scafctl
   tags:
     - tutorials
     - getting-started

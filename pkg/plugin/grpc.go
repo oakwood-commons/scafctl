@@ -43,6 +43,10 @@ type GRPCPlugin struct {
 	// diagnostics it produces can identify the plugin. Set by the host; zero on
 	// the plugin side.
 	peer pluginPeer
+
+	// hostServices tracks HostService callback servers started by GRPCClient so
+	// Client.Kill can cancel and await listener cleanup before returning.
+	hostServices *hostServiceGroup
 }
 
 // GRPCServer registers the gRPC server (plugin side).
@@ -60,20 +64,8 @@ func (p *GRPCPlugin) GRPCClient(ctx context.Context, broker *plugin.GRPCBroker, 
 	var hostServiceID uint32
 	if p.HostDeps != nil {
 		hostServiceID = broker.NextId()
-		deps := p.HostDeps
-		lgr := logger.FromContext(ctx)
-		// AcceptAndServe blocks until the plugin connection closes, which is
-		// managed by the hashicorp/go-plugin framework. The broker server is
-		// shut down automatically when Client.Kill() is called, so no explicit
-		// cancellation is needed here.
-		go func() {
-			broker.AcceptAndServe(hostServiceID, func(opts []grpc.ServerOption) *grpc.Server {
-				s := grpc.NewServer(opts...)
-				proto.RegisterHostServiceServer(s, &HostServiceServer{Deps: *deps})
-				return s
-			})
-			lgr.V(1).Info("HostService broker stopped", "serviceID", hostServiceID)
-		}()
+		deps := *p.HostDeps
+		p.hostServices.start(ctx, broker, hostServiceID, deps, "HostService broker stopped")
 	}
 	return &GRPCClient{
 		client:        proto.NewPluginServiceClient(c),

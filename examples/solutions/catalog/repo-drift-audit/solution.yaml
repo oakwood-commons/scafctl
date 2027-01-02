@@ -7,6 +7,7 @@ metadata:
   displayName: Repository Version Drift Audit
   description: Detect and remediate cross-file Go toolchain version drift across go.mod, Dockerfile, .devcontainer, and GitHub Actions workflows.
   category: developer-tools
+  source: https://github.com/oakwood-commons/scafctl
   tags:
     - catalog
     - drift

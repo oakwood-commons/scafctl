@@ -10,6 +10,7 @@ metadata:
   displayName: Hello World
   description: A minimal starter solution that prints a customizable greeting with zero external dependencies.
   category: getting-started
+  source: https://github.com/oakwood-commons/scafctl
   tags: [hello-world, example, starter, getting-started]
   usage:
     synopsis: Print a customizable greeting message using built-in parameter and message providers.

@@ -19,7 +19,6 @@ import (
 	"github.com/oakwood-commons/scafctl-plugin-sdk/plugin/proto"
 	"github.com/oakwood-commons/scafctl/pkg/auth"
 	"github.com/oakwood-commons/scafctl/pkg/config"
-	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -42,6 +41,10 @@ type AuthHandlerGRPCPlugin struct {
 	// diagnostics it produces can identify the plugin. Set by the host; zero on
 	// the plugin side.
 	peer pluginPeer
+
+	// hostServices tracks HostService callback servers started by GRPCClient so
+	// AuthHandlerClient.Kill can cancel and await listener cleanup before returning.
+	hostServices *hostServiceGroup
 }
 
 // GRPCServer registers the auth handler gRPC server.
@@ -58,19 +61,8 @@ func (p *AuthHandlerGRPCPlugin) GRPCClient(ctx context.Context, broker *plugin.G
 	var hostServiceID uint32
 	if p.HostDeps != nil {
 		hostServiceID = broker.NextId()
-		deps := p.HostDeps
-		lgr := logger.FromContext(ctx)
-		// AcceptAndServe blocks until the broker connection is closed, which
-		// happens automatically when the plugin client is killed (Kill()).
-		// The goroutine therefore does not leak.
-		go func() {
-			broker.AcceptAndServe(hostServiceID, func(opts []grpc.ServerOption) *grpc.Server {
-				s := grpc.NewServer(opts...)
-				proto.RegisterHostServiceServer(s, &HostServiceServer{Deps: *deps})
-				return s
-			})
-			lgr.V(1).Info("auth handler HostService broker stopped", "serviceID", hostServiceID)
-		}()
+		deps := *p.HostDeps
+		p.hostServices.start(ctx, broker, hostServiceID, deps, "auth handler HostService broker stopped")
 	}
 	return &AuthHandlerGRPCClient{
 		client:             proto.NewAuthHandlerServiceClient(c),

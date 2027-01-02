@@ -7,6 +7,7 @@ metadata:
   displayName: AI Harness MCP Config Sync
   description: Resolve OS-appropriate AI agent configuration paths across Windows, macOS, and Linux and deep-merge team MCP servers with .bak backups.
   category: developer-tools
+  source: https://github.com/oakwood-commons/scafctl
   tags:
     - catalog
     - mcp

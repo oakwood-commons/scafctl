@@ -1153,7 +1153,9 @@ func TestProviderOptions_Run_VersionPinnedAndThirdPartyFetcherConvergence(t *tes
 		require.NoError(t, newOpts().Run(warnCtx))
 		assert.Contains(t, errBuf.String(), "from local plugin cache")
 
-		// Corrupt the cached binary in place without assigning new file permission bits.
+		// Replace the cached binary on a fresh inode with executable permissions
+		// preserved so asynchronous kernel write-lock release on the just-exited
+		// plugin process cannot fail with ETXTBSY.
 		cacheStore := plugin.NewCache(filepath.Join(cacheHome, settings.CliBinaryName, "plugins"))
 		entries, err := cacheStore.List()
 		require.NoError(t, err)
@@ -1161,12 +1163,15 @@ func TestProviderOptions_Run_VersionPinnedAndThirdPartyFetcherConvergence(t *tes
 
 		corrupted := append([]byte(nil), binBytes...)
 		corrupted[len(corrupted)-1] ^= 0xff
-		f, err := os.OpenFile(entries[0].Path, os.O_WRONLY|os.O_TRUNC, 0o600)
+		replacedPath, err := cacheStore.Put(
+			entries[0].Name,
+			entries[0].Version,
+			entries[0].Platform,
+			corrupted,
+			plugin.WithRegistryHash(entries[0].RegistryHash),
+		)
 		require.NoError(t, err)
-		_, writeErr := f.Write(corrupted)
-		closeErr := f.Close()
-		require.NoError(t, writeErr)
-		require.NoError(t, closeErr)
+		require.Equal(t, entries[0].Path, replacedPath)
 
 		// Tampered warm cache hit fails closed before registration under default and warn policies.
 		tamperErr := newOpts().Run(defaultCtx)
