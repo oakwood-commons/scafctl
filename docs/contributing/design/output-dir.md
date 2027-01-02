@@ -140,7 +140,7 @@ workflow:
 
 - `invalid-default-output-dir` (Error): rejects literal absolute paths, `~` paths, whitespace-only values, non-strings, `..` traversal, `scrt:`/`tkn:` credentials, and `sensitive: true` or credential-backed resolver references in `spec.workflow.defaultOutputDir`.
 - `redundant-output-dir-var` (Warning): flags prepending `__outputDir` inside `file` or `directory` action `path` / `basePath` inputs.
-- `missing-default-output-dir` (Warning): flags standalone/bundled `solution.yaml` using `file` `write-tree` without `spec.workflow.defaultOutputDir` (task files `actions.yaml` and `taskfile.yaml` are exempt).
+- `missing-default-output-dir` (Warning): flags solutions using `file` `write-tree` without `spec.workflow.defaultOutputDir`.
 - `__outputDir` is listed in `reserved-name`, rejected inside `spec.resolvers` (use `__cwd` there) and `spec.workflow.defaultOutputDir`, and `defaultOutputDir` resolver references participate in `unknown-resolver-reference` and `unused-resolver`.
 
 ---

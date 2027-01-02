@@ -61,6 +61,13 @@ func ScopeWorkflowAndResolvers(
 	return wf, scoped, nil
 }
 
+// HasBareWorkflowSideEffects reports whether a workflow run without selected
+// default actions still has work to perform: finally steps, declared workflow
+// outputs, or at least one state.save target that is not statically disabled.
+func HasBareWorkflowSideEffects(w *action.Workflow, stateCfg *state.Config) bool {
+	return action.HasFinallyActions(w) || action.HasWorkflowOutputs(w) || state.HasActiveSaveTarget(stateCfg)
+}
+
 // BuildStateCommandInfo constructs state.CommandInfo from a subcommand label
 // and parameter map for state provenance metadata.
 func BuildStateCommandInfo(subcommand string, params map[string]any) state.CommandInfo {

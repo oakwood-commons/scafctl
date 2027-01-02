@@ -740,12 +740,6 @@ func TestUnusedResolverSeverity(t *testing.T) {
 		Actions: map[string]*action.Action{"build": {Provider: "static"}},
 	}
 
-	pathFromSolTask := &solution.Solution{}
-	pathFromSolTask.SetPath("/repo/actions.yaml")
-	pathFromSolTask.Spec.Workflow = &action.Workflow{
-		Actions: map[string]*action.Action{"build": {Provider: "static"}},
-	}
-
 	nilActionMapWorkflow := &solution.Solution{}
 	nilActionMapWorkflow.Spec.Workflow = &action.Workflow{
 		Actions: map[string]*action.Action{"dangling": nil},
@@ -754,39 +748,168 @@ func TestUnusedResolverSeverity(t *testing.T) {
 	publicRes := &resolver.Resolver{}
 	internalRes := &resolver.Resolver{Internal: true}
 
-	assert.Equal(t, "", solutionFilePath(nil, ""))
-	assert.False(t, workflowHasNonNilAction(nil))
-	assert.False(t, workflowAllActionsExplicit(nil))
-	assert.False(t, workflowAllActionsExplicit(nilActionMapWorkflow.Spec.Workflow))
-
 	tests := []struct {
-		name     string
-		sol      *solution.Solution
-		res      *resolver.Resolver
-		filePath string
-		want     SeverityLevel
+		name string
+		sol  *solution.Solution
+		res  *resolver.Resolver
+		want SeverityLevel
 	}{
-		{name: "workflow with actions is warning", sol: withWorkflow, res: publicRes, filePath: "solution.yaml", want: SeverityWarning},
-		{name: "empty workflow is warning", sol: emptyWorkflow, res: publicRes, filePath: "solution.yaml", want: SeverityWarning},
-		{name: "empty workflow on actions.yaml is warning", sol: emptyWorkflow, res: publicRes, filePath: "actions.yaml", want: SeverityWarning},
-		{name: "nil action map entry on actions.yaml is warning", sol: nilActionMapWorkflow, res: publicRes, filePath: "actions.yaml", want: SeverityWarning},
+		{name: "workflow with default actions is warning", sol: withWorkflow, res: publicRes, want: SeverityWarning},
+		{name: "empty workflow is warning", sol: emptyWorkflow, res: publicRes, want: SeverityWarning},
+		{name: "nil action map entry is warning", sol: nilActionMapWorkflow, res: publicRes, want: SeverityWarning},
 		{name: "workflow-less is info", sol: &solution.Solution{}, res: publicRes, want: SeverityInfo},
 		{name: "nil solution is info", sol: nil, res: nil, want: SeverityInfo},
 		{name: "workflow-less internal resolver is warning", sol: &solution.Solution{}, res: internalRes, want: SeverityWarning},
-		{name: "toolbox all-explicit workflow is info", sol: toolboxWorkflow, res: publicRes, filePath: "solution.yaml", want: SeverityInfo},
-		{name: "toolbox all-explicit workflow internal resolver is warning", sol: toolboxWorkflow, res: internalRes, filePath: "actions.yaml", want: SeverityWarning},
-		{name: "toolbox with finally on solution.yaml is warning", sol: toolboxWithFinally, res: publicRes, filePath: "solution.yaml", want: SeverityWarning},
-		{name: "toolbox with finally on unbundled actions.yaml is info", sol: toolboxWithFinally, res: publicRes, filePath: "actions.yaml", want: SeverityInfo},
-		{name: "unbundled actions.yaml with default action is info for public resolver", sol: pluginTaskWithDefault, res: publicRes, filePath: "actions.yaml", want: SeverityInfo},
-		{name: "sol.GetPath fallback to actions.yaml is info for public resolver", sol: pathFromSolTask, res: publicRes, filePath: "", want: SeverityInfo},
-		{name: "unbundled actions.yaml with default action is warning for internal resolver", sol: pluginTaskWithDefault, res: internalRes, filePath: "actions.yaml", want: SeverityWarning},
-		{name: "bundled actions.yaml with default action is warning", sol: bundledTaskWithDefault, res: publicRes, filePath: "actions.yaml", want: SeverityWarning},
+		{name: "all-explicit workflow without finally is info", sol: toolboxWorkflow, res: publicRes, want: SeverityInfo},
+		{name: "all-explicit workflow internal resolver is warning", sol: toolboxWorkflow, res: internalRes, want: SeverityWarning},
+		{name: "all-explicit workflow with finally is warning", sol: toolboxWithFinally, res: publicRes, want: SeverityWarning},
+		{name: "plugin workflow with default action is warning for public resolver", sol: pluginTaskWithDefault, res: publicRes, want: SeverityWarning},
+		{name: "plugin workflow with default action is warning for internal resolver", sol: pluginTaskWithDefault, res: internalRes, want: SeverityWarning},
+		{name: "bundled workflow with default action is warning", sol: bundledTaskWithDefault, res: publicRes, want: SeverityWarning},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tt.want, unusedResolverSeverity(tt.sol, tt.res, tt.filePath))
+			assert.Equal(t, tt.want, unusedResolverSeverity(tt.sol, tt.res))
+		})
+	}
+}
+
+func TestSolution_FilenameNeutralValidation(t *testing.T) {
+	t.Parallel()
+
+	reg := provider.NewRegistry()
+	require.NoError(t, reg.Register(newFakeProvider("static", map[string]*jsonschema.Schema{
+		"value": {Type: "string"},
+	})))
+	require.NoError(t, reg.Register(newFakeProvider("file", map[string]*jsonschema.Schema{
+		"operation": {Type: "string"},
+		"basePath":  {Type: "string"},
+		"entries":   {Type: "array"},
+	})))
+
+	fixtures := []struct {
+		name      string
+		yaml      string
+		wantRules map[string]SeverityLevel
+	}{
+		{
+			name: "all-explicit workflow with public query resolver",
+			yaml: `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: opt-in-tasks
+  version: 1.0.0
+spec:
+  resolvers:
+    queryOutput:
+      description: Public query resolver
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: ok
+  workflow:
+    actions:
+      build:
+        description: Build binary
+        explicit: true
+        provider: static
+        inputs:
+          value: done
+`,
+			wantRules: map[string]SeverityLevel{
+				"no-default-action": SeverityInfo,
+				"unused-resolver":   SeverityInfo,
+			},
+		},
+		{
+			name: "default workflow with unreferenced public resolver and write-tree without defaultOutputDir",
+			yaml: `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: generator-demo
+  version: 1.0.0
+spec:
+  resolvers:
+    orphaned:
+      description: Unreferenced public resolver
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: stale
+  workflow:
+    actions:
+      emit:
+        description: Emit files
+        provider: file
+        inputs:
+          operation: write-tree
+          basePath: .
+          entries: []
+`,
+			wantRules: map[string]SeverityLevel{
+				"unused-resolver":            SeverityWarning,
+				"missing-default-output-dir": SeverityWarning,
+			},
+		},
+	}
+
+	inputs := []string{
+		"/repo/actions.yaml",
+		"/repo/harness.yaml",
+		"/repo/solution.yaml",
+		"-",
+	}
+
+	type normalizedFinding struct {
+		Severity SeverityLevel
+		Category string
+		Location string
+		Message  string
+		RuleName string
+		Line     int
+		Column   int
+	}
+
+	normalize := func(res *Result) []normalizedFinding {
+		out := make([]normalizedFinding, 0, len(res.Findings))
+		for _, f := range res.Findings {
+			out = append(out, normalizedFinding{
+				Severity: f.Severity,
+				Category: f.Category,
+				Location: f.Location,
+				Message:  f.Message,
+				RuleName: f.RuleName,
+				Line:     f.Line,
+				Column:   f.Column,
+			})
+		}
+		return out
+	}
+
+	for _, fx := range fixtures {
+		t.Run(fx.name, func(t *testing.T) {
+			t.Parallel()
+			var baseline []normalizedFinding
+			for i, filePath := range inputs {
+				var sol solution.Solution
+				require.NoError(t, sol.UnmarshalFromBytes([]byte(fx.yaml)))
+				res := Solution(&sol, filePath, reg)
+				got := normalize(res)
+				if i == 0 {
+					baseline = got
+				} else {
+					assert.Equal(t, baseline, got, "findings must match between %s and %s", inputs[0], filePath)
+				}
+				for rule, wantSev := range fx.wantRules {
+					matched := filterFindingsByRule(res, rule)
+					require.Len(t, matched, 1, "expected rule %s on %s", rule, filePath)
+					assert.Equal(t, wantSev, matched[0].Severity, "rule %s severity on %s", rule, filePath)
+				}
+			}
 		})
 	}
 }

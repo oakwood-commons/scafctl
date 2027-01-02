@@ -78,25 +78,6 @@ type ActionListEntry struct {
 	Command     string `json:"command" yaml:"command" doc:"CLI command to run this action" maxLength:"2048" example:"scafctl run action build" pattern:"^\\S.*$" patternDescription:"Non-empty CLI invocation command"`
 }
 
-// AllActionsExplicit reports whether w declares at least one non-nil regular
-// action and every non-nil regular action has Explicit set to true.
-func AllActionsExplicit(w *action.Workflow) bool {
-	if w == nil || len(w.Actions) == 0 {
-		return false
-	}
-	hasAction := false
-	for _, act := range w.Actions {
-		if act == nil {
-			continue
-		}
-		hasAction = true
-		if !act.Explicit {
-			return false
-		}
-	}
-	return hasAction
-}
-
 // BuildActionList returns the sorted list of regular workflow actions for a
 // solution, suitable for 'run action --list' and kvx array rendering. It always
 // returns a non-nil slice so structured serialization emits [] instead of null
@@ -234,7 +215,7 @@ func BuildUsage(ctx context.Context, sol *solution.Solution, path, binaryName st
 	}
 
 	runSubcommand := runInfo.BaseCommand
-	if AllActionsExplicit(sol.Spec.Workflow) {
+	if action.AllActionsExplicit(sol.Spec.Workflow) {
 		runSubcommand = binaryName + " run action <name>"
 	}
 
@@ -334,7 +315,7 @@ func BuildUsage(ctx context.Context, sol *solution.Solution, path, binaryName st
 			// Bare 'run solution' and 'run action' execute all resolvers unless
 			// explicit action names are passed, so retain required parameters
 			// whenever a bare workflow command is advertised.
-			retainRequired := !AllActionsExplicit(sol.Spec.Workflow)
+			retainRequired := !action.AllActionsExplicit(sol.Spec.Workflow)
 			visibleParams = filterParamInfosByResolvers(visibleParams, defaultResolvers, retainRequired)
 		}
 	}

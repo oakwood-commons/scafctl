@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/oakwood-commons/kvx/pkg/tui"
+	"github.com/oakwood-commons/scafctl/pkg/action"
 	cmdflags "github.com/oakwood-commons/scafctl/pkg/cmd/flags"
 	"github.com/oakwood-commons/scafctl/pkg/exitcode"
 	provdetail "github.com/oakwood-commons/scafctl/pkg/provider/detail"
@@ -144,7 +145,7 @@ func warnEmptyActionList(w *writer.Writer, sol *solution.Solution, rawPath, bina
 // usageCommandOptions translates the selected source's catalog, version, and
 // pre-release flags into RunCommandOptions so generated commands target the
 // exact same solution selector.
-func (o *ActionOptions) usageCommandOptions(src source.Classification) []inspect.RunCommandOption {
+func (o *sharedResolverOptions) usageCommandOptions(src source.Classification) []inspect.RunCommandOption {
 	var opts []inspect.RunCommandOption
 	if src.Catalog != "" {
 		opts = append(opts, inspect.WithCatalog(src.Catalog))
@@ -156,6 +157,65 @@ func (o *ActionOptions) usageCommandOptions(src source.Classification) []inspect
 		opts = append(opts, inspect.WithPreRelease(true))
 	}
 	return opts
+}
+
+// resolveAvailableActions returns the workflow's displayable ActionUsage entries
+// (falling back to include internal actions when all actions are internal) and
+// their sanitized names for human-facing diagnostics.
+func (o *sharedResolverOptions) resolveAvailableActions(
+	ctx context.Context,
+	binaryName string,
+	sol *solution.Solution,
+	src source.Classification,
+) ([]inspect.ActionUsage, []string) {
+	var actions []inspect.ActionUsage
+	invPrefix := settings.InvocationPrefix(binaryName, settings.CommandPrefixFromContext(ctx))
+	opts := o.usageCommandOptions(src)
+	if usage, err := inspect.BuildUsage(ctx, sol, src.Ref, invPrefix, opts...); err == nil {
+		actions = usage.Actions
+	}
+	if len(actions) == 0 {
+		fallbackOpts := append(append([]inspect.RunCommandOption(nil), opts...), inspect.WithIncludeInternal(true))
+		if usage, err := inspect.BuildUsage(ctx, sol, src.Ref, invPrefix, fallbackOpts...); err == nil {
+			actions = usage.Actions
+		}
+	}
+
+	actionNames := make([]string, 0, len(actions))
+	for _, a := range actions {
+		actionNames = append(actionNames, provdetail.SanitizeInlineText(a.Name))
+	}
+	if len(actionNames) == 0 && sol != nil && sol.Spec.Workflow != nil {
+		for _, name := range action.VisibleActionNames(sol.Spec.Workflow.Actions, false) {
+			actionNames = append(actionNames, provdetail.SanitizeInlineText(name))
+		}
+	}
+	return actions, actionNames
+}
+
+// writeAvailableActions writes an aligned "Available actions:" block to stderr
+// unless quiet output is active.
+func (o *sharedResolverOptions) writeAvailableActions(ctx context.Context, actions []inspect.ActionUsage) {
+	if strings.EqualFold(strings.TrimSpace(o.Output), string(kvx.OutputFormatQuiet)) ||
+		(o.CliParams != nil && o.CliParams.IsQuiet) {
+		return
+	}
+	w := writer.FromContext(ctx)
+	if w == nil || w.IsQuiet() || len(actions) == 0 {
+		return
+	}
+	w.PlainStderr("Available actions:")
+	for _, line := range inspect.FormatAvailableActions(actions) {
+		w.PlainStderr(line)
+	}
+}
+
+func formatNoDefaultActionsMessage(selectionHint string, actionNames []string, futureError bool) string {
+	msg := fmt.Sprintf("no default actions; %s: %s", selectionHint, strings.Join(actionNames, ", "))
+	if futureError {
+		msg += " (this will become an error in a later release)"
+	}
+	return msg
 }
 
 // actionListOutputOptions builds the kvx output configuration for 'run action --list'.

@@ -86,6 +86,7 @@ Key rule categories you will encounter during authoring:
   - `http-mutating-in-resolver` (`warning`): flags HTTP `PUT`/`PATCH`/`DELETE`, GraphQL mutations, and generic REST `POST` inside `spec.resolvers` (read-only GraphQL `query` `POST` payloads pass cleanly).
   - `prefer-provider-over-exec` (`warning`) and `exec-command-injection` (`warning`): prefer deterministic providers (`http`, `git`, `github`, `directory`, `file`, `metadata`, `oci`, `cosign`) over shell stand-ins, and pass dynamic inputs via `args` instead of interpolating `command`.
 - **Fallback & Parameter Guardrails:** `missing-fallback-source`, `parameter-missing-default`, `prefer-parameter-default`, `exec-source-without-fail-on-error`, `transform-shape-mismatch`.
+- **Workflow & Output Directory Guardrails:** `unused-resolver` (`warning` for `internal: true` resolvers and unreferenced public resolvers when a default workflow exists; `info` in workflow-less and all-explicit workflows with no `finally` steps), `no-default-action` (`info` when every action sets `explicit: true`, allowing opt-in task files to pass `--strict` under any filename), `missing-default-output-dir` (`warning` when `file` `write-tree` is used without `spec.workflow.defaultOutputDir`), and `invalid-default-output-dir` (`error`). Validation is content-based: identical YAML produces the same findings regardless of filename or stdin (`-f -`).
 
 See [Validation & Lint Rules Reference](../../reference/lint-rules-reference.md) for the complete catalog and examples for every rule.
 

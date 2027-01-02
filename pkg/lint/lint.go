@@ -36,7 +36,6 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/resolver"
 	resolverRefs "github.com/oakwood-commons/scafctl/pkg/resolver/refs"
 	"github.com/oakwood-commons/scafctl/pkg/schema"
-	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/execute"
 	"github.com/oakwood-commons/scafctl/pkg/solution/inspect"
@@ -601,65 +600,6 @@ var reservedNames = map[string]bool{
 	"_":           true,
 }
 
-// solutionFilePath returns the effective file path for sol, preferring the
-// caller-supplied filePath and falling back to sol.GetPath().
-func solutionFilePath(sol *solution.Solution, filePath string) string {
-	if filePath != "" {
-		return filePath
-	}
-	if sol != nil {
-		return sol.GetPath()
-	}
-	return ""
-}
-
-// isTaskActionFile reports whether filePath names an action or task file
-// (actions.yaml, actions.yml, taskfile.yaml, or taskfile.yml). Both slash and
-// backslash path separators are normalized so path checks behave identically
-// across platforms.
-func isTaskActionFile(filePath string) bool {
-	if filePath == "" || filePath == "-" {
-		return false
-	}
-	normalized := strings.ReplaceAll(filePath, "\\", "/")
-	base := strings.ToLower(filepath.Base(normalized))
-	return settings.IsActionFile(base) || settings.IsTaskFile(base)
-}
-
-// workflowHasNonNilAction reports whether workflow defines at least one
-// non-nil regular action in workflow.actions.
-func workflowHasNonNilAction(workflow *action.Workflow) bool {
-	if workflow == nil {
-		return false
-	}
-	for _, act := range workflow.Actions {
-		if act != nil {
-			return true
-		}
-	}
-	return false
-}
-
-// workflowAllActionsExplicit reports whether workflow defines at least one
-// non-nil regular action and every non-nil action in workflow.actions sets
-// explicit: true.
-func workflowAllActionsExplicit(workflow *action.Workflow) bool {
-	if workflow == nil {
-		return false
-	}
-	hasNonNilAction := false
-	for _, act := range workflow.Actions {
-		if act == nil {
-			continue
-		}
-		hasNonNilAction = true
-		if !act.Explicit {
-			return false
-		}
-	}
-	return hasNonNilAction
-}
-
 // unusedResolverSeverity returns the severity for an unused-resolver finding
 // based on the resolver's visibility and the shape of the solution.
 //
@@ -670,24 +610,19 @@ func workflowAllActionsExplicit(workflow *action.Workflow) bool {
 // For public resolvers (internal: false):
 //   - Workflow-less solutions treat every graph-terminal resolver as an
 //     intended 'run resolver <name>' output and report at INFO.
-//   - Toolbox workflows where every action in workflow.actions sets
-//     explicit: true (with no finally actions) and unbundled task/action files
-//     (actions.yaml, actions.yml, taskfile.yaml, taskfile.yml without
-//     bundle.include) likewise treat public unreferenced resolvers as
+//   - Workflows where every action in workflow.actions sets explicit: true
+//     (with no finally actions) likewise treat public unreferenced resolvers as
 //     queryable 'run resolver <name>' entry points and report at INFO.
-//   - Standard solutions with a default workflow (or an explicit empty
-//     'workflow: {}') report unreferenced resolvers at WARNING.
-func unusedResolverSeverity(sol *solution.Solution, res *resolver.Resolver, filePath string) SeverityLevel {
+//   - Solutions with a default workflow (or an explicit empty 'workflow: {}')
+//     report unreferenced resolvers at WARNING.
+func unusedResolverSeverity(sol *solution.Solution, res *resolver.Resolver) SeverityLevel {
 	if res != nil && res.Internal {
 		return SeverityWarning
 	}
 	if sol == nil || !sol.Spec.HasWorkflow() {
 		return SeverityInfo
 	}
-	if workflowAllActionsExplicit(sol.Spec.Workflow) && len(sol.Spec.Workflow.Finally) == 0 {
-		return SeverityInfo
-	}
-	if isTaskActionFile(solutionFilePath(sol, filePath)) && len(sol.Bundle.Include) == 0 && workflowHasNonNilAction(sol.Spec.Workflow) {
+	if action.AllActionsExplicit(sol.Spec.Workflow) && len(sol.Spec.Workflow.Finally) == 0 {
 		return SeverityInfo
 	}
 	return SeverityWarning
@@ -736,8 +671,8 @@ func lintResolvers(sol *solution.Solution, result *Result, registry providerLook
 		if !referencedResolvers[name] && !hasValidation {
 			// Severity depends on resolver visibility and solution shape: internal
 			// resolvers are always orphans when unreferenced, while public terminal
-			// resolvers in workflow-less or toolbox/task files are query outputs.
-			severity := unusedResolverSeverity(sol, res, result.File)
+			// resolvers in workflow-less or all-explicit workflows are query outputs.
+			severity := unusedResolverSeverity(sol, res)
 			suggestion := "Remove unused resolver or reference it in actions/other resolvers"
 			switch {
 			case severity == SeverityInfo && (sol == nil || !sol.Spec.HasWorkflow()):
@@ -1414,14 +1349,11 @@ func lintWorkflow(sol *solution.Solution, result *Result, registry providerLooku
 			"unused-finally")
 	}
 
-	if workflowAllActionsExplicit(workflow) {
-		filePath := solutionFilePath(sol, result.File)
-		if len(sol.Bundle.Include) > 0 || (filePath != "" && filePath != "-" && !isTaskActionFile(filePath)) {
-			result.addFinding(SeverityWarning, "workflow", "workflow.actions",
-				"every action in workflow.actions sets explicit: true; a bare 'run solution' invocation will execute zero actions",
-				"Omit explicit: true on at least one default workflow action, or name repo task-runner files actions.yaml",
-				"no-default-action")
-		}
+	if action.AllActionsExplicit(workflow) {
+		result.addFinding(SeverityInfo, "workflow", "workflow.actions",
+			"every action in workflow.actions sets explicit: true; a bare 'run solution' invocation will execute zero actions",
+			"Omit explicit: true on at least one default workflow action, or invoke actions by name via 'run action <name>' or 'run solution --action <name>'",
+			"no-default-action")
 	}
 
 	actionNames := make(map[string]bool)
@@ -1590,9 +1522,6 @@ func lintDefaultOutputDir(sol *solution.Solution, result *Result, declaredFuncs 
 
 func lintMissingDefaultOutputDir(sol *solution.Solution, result *Result) {
 	if sol == nil || sol.Spec.Workflow == nil || sol.Spec.Workflow.DefaultOutputDir != nil {
-		return
-	}
-	if isTaskActionFile(solutionFilePath(sol, result.File)) {
 		return
 	}
 
@@ -2165,6 +2094,9 @@ func (r *registryAdapter) Has(name string) bool {
 }
 
 func lintAction(act *action.Action, location string, validDeps map[string]bool, result *Result, declaredFuncs []string) {
+	if act == nil {
+		return
+	}
 	if act.Description == "" {
 		result.addFinding(SeverityInfo, "documentation", location,
 			"action lacks description",

@@ -288,4 +288,44 @@ func TestStatePhaseAResolvers_AndUnionResolvers(t *testing.T) {
 	assert.Equal(t, []*resolver.Resolver{rUnrelated}, execute.UnionResolvers([]*resolver.Resolver{rUnrelated}, nil))
 }
 
+func TestHasBareWorkflowSideEffects(t *testing.T) {
+	t.Parallel()
+
+	allExplicitOnly := &action.Workflow{
+		Actions: map[string]*action.Action{
+			"build": {Name: "build", Explicit: true},
+		},
+	}
+	withFinally := &action.Workflow{
+		Actions: map[string]*action.Action{
+			"build": {Name: "build", Explicit: true},
+		},
+		Finally: map[string]*action.Action{
+			"cleanup": {Name: "cleanup"},
+		},
+	}
+	withOutputs := &action.Workflow{
+		Actions: map[string]*action.Action{
+			"build": {Name: "build", Explicit: true},
+		},
+		Outputs: map[string]*action.WorkflowOutput{
+			"summary": {Value: &spec.ValueRef{Literal: "done"}},
+		},
+	}
+	activeSave := &state.Config{
+		Save: []state.SaveTarget{{Provider: state.FileProviderName}},
+	}
+	disabledSave := &state.Config{
+		Enabled: &spec.ValueRef{Literal: false},
+		Save:    []state.SaveTarget{{Provider: state.FileProviderName}},
+	}
+
+	assert.False(t, execute.HasBareWorkflowSideEffects(nil, nil))
+	assert.False(t, execute.HasBareWorkflowSideEffects(allExplicitOnly, nil))
+	assert.False(t, execute.HasBareWorkflowSideEffects(allExplicitOnly, disabledSave))
+	assert.True(t, execute.HasBareWorkflowSideEffects(withFinally, nil))
+	assert.True(t, execute.HasBareWorkflowSideEffects(withOutputs, nil))
+	assert.True(t, execute.HasBareWorkflowSideEffects(allExplicitOnly, activeSave))
+}
+
 func ptrStr(s string) *string { return &s }

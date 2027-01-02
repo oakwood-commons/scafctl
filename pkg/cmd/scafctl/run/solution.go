@@ -183,7 +183,9 @@ followed by optional key=value / @file / @- resolver parameters.
 Local file paths must use -f/--file.
 
 The solution MUST define a workflow with actions. If no workflow is defined,
-the command will error and suggest using 'scafctl run resolver' instead.
+the command will error and suggest using 'scafctl run resolver' instead. When
+invoked without --action and every regular action sets explicit: true, available
+actions are listed with a warning on stderr.
 
 The execution proceeds in two phases:
 1. RESOLVER PHASE: Resolvers execute in dependency order (concurrent within phases; scoped to the selected actions when --action is set, unless --resolve-all is passed)
@@ -417,8 +419,28 @@ func (o *SolutionOptions) getEffectiveActionConfig(ctx context.Context) config.A
 	return result
 }
 
+// effectiveBinaryName returns the binary name configured for this command.
 func (o *SolutionOptions) effectiveBinaryName(ctx context.Context) string {
 	return o.resolveBinaryName(ctx, o.BinaryName)
+}
+
+// warnNoDefaultActions emits a stderr warning and lists available actions when
+// bare 'run solution' is invoked on a workflow whose regular actions are all
+// marked explicit: true. When the workflow also has no finally steps, no
+// workflow.outputs, and no active state.save target, the warning notes that
+// bare execution will become an error in a later release.
+func (o *SolutionOptions) warnNoDefaultActions(ctx context.Context, sol *solution.Solution, src source.Classification, stateCfg *state.Config) {
+	if o.isQuietActionOutput() {
+		return
+	}
+	w := writer.FromContext(ctx)
+	if w == nil || w.IsQuiet() {
+		return
+	}
+	actions, actionNames := o.resolveAvailableActions(ctx, o.BinaryName, sol, src)
+	futureErr := !execute.HasBareWorkflowSideEffects(sol.Spec.Workflow, stateCfg)
+	w.Warning(formatNoDefaultActionsMessage("use --action <name> to run one of", actionNames, futureErr))
+	o.writeAvailableActions(ctx, actions)
 }
 
 // Run executes the solution
@@ -701,6 +723,14 @@ func (o *SolutionOptions) Run(ctx context.Context) error {
 	stateCfg, stateCfgErr := o.resolveStateConfig(ctx, sol)
 	if stateCfgErr != nil {
 		return o.exitWithCode(ctx, stateCfgErr, exitcode.InvalidInput)
+	}
+
+	if len(o.ActionNames) == 0 && action.AllActionsExplicit(sol.Spec.Workflow) {
+		var activeStateCfg *state.Config
+		if !o.NoState {
+			activeStateCfg = stateCfg
+		}
+		o.warnNoDefaultActions(ctx, sol, sel.Source, activeStateCfg)
 	}
 
 	loadState := func(loadParams map[string]any) error {
