@@ -285,9 +285,12 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 		}
 	default:
 		w.Verbosef("Solution mode: loading plugins from file")
-		var rawDeps []solution.PluginDependency
-		var err error
-		rawDeps, lockPlugins, err = loadPluginsFromSolution(ctx, opts, !shouldKvx && !quiet)
+		var (
+			rawDeps          []solution.PluginDependency
+			resolvedFilePath string
+			err              error
+		)
+		rawDeps, lockPlugins, resolvedFilePath, err = loadPluginsFromSolutionWithPath(ctx, opts, !shouldKvx && !quiet, !quiet)
 		if err != nil {
 			return reclassifyLoadError(err)
 		}
@@ -304,7 +307,7 @@ func runInstall(ctx context.Context, opts *InstallOptions, args []string) error 
 			}
 		}
 		if len(solutionDeps) > 0 && len(lockPlugins) == 0 {
-			if lockErr := checkAdjacentLockError(ctx, opts.File); lockErr != nil {
+			if lockErr := checkAdjacentLockError(resolvedFilePath); lockErr != nil {
 				w.Errorf("failed to load lock file: %v", lockErr)
 				return exitcode.WithCode(lockErr, prepare.ErrorExitCode(lockErr))
 			}
@@ -666,11 +669,7 @@ func reclassifyLoadError(err error) error {
 	}
 }
 
-func checkAdjacentLockError(ctx context.Context, explicitFile string) error {
-	filePath := explicitFile
-	if filePath == "" {
-		filePath, _ = load.DiscoverPath(ctx, load.DiscoveryRiskLow)
-	}
+func checkAdjacentLockError(filePath string) error {
 	if filePath == "" {
 		return nil
 	}
@@ -710,46 +709,63 @@ func loadSolutionWithContext(ctx context.Context, path string) (*solution.Soluti
 
 // loadPluginsFromSolution loads plugin dependencies from a solution file.
 func loadPluginsFromSolution(ctx context.Context, opts *InstallOptions, emitEmptyNotice bool) ([]solution.PluginDependency, []bundler.LockPlugin, error) {
+	deps, lockPlugins, _, err := loadPluginsFromSolutionWithPath(ctx, opts, emitEmptyNotice, false)
+	return deps, lockPlugins, err
+}
+
+func loadPluginsFromSolutionWithPath(ctx context.Context, opts *InstallOptions, emitEmptyNotice, emitDiscoveryNotice bool) ([]solution.PluginDependency, []bundler.LockPlugin, string, error) {
 	w := writer.FromContext(ctx)
 
 	filePath := opts.File
 	if filePath == "" {
-		filePath, _ = load.DiscoverPath(ctx, load.DiscoveryRiskLow)
-	}
-	if filePath == "" {
-		err := fmt.Errorf("no plugin names or solution file provided; use positional args or --file (-f)")
-		w.Errorf("%s", err)
-		return nil, nil, exitcode.WithCode(err, exitcode.InvalidInput)
+		discOpts := []load.DiscoverOption{load.WithDiscoveryMode(settings.DiscoveryModeResolver)}
+		if !load.HasExplicitWorkingDirectory(ctx) {
+			discOpts = append(discOpts, load.WithWalkParents(true))
+		}
+		disc, discErr := load.DiscoverFirst(ctx, load.DiscoveryRiskLow, discOpts...)
+		if discErr != nil {
+			if load.HasSkippedFiles(discErr) {
+				w.Errorf("%v", discErr)
+				return nil, nil, "", exitcode.WithCode(discErr, exitcode.FileNotFound)
+			}
+			err := fmt.Errorf("no plugin names or solution file provided; use positional args or --file (-f)")
+			w.Errorf("%s", err)
+			return nil, nil, "", exitcode.WithCode(err, exitcode.InvalidInput)
+		}
+		if emitDiscoveryNotice {
+			load.ReportDiscoveryNotice(ctx, &disc)
+		}
+		filePath = disc.Path
 	}
 
 	sol, err := loadSolutionWithContext(ctx, filePath)
 	if err != nil {
 		w.Errorf("failed to load solution: %v", err)
-		return nil, nil, exitcode.WithCode(err, exitcode.InvalidInput)
+		return nil, nil, filePath, exitcode.WithCode(err, exitcode.InvalidInput)
 	}
 
 	if len(sol.Bundle.Plugins) == 0 {
 		if emitEmptyNotice {
 			w.Infof("No plugins declared in solution — nothing to install.")
 		}
-		return nil, nil, nil
+		return nil, nil, filePath, nil
 	}
 
 	for _, dep := range sol.Bundle.Plugins {
 		if !plugin.IsValidPluginSegment(dep.ArtifactName()) || (dep.IsAliased() && !plugin.IsValidPluginSegment(dep.LocalName())) {
 			err := fmt.Errorf("invalid plugin dependency name %q in solution: must be a single path segment", dep.DisplayName())
 			w.Errorf("%v", err)
-			return nil, nil, exitcode.WithCode(err, exitcode.InvalidInput)
+			return nil, nil, filePath, exitcode.WithCode(err, exitcode.InvalidInput)
 		}
 		if dep.Kind != "" && !dep.Kind.IsValid() {
 			err := fmt.Errorf("invalid plugin kind %q for %q in solution", dep.Kind, dep.DisplayName())
 			w.Errorf("%v", err)
-			return nil, nil, exitcode.WithCode(err, exitcode.InvalidInput)
+			return nil, nil, filePath, exitcode.WithCode(err, exitcode.InvalidInput)
 		}
 		if dep.Version != "" && (dep.Version == "." || dep.Version == ".." || strings.ContainsAny(dep.Version, `/\`)) {
 			err := fmt.Errorf("invalid plugin version %q for %q in solution", dep.Version, dep.DisplayName())
 			w.Errorf("%v", err)
-			return nil, nil, exitcode.WithCode(err, exitcode.InvalidInput)
+			return nil, nil, filePath, exitcode.WithCode(err, exitcode.InvalidInput)
 		}
 	}
 
@@ -759,5 +775,5 @@ func loadPluginsFromSolution(ctx context.Context, opts *InstallOptions, emitEmpt
 		lockPlugins = lockFile.Plugins
 	}
 
-	return sol.Bundle.Plugins, lockPlugins, nil
+	return sol.Bundle.Plugins, lockPlugins, filePath, nil
 }

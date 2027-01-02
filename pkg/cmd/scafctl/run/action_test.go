@@ -1617,12 +1617,6 @@ func TestShouldWalkParentActions(t *testing.T) {
 			want: false,
 		},
 		{
-			name: "default mode disables walk",
-			opts: sharedResolverOptions{discoveryMode: settings.DiscoveryModeDefault},
-			ctx:  context.Background(),
-			want: false,
-		},
-		{
 			name: "explicit file disables walk",
 			opts: sharedResolverOptions{discoveryMode: settings.DiscoveryModeAction, File: "actions.yaml"},
 			ctx:  context.Background(),
@@ -2011,5 +2005,93 @@ spec:
 		require.NoError(t, invalidCmd.ExecuteContext(ctxWithRepoA))
 		assert.NotContains(t, invalidBuf.String(), "help-walk-tasks")
 		assert.NotContains(t, invalidBuf.String(), "repo-b-tasks")
+	})
+}
+
+func TestActionOptions_Run_SkippedActionFileSuffix(t *testing.T) {
+	t.Parallel()
+
+	const foreignActions = "apiVersion: example.io/v1\nkind: Pipeline\nspec:\n  steps: []\n"
+
+	t.Run("missing action names skipped actions.yaml when falling back to solution.yaml", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "actions.yaml"), []byte(foreignActions), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "solution.yaml"), []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: fallback-sol
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      deploy:
+        provider: message
+        inputs:
+          message: ok
+`), 0o600))
+
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := settings.NewCliParams()
+		cliParams.ExitOnError = false
+
+		opts := &ActionOptions{
+			Names:         []string{"missing"},
+			ActionTimeout: 10 * time.Second,
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        actionScopedTestRegistry(),
+			},
+		}
+		ctx := provider.WithWorkingDirectory(
+			writer.WithWriter(logger.WithLogger(context.Background(), logger.Get(0)), writer.New(streams, cliParams)),
+			dir,
+		)
+		err := opts.Run(ctx)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "skipped actions.yaml (not a scafctl file)")
+	})
+
+	t.Run("no-workflow fallback solution names skipped actions.yaml", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "actions.yaml"), []byte(foreignActions), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "solution.yaml"), []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: no-wf-sol
+  version: 1.0.0
+spec:
+  resolvers: {}
+`), 0o600))
+
+		var stdout, stderr bytes.Buffer
+		streams := &terminal.IOStreams{Out: &stdout, ErrOut: &stderr}
+		cliParams := settings.NewCliParams()
+		cliParams.BinaryName = "mycli"
+		cliParams.ExitOnError = false
+
+		opts := &ActionOptions{
+			Names:         []string{"build"},
+			ActionTimeout: 10 * time.Second,
+			sharedResolverOptions: sharedResolverOptions{
+				IOStreams:       streams,
+				CliParams:       cliParams,
+				ResolverTimeout: 10 * time.Second,
+				PhaseTimeout:    30 * time.Second,
+				registry:        actionScopedTestRegistry(),
+			},
+		}
+		ctx := provider.WithWorkingDirectory(
+			writer.WithWriter(logger.WithLogger(context.Background(), logger.Get(0)), writer.New(streams, cliParams)),
+			dir,
+		)
+		err := opts.Run(ctx)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "skipped actions.yaml (not a mycli file)")
 	})
 }

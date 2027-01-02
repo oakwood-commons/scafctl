@@ -497,7 +497,10 @@ func checkLocalSolutionLock(ctx context.Context, r *runner) (CheckResult, bool) 
 		discCtx = provider.WithWorkingDirectory(ctx, r.workDir)
 	}
 
-	discOpts := load.DiscoveryOptionsFromContext(discCtx)
+	discOpts := append(
+		[]load.DiscoverOption{load.WithDiscoveryMode(settings.DiscoveryModeResolver)},
+		load.DiscoveryOptionsFromContext(discCtx)...,
+	)
 	loader := load.NewDiscoverLoader(
 		load.NewFileLoader(load.WithParseOnly(), load.WithLenient()),
 		r.binName,

@@ -499,10 +499,18 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 		ctx = provider.WithSolutionDirectory(ctx, solutionDir)
 	}
 
+	effectiveBinName := o.BinaryName
+	if effectiveBinName == "" {
+		effectiveBinName = settings.BinaryNameFromContext(ctx)
+	}
+	skippedSuffix := load.FormatSkippedFiles(callerCwd, sel.SkippedPaths(), effectiveBinName)
+
 	if !sol.Spec.HasWorkflow() {
-		return o.exitWithCode(ctx,
-			fmt.Errorf("solution %q has no workflow defined; use '%s run resolver' to execute resolvers without actions", sol.Metadata.Name, o.BinaryName),
-			exitcode.InvalidInput)
+		noWfErr := fmt.Errorf("solution %q has no workflow defined; use '%s run resolver' to execute resolvers without actions", sol.Metadata.Name, o.BinaryName)
+		if skippedSuffix != "" {
+			noWfErr = fmt.Errorf("%w; %s", noWfErr, skippedSuffix)
+		}
+		return o.exitWithCode(ctx, noWfErr, exitcode.InvalidInput)
 	}
 
 	if err := action.ValidateWorkflow(sol.Spec.Workflow, reg); err != nil {
@@ -514,6 +522,9 @@ func (o *ActionOptions) Run(ctx context.Context) error {
 	{
 		filtered, filterErr := action.FilterWorkflowActions(workflow, names)
 		if filterErr != nil {
+			if skippedSuffix != "" {
+				filterErr = fmt.Errorf("%w; %s", filterErr, skippedSuffix)
+			}
 			return o.exitWithCode(ctx, filterErr, exitcode.InvalidInput)
 		}
 		workflow = filtered

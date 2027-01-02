@@ -27,6 +27,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/solution/builder"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
+	"github.com/oakwood-commons/scafctl/pkg/solution/prepare"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/kvx"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
@@ -50,8 +51,6 @@ func lockColumnHints() map[string]tui.ColumnHint {
 		"resolvedFrom":  {DisplayName: "Source"},
 	}
 }
-
-const defaultSolutionPath = "./solution.yaml"
 
 // ValidVendorUpdateOutputTypes lists the output formats accepted by -o/--output.
 var ValidVendorUpdateOutputTypes = kvx.BaseOutputFormats()
@@ -137,13 +136,6 @@ func CommandUpdate(cliParams *settings.Run, ioStreams *terminal.IOStreams, _ str
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			opts.FormatExplicit = cmd.Flags().Changed("output")
 			opts.AppName = resolveBinaryName(cmd.Context(), cliParams, opts.BinaryName) + " lock update"
-			if opts.SolutionPath == "" {
-				path, err := load.DiscoverPath(cmd.Context(), load.DiscoveryRiskLow)
-				if err != nil {
-					path = defaultSolutionPath
-				}
-				opts.SolutionPath = path
-			}
 			return runVendorUpdate(cmd.Context(), opts)
 		},
 	}
@@ -294,7 +286,17 @@ func runVendorUpdateWithDeps(ctx context.Context, opts *UpdateOptions, deps vend
 	}
 
 	lgr := logger.FromContext(ctx)
-	absPath, err := provider.AbsFromContext(ctx, opts.SolutionPath)
+	solutionPath := opts.SolutionPath
+	if solutionPath == "" {
+		disc, discErr := load.DiscoverFirst(ctx, load.DiscoveryRiskLow, load.WithDiscoveryMode(settings.DiscoveryModeResolver))
+		if discErr != nil {
+			w.Errorf("%v", discErr)
+			return exitcode.WithCode(discErr, prepare.ErrorExitCode(discErr))
+		}
+		load.ReportDiscoveryNotice(ctx, &disc)
+		solutionPath = disc.Path
+	}
+	absPath, err := provider.AbsFromContext(ctx, solutionPath)
 	if err != nil {
 		w.Errorf("failed to resolve path: %v", err)
 		return exitcode.WithCode(err, exitcode.InvalidInput)
@@ -303,7 +305,7 @@ func runVendorUpdateWithDeps(ctx context.Context, opts *UpdateOptions, deps vend
 	composedSol, bundleRoot, err := bundler.LoadComposedSolution(absPath)
 	if err != nil {
 		if errors.Is(err, bundler.ErrSolutionRead) {
-			w.Errorf("failed to read solution file %s: %v", opts.SolutionPath, err)
+			w.Errorf("failed to read solution file %s: %v", solutionPath, err)
 			return exitcode.WithCode(err, exitcode.FileNotFound)
 		}
 		w.Errorf("%v", err)
@@ -350,14 +352,14 @@ func runVendorUpdateWithDeps(ctx context.Context, opts *UpdateOptions, deps vend
 		return exitcode.WithCode(err, exitcode.GeneralError)
 	}
 
-	renderVendorUpdateProgress(opts, w, result)
+	renderVendorUpdateProgress(opts, solutionPath, w, result)
 	return emitVendorUpdateReport(ctx, opts, w, *result)
 }
 
-func renderVendorUpdateProgress(opts *UpdateOptions, w *writer.Writer, result *bundler.VendorUpdateResult) {
+func renderVendorUpdateProgress(opts *UpdateOptions, solutionPath string, w *writer.Writer, result *bundler.VendorUpdateResult) {
 	w.Plainln("")
 	if opts.DryRun {
-		w.Plainlnf("Checking vendored dependencies for %s...", opts.SolutionPath)
+		w.Plainlnf("Checking vendored dependencies for %s...", solutionPath)
 	} else {
 		w.Plainln("Updating vendored dependencies...")
 	}

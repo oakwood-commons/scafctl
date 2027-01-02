@@ -64,6 +64,9 @@ var _ Selector = (*Router)(nil)
 type LocalSolution struct {
 	// Path is the solution file or directory.
 	Path string
+	// Discovery holds auto-discovery metadata when Path was chosen by
+	// auto-discovery; nil for explicit paths or fetched sources.
+	Discovery *Discovery
 	// dir is the temporary directory holding a fetched solution; "" when
 	// Path was already local.
 	dir string
@@ -120,8 +123,9 @@ func Local(ctx context.Context, sel Selector, ref string, risk DiscoveryRisk) (*
 		if path == "" {
 			return nil, fmt.Errorf("%w: auto-discovery returned no matches", ErrNoSolutionFound)
 		}
-		reportDiscovery(ctx, s.Discovered[0], discoveryPaths(s.Discovered[1:]))
-		return &LocalSolution{Path: path}, nil
+		d := s.Discovered[0]
+		reportDiscovery(ctx, d, discoveryPaths(s.Discovered[1:]))
+		return &LocalSolution{Path: path, Discovery: &d}, nil
 	case source.KindLocalFile:
 		path, err := provider.AbsFromContext(ctx, s.Source.Ref)
 		if err != nil {

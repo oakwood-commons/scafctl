@@ -28,6 +28,7 @@ type ListOptions struct {
 	Filter          []string
 	Tag             []string
 	Solution        []string
+	positionalRef   string
 
 	// selector overrides the solution source router; tests inject a fake.
 	selector load.Selector
@@ -72,15 +73,19 @@ Examples:
   %[1]s test list -f ./solution.yaml -o json`, cliParams.BinaryName),
 		Args:         cobra.MaximumNArgs(1),
 		SilenceUsage: true,
-		PreRunE:      newVersionedPositionalPreRunE(&opts.File, cliParams, ioStreams, "test list"),
+		PreRunE:      newVersionedPositionalPreRunE(&opts.File, &opts.positionalRef, cliParams, ioStreams, "test list"),
 		RunE: func(cCmd *cobra.Command, _ []string) error {
 			ctx := settings.IntoContext(cCmd.Context(), cliParams)
 
-			opts.IOStreams = ioStreams
-			opts.CliParams = cliParams
-			opts.AppName = resolveTestAppName(cliParams, "test list")
+			runOpts := *opts
+			if runOpts.File == "" && runOpts.positionalRef != "" {
+				runOpts.File = runOpts.positionalRef
+			}
+			runOpts.IOStreams = ioStreams
+			runOpts.CliParams = cliParams
+			runOpts.AppName = resolveTestAppName(cliParams, "test list")
 
-			return runList(ctx, opts)
+			return runList(ctx, &runOpts)
 		},
 	}
 
@@ -105,7 +110,8 @@ func runList(ctx context.Context, opts *ListOptions) error {
 
 	// Priority: --tests-path > -f/positional arg > auto-discover. A URL,
 	// registry, or catalog reference is fetched to a temp directory.
-	local, err := localSolution(ctx, w, opts.selector, opts.TestsPath, opts.File, testsPathHint)
+	emitNotice := !kvx.IsQuietFormat(kvx.OutputFormat(opts.Output))
+	local, err := localSolutionWithNotice(ctx, w, opts.selector, opts.TestsPath, opts.File, testsPathHint, emitNotice)
 	if err != nil {
 		return err
 	}

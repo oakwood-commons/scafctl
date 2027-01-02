@@ -114,12 +114,21 @@ func (s Selection) DiscoveredPath(risk DiscoveryRisk) (string, error) {
 }
 
 // DiscoveredProjectRoot returns the enclosing project root directory when
-// auto-discovery matched an action file in a parent directory, or "" otherwise.
+// auto-discovery matched a file in a parent directory, or "" otherwise.
 func (s Selection) DiscoveredProjectRoot() string {
 	if len(s.Discovered) == 0 {
 		return ""
 	}
 	return s.Discovered[0].ProjectRoot
+}
+
+// SkippedPaths returns any candidate action or task files skipped during
+// auto-discovery because their content belongs to another tool.
+func (s Selection) SkippedPaths() []string {
+	if len(s.Discovered) == 0 {
+		return nil
+	}
+	return s.Discovered[0].SkippedPaths
 }
 
 // SelectionLoader returns a Loader that loads an auto-discovered selection

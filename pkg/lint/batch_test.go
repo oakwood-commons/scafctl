@@ -347,3 +347,68 @@ func TestBytesHaveSolutionHeader_YAMLAndJSON(t *testing.T) {
 
 	assert.False(t, bytesHaveSolutionHeader(".txt", []byte("apiVersion: scafctl.io/v1\nkind: Solution\n")))
 }
+
+func TestExpandTargets_ActionFileSkipRulesAndHeaderChecks(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+
+	// 1. Solution file with wrong header is ALWAYS included so validate reports the error.
+	require.NoError(t, os.WriteFile(filepath.Join(root, "solution.yaml"), []byte("apiVersion: example.io/v1\nkind: Custom\n"), 0o600))
+
+	// 2. Unrelated actions.yaml and go-task taskfile.yaml in subdir are skipped.
+	unrelatedDir := filepath.Join(root, "foreign")
+	require.NoError(t, os.MkdirAll(unrelatedDir, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(unrelatedDir, "actions.yaml"), []byte("apiVersion: example.io/v1\nspec:\n  workflow: {}\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(unrelatedDir, "actions.yml"), []byte("- name: ansible task\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(unrelatedDir, "taskfile.yaml"), []byte("version: '3'\ntasks:\n  build:\n    cmds:\n      - echo ok\n"), 0o600))
+
+	// 3. Headerless scafctl actions.yaml and taskfile.yaml (with spec or compose) ARE included.
+	validActDir := filepath.Join(root, "tasks")
+	require.NoError(t, os.MkdirAll(validActDir, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(validActDir, "actions.yaml"), []byte("metadata:\n  name: repo-tasks\n  version: 1.0.0\nspec:\n  workflow:\n    actions:\n      hello:\n        provider: message\n        inputs:\n          message: hi\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(validActDir, "taskfile.yaml"), []byte("metadata:\n  name: repo-taskfile\n  version: 1.0.0\nspec:\n  workflow:\n    actions:\n      check:\n        provider: message\n        inputs:\n          message: ok\n"), 0o600))
+
+	// 4. Composed partial files, templates, and values.yaml stay ignored.
+	require.NoError(t, os.WriteFile(filepath.Join(root, "composed-resolvers.yaml"), []byte("spec:\n  resolvers:\n    x:\n      type: string\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "values.yaml"), []byte("replicaCount: 2\nimage: nginx\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "template.yaml"), []byte("name: {{ .Values.name | upper }}\n"), 0o600))
+
+	ctx := provider.WithWorkingDirectory(context.Background(), root)
+	expanded, err := ExpandTargets(ctx, []string{"."}, nil, "scafctl")
+	require.NoError(t, err)
+
+	disp := make([]string, 0, len(expanded.Files))
+	for _, f := range expanded.Files {
+		disp = append(disp, expanded.DisplayPaths[f])
+	}
+	assert.Equal(t, []string{"solution.yaml", "tasks/actions.yaml", "tasks/taskfile.yaml"}, disp)
+
+	// Wildcard-leaf glob expansion applies the same rules.
+	globExpanded, err := ExpandTargets(ctx, []string{"**/*.yaml", "*.yaml"}, nil, "scafctl")
+	require.NoError(t, err)
+	globDisp := make([]string, 0, len(globExpanded.Files))
+	for _, f := range globExpanded.Files {
+		globDisp = append(globDisp, globExpanded.DisplayPaths[f])
+	}
+	assert.Equal(t, []string{"solution.yaml", "tasks/actions.yaml", "tasks/taskfile.yaml"}, globDisp)
+
+	// Directory-wildcard globs targeting recognized action/task filenames still filter unrelated files.
+	dirGlobExpanded, err := ExpandTargets(ctx, []string{"**/actions.yaml", "**/actions.yml", "**/taskfile.yaml"}, nil, "scafctl")
+	require.NoError(t, err)
+	dirGlobDisp := make([]string, 0, len(dirGlobExpanded.Files))
+	for _, f := range dirGlobExpanded.Files {
+		dirGlobDisp = append(dirGlobDisp, dirGlobExpanded.DisplayPaths[f])
+	}
+	assert.Equal(t, []string{"tasks/actions.yaml", "tasks/taskfile.yaml"}, dirGlobDisp)
+
+	// Directory-wildcard glob matching only unrelated action files returns ErrNoMatchedFiles.
+	_, errOnlyUnrelated := ExpandTargets(ctx, []string{"**/actions.yml"}, nil, "scafctl")
+	require.ErrorIs(t, errOnlyUnrelated, ErrNoMatchedFiles)
+
+	// Explicit non-glob file target remains unfiltered so direct -f reports errors.
+	explicitExpanded, err := ExpandTargets(ctx, []string{"foreign/actions.yaml"}, nil, "scafctl")
+	require.NoError(t, err)
+	require.Len(t, explicitExpanded.Files, 1)
+	assert.Equal(t, "foreign/actions.yaml", explicitExpanded.DisplayPaths[explicitExpanded.Files[0]])
+}

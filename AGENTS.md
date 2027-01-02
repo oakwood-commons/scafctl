@@ -181,16 +181,21 @@ not repeated), which:
 3. Auto-discovers solution files (`load.DiscoverLoader`) by searching folder
    prefixes (`scafctl/`, `.scafctl/`, `.`) combined with file names
    (`solution.yaml`, `solution.yml`, `scafctl.yaml`, `scafctl.yml`,
-   `solution.json`, `scafctl.json`, `taskfile.yaml`, `taskfile.yml`). A
-   taskfile candidate that parses as YAML but carries none of the recognized
-   solution headers -- `apiVersion: scafctl.io/v1`, `kind: Solution`, or a
-   non-null `spec` (e.g. a go-task taskfile) -- is skipped, with a note
-   under `--verbose`; explicit `-f` keeps the strict error. Action
-   file names (`actions.yaml`, `actions.yml`, or embedder
-   `ActionDiscoveryFileNames`) are searched first in `DiscoveryModeAction`
-   (used by `run action` and `run`/`validate resolver --action`), and as a
-   fallback when no solution file exists in `DiscoveryModeResolver` (used by
-   `run resolver` and `validate resolver`).
+   `solution.json`, `scafctl.json`, `taskfile.yaml`, `taskfile.yml`, plus any
+   configured `discovery.additionalFileNames` / `SolutionDiscoveryFileNames`).
+   Action file names (`actions.yaml`, `actions.yml`, `discovery.actionFiles`, or
+   embedder `ActionDiscoveryFileNames`) are searched first in
+   `DiscoveryModeAction` (used by `run action`, `run`/`validate resolver
+   --action`, and `get schema --action`), and as a fallback when no solution
+   file exists in `DiscoveryModeResolver` (used by `validate`, `test`, `render`,
+   `plugins install`, and `get schema`, which also walk parent directories up to
+   the `.git` boundary unless `--cwd` is set, as well as CWD-only `validate
+   --fix`, `lock update`, `refactor rename`, `get solution .`, `doctor`, `run
+   resolver`, and `validate resolver`). `DiscoveryModeSolution` (the zero-value
+   default used by `run solution` and `package solution`) searches solution and
+   taskfile names only. Action files and taskfiles discovered automatically are
+   checked as `yaml.Node` documents and skipped when empty, non-mapping, or
+   carrying another tool's headers; explicit `-f` targets are never skipped.
 4. With `ArgsAreNamesOrCatalog`, falls back to a valid catalog bare name
    (`catalog.IsValidName`) in the first positional argument when nothing is
    discovered.
@@ -198,9 +203,13 @@ not repeated), which:
 Multi-match ambiguity handling uses risk levels:
 
 - **Low-risk** (`DiscoveryRiskLow`): uses first match, emits a warning about
-  other matches. Used by `run`, `validate`, `test`.
+  other matches. Used by `run`, `validate`, `test`, `render`, `plugins install`,
+  `lock update`.
 - **High-risk** (`DiscoveryRiskHigh`): returns `load.ErrAmbiguousSolution`,
-  requiring `-f`. Used by `build`.
+  requiring `-f`. Used by `package solution`, `validate --fix`, and `refactor
+  rename` (coexisting `solution.yaml` and `actions.yaml` in
+  `DiscoveryModeResolver` return only the solution file with `AlternatePath` set
+  to the action file, so having both is never ambiguous).
 
 The MCP server's `list_solutions` tool uses `findSolutionFiles()`
 (`DiscoverLoader.Discover()` over the working directory and client workspace

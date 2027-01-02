@@ -41,6 +41,7 @@ under a tests/ directory.`, path, path),
 		Args:         cobra.MaximumNArgs(1),
 		PreRun: func(_ *cobra.Command, args []string) {
 			opts.positionalPathErr = nil
+			opts.positionalRef = ""
 			bin := settings.CliBinaryName
 			if cliParams != nil && cliParams.BinaryName != "" {
 				bin = cliParams.BinaryName
@@ -54,22 +55,26 @@ under a tests/ directory.`, path, path),
 				if _, err := source.ValidatePositionalRef(args[0], opts.File, cmdUsage); err != nil {
 					opts.positionalPathErr = err
 				} else {
-					opts.File = args[0]
+					opts.positionalRef = args[0]
 				}
 			}
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := settings.IntoContext(cmd.Context(), cliParams)
 
-			opts.IOStreams = ioStreams
-			opts.CliParams = cliParams
-			opts.AppName = resolveTestAppName(cliParams, "test")
-			opts.Verbose = cliParams != nil && cliParams.Verbose
+			runOpts := *opts
+			if runOpts.File == "" && runOpts.positionalRef != "" {
+				runOpts.File = runOpts.positionalRef
+			}
+			runOpts.IOStreams = ioStreams
+			runOpts.CliParams = cliParams
+			runOpts.AppName = resolveTestAppName(cliParams, "test")
+			runOpts.Verbose = cliParams != nil && cliParams.Verbose
 
 			if writer.FromContext(ctx) == nil {
 				ctx = writer.WithWriter(ctx, writer.New(ioStreams, cliParams))
 			}
-			return runFunctional(ctx, opts)
+			return runFunctional(ctx, &runOpts)
 		},
 	}
 

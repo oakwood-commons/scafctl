@@ -193,7 +193,7 @@ func ExpandTargets(
 		baseDir, _ = os.Getwd()
 	}
 
-	recognizedNames := buildRecognizedFileNameSet(ctx, binaryName)
+	recognized := buildRecognizedFileNames(ctx, binaryName)
 	isBatch := len(targets) > 1
 	seen := make(map[string]bool)
 	var files []string
@@ -235,7 +235,7 @@ func ExpandTargets(
 			sort.Strings(matches)
 			filterWildcardLeaf := HasGlobMeta(filepath.Base(filepath.ToSlash(rawTarget)))
 			for _, m := range matches {
-				if filterWildcardLeaf && !isDiscoveredSolutionFile(m, recognizedNames) {
+				if (filterWildcardLeaf || recognized.sniff[filepath.Base(m)]) && !isDiscoveredSolutionFile(m, recognized) {
 					continue
 				}
 				addCandidate(m)
@@ -253,7 +253,7 @@ func ExpandTargets(
 
 		if fi.IsDir() {
 			isBatch = true
-			walked, walkErr := discoverSolutionsInDir(absTarget, recognizedNames)
+			walked, walkErr := discoverSolutionsInDir(absTarget, recognized)
 			if walkErr != nil {
 				return nil, walkErr
 			}
@@ -369,11 +369,19 @@ func Batch(
 	return batch
 }
 
-func buildRecognizedFileNameSet(ctx context.Context, binaryName string) map[string]bool {
-	names := make(map[string]bool)
+type recognizedFileNames struct {
+	solution map[string]bool
+	sniff    map[string]bool
+}
+
+func buildRecognizedFileNames(ctx context.Context, binaryName string) recognizedFileNames {
+	solNames := make(map[string]bool)
+	var taskNames []string
 	for _, n := range settings.SolutionFileNamesFor(binaryName) {
-		if !settings.IsTaskFile(n) {
-			names[n] = true
+		if settings.IsTaskFile(n) {
+			taskNames = append(taskNames, n)
+		} else {
+			solNames[n] = true
 		}
 	}
 	var (
@@ -394,13 +402,21 @@ func buildRecognizedFileNameSet(ctx context.Context, binaryName string) map[stri
 			additional = cfg.Discovery.AdditionalFileNames
 		}
 	}
-	for _, n := range settings.ActionOnlyFileNames(customActions) {
-		names[n] = true
-	}
 	for _, n := range settings.AppendAdditionalFileNames(nil, additional) {
-		names[n] = true
+		solNames[n] = true
 	}
-	return names
+	sniffNames := make(map[string]bool)
+	for _, n := range taskNames {
+		if !solNames[n] {
+			sniffNames[n] = true
+		}
+	}
+	for _, n := range settings.ActionOnlyFileNames(customActions) {
+		if !solNames[n] {
+			sniffNames[n] = true
+		}
+	}
+	return recognizedFileNames{solution: solNames, sniff: sniffNames}
 }
 
 // NormalizeFindingSourceFiles normalizes finding SourceFile paths for batch
@@ -421,7 +437,7 @@ func NormalizeFindingSourceFiles(findings []*Finding, absFile, disp, baseDir str
 	}
 }
 
-func discoverSolutionsInDir(rootDir string, recognizedNames map[string]bool) ([]string, error) {
+func discoverSolutionsInDir(rootDir string, recognized recognizedFileNames) ([]string, error) {
 	cleanRoot := filepath.Clean(rootDir)
 	root, err := os.OpenRoot(cleanRoot)
 	if err != nil {
@@ -440,7 +456,7 @@ func discoverSolutionsInDir(rootDir string, recognizedNames map[string]bool) ([]
 			}
 			return nil
 		}
-		if isDiscoveredSolutionInRoot(root, cleanRoot, p, recognizedNames) {
+		if isDiscoveredSolutionInRoot(root, cleanRoot, p, recognized) {
 			discovered = append(discovered, p)
 		}
 		return nil
@@ -452,17 +468,24 @@ func discoverSolutionsInDir(rootDir string, recognizedNames map[string]bool) ([]
 	return discovered, nil
 }
 
-func isDiscoveredSolutionInRoot(root *os.Root, cleanRoot, filePath string, recognizedNames map[string]bool) bool {
+func isDiscoveredSolutionInRoot(root *os.Root, cleanRoot, filePath string, recognized recognizedFileNames) bool {
 	base := filepath.Base(filePath)
-	if recognizedNames[base] {
+	if recognized.solution[base] {
 		return true
-	}
-	ext := strings.ToLower(filepath.Ext(base))
-	if ext != ".yaml" && ext != ".yml" && ext != ".json" {
-		return false
 	}
 	rel, err := filepath.Rel(cleanRoot, filepath.Clean(filePath))
 	if err != nil || !filepath.IsLocal(rel) {
+		return false
+	}
+	if recognized.sniff[base] {
+		raw, readErr := root.ReadFile(rel)
+		if readErr != nil {
+			return true
+		}
+		return solution.MayBeSolutionYAML(raw)
+	}
+	ext := strings.ToLower(filepath.Ext(base))
+	if ext != ".yaml" && ext != ".yml" && ext != ".json" {
 		return false
 	}
 	raw, err := root.ReadFile(rel)
@@ -472,10 +495,17 @@ func isDiscoveredSolutionInRoot(root *os.Root, cleanRoot, filePath string, recog
 	return bytesHaveSolutionHeader(ext, raw)
 }
 
-func isDiscoveredSolutionFile(filePath string, recognizedNames map[string]bool) bool {
+func isDiscoveredSolutionFile(filePath string, recognized recognizedFileNames) bool {
 	base := filepath.Base(filePath)
-	if recognizedNames[base] {
+	if recognized.solution[base] {
 		return true
+	}
+	if recognized.sniff[base] {
+		raw, readErr := fs.ReadFileConfined(filePath)
+		if readErr != nil {
+			return true
+		}
+		return solution.MayBeSolutionYAML(raw)
 	}
 	ext := strings.ToLower(filepath.Ext(base))
 	if ext != ".yaml" && ext != ".yml" && ext != ".json" {

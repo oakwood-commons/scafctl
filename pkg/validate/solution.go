@@ -15,6 +15,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/lint"
 	"github.com/oakwood-commons/scafctl/pkg/logger"
 	"github.com/oakwood-commons/scafctl/pkg/provider"
+	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution"
 	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 	"github.com/oakwood-commons/scafctl/pkg/solution/source"
@@ -66,7 +67,14 @@ func Solution(ctx context.Context, filePath string, registry *provider.Registry,
 	// Load leniently so structural problems (e.g. an undefined dependsOn
 	// target) surface as lint findings rather than aborting the load; the
 	// error severity of those findings still drives a non-zero result.
-	opts := append([]load.RouterOption{load.WithLenient()}, routerOpts...)
+	discoverOpts := []load.DiscoverOption{load.WithDiscoveryMode(settings.DiscoveryModeResolver)}
+	if c.Kind == source.KindAutoDiscover && !load.HasExplicitWorkingDirectory(ctx) {
+		discoverOpts = append(discoverOpts, load.WithWalkParents(true))
+	}
+	opts := append([]load.RouterOption{
+		load.WithLenient(),
+		load.WithDiscoverOptions(discoverOpts...),
+	}, routerOpts...)
 	ms, err := load.NewRouterFromContext(ctx, *logger.FromContext(ctx), opts...).Load(ctx, c)
 	if err != nil {
 		return nil, fmt.Errorf("loading solution: %w", err)

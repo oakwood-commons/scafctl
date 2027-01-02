@@ -393,13 +393,13 @@ func TestCLIRouterOptions(t *testing.T) {
 
 	t.Run("defaults", func(t *testing.T) {
 		t.Parallel()
-		r := NewRouter("scafctl", append(CLIRouterOptions(nil, false, settings.DiscoveryModeDefault),
+		r := NewRouter("scafctl", append(CLIRouterOptions(nil, false, settings.DiscoveryModeSolution),
 			WithCatalog(testCatalogIndex(), staticFetcher(new([]catalog.Reference))))...)
 		assert.Nil(t, r.stdin, "nil stdin leaves stdin disabled")
 		require.NotNil(t, r.catalog)
 		assert.False(t, r.catalog.noCache)
 		require.NotNil(t, r.discover)
-		assert.Equal(t, settings.DiscoveryModeDefault, r.discover.mode)
+		assert.Equal(t, settings.DiscoveryModeSolution, r.discover.mode)
 	})
 
 	t.Run("stdin, no-cache, and discovery mode", func(t *testing.T) {

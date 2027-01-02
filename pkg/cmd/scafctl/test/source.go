@@ -28,11 +28,19 @@ const testsPathHint = "use --file (-f) or --tests-path"
 // is appended to a "no solution found" error. Errors are written to w and
 // carry an exit code. The caller must Close the result.
 func localSolution(ctx context.Context, w *writer.Writer, sel load.Selector, testsPath, ref, hint string) (*load.LocalSolution, error) {
+	return localSolutionWithNotice(ctx, w, sel, testsPath, ref, hint, true)
+}
+
+func localSolutionWithNotice(ctx context.Context, w *writer.Writer, sel load.Selector, testsPath, ref, hint string, emitNotice bool) (*load.LocalSolution, error) {
 	if testsPath != "" {
 		return &load.LocalSolution{Path: testsPath}, nil
 	}
 	if sel == nil {
-		sel = load.NewRouterFromContext(ctx, *logger.FromContext(ctx))
+		discoverOpts := []load.DiscoverOption{load.WithDiscoveryMode(settings.DiscoveryModeResolver)}
+		if ref == "" && !load.HasExplicitWorkingDirectory(ctx) {
+			discoverOpts = append(discoverOpts, load.WithWalkParents(true))
+		}
+		sel = load.NewRouterFromContext(ctx, *logger.FromContext(ctx), load.WithDiscoverOptions(discoverOpts...))
 	}
 
 	local, err := load.Local(ctx, sel, ref, load.DiscoveryRiskLow)
@@ -47,14 +55,18 @@ func localSolution(ctx context.Context, w *writer.Writer, sel load.Selector, tes
 		w.Errorf("%s", err)
 		return nil, exitcode.WithCode(err, code)
 	}
+	if emitNotice {
+		load.ReportDiscoveryNotice(ctx, local.Discovery)
+	}
 	return local, nil
 }
 
 // newVersionedPositionalPreRunE builds a PreRunE hook for test subcommands
 // (init, list) that require -f/--file to be a local path and reject bare
 // unversioned positional catalog names.
-func newVersionedPositionalPreRunE(filePtr *string, cliParams *settings.Run, ioStreams *terminal.IOStreams, subcmd string) func(*cobra.Command, []string) error {
+func newVersionedPositionalPreRunE(filePtr, posPtr *string, cliParams *settings.Run, ioStreams *terminal.IOStreams, subcmd string) func(*cobra.Command, []string) error {
 	return func(cCmd *cobra.Command, args []string) error {
+		*posPtr = ""
 		fail := func(err error) error {
 			var w *writer.Writer
 			if cCmd != nil && cCmd.Context() != nil {
@@ -84,7 +96,7 @@ func newVersionedPositionalPreRunE(filePtr *string, cliParams *settings.Run, ioS
 			if c.IsUnversionedName() {
 				return fail(fmt.Errorf("bare names are not supported as positional args for %s; use -f to specify a solution file or a versioned catalog ref (name@version)", subcmd))
 			}
-			*filePtr = args[0]
+			*posPtr = args[0]
 		}
 		return nil
 	}

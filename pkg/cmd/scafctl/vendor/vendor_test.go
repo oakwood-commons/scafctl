@@ -23,6 +23,7 @@ import (
 	"github.com/oakwood-commons/scafctl/pkg/provider"
 	"github.com/oakwood-commons/scafctl/pkg/settings"
 	"github.com/oakwood-commons/scafctl/pkg/solution/bundler"
+	"github.com/oakwood-commons/scafctl/pkg/solution/load"
 	"github.com/oakwood-commons/scafctl/pkg/terminal"
 	"github.com/oakwood-commons/scafctl/pkg/terminal/writer"
 	"github.com/stretchr/testify/assert"
@@ -177,12 +178,12 @@ func TestCommandUpdate_AutoDiscover(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name         string
-		withSolution bool
-		wantReadErr  bool
+		name           string
+		withSolution   bool
+		wantMissingErr bool
 	}{
 		{name: "discovered solution is read", withSolution: true},
-		{name: "nothing discovered falls back to the default path", wantReadErr: true},
+		{name: "nothing discovered reports no solution found", wantMissingErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -199,10 +200,10 @@ func TestCommandUpdate_AutoDiscover(t *testing.T) {
 			ctx := writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams))
 			cmd.SetContext(provider.WithWorkingDirectory(ctx, dir))
 
-			_ = cmd.Execute()
-			if tt.wantReadErr {
-				assert.Contains(t, errOut.String(), "failed to read solution file")
-				assert.Contains(t, errOut.String(), defaultSolutionPath)
+			err := cmd.Execute()
+			if tt.wantMissingErr {
+				require.ErrorIs(t, err, load.ErrNoSolutionFound)
+				assert.Contains(t, errOut.String(), load.ErrNoSolutionFound.Error())
 				return
 			}
 			assert.NotContains(t, errOut.String(), "failed to read solution file")

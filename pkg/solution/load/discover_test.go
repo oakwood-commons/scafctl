@@ -54,6 +54,12 @@ func absDiscoveries(dir string, want []Discovery) []Discovery {
 		if d.ProjectRoot != "" {
 			out[i].ProjectRoot = filepath.Join(dir, filepath.FromSlash(d.ProjectRoot))
 		}
+		if len(d.SkippedPaths) > 0 {
+			out[i].SkippedPaths = make([]string, len(d.SkippedPaths))
+			for j, sp := range d.SkippedPaths {
+				out[i].SkippedPaths[j] = filepath.Join(dir, filepath.FromSlash(sp))
+			}
+		}
 	}
 	return out
 }
@@ -103,8 +109,8 @@ func TestDiscoverLoader_Discover(t *testing.T) {
 			want:  []Discovery{{Path: "solution.yml"}, {Path: "scafctl.yaml"}},
 		},
 		{
-			name:    "default mode ignores action files",
-			files:   map[string]string{"actions.yaml": ""},
+			name:    "solution mode ignores action files",
+			files:   map[string]string{"actions.yaml": solutionTaskfile},
 			wantErr: ErrNoSolutionFound,
 		},
 		{
@@ -133,7 +139,7 @@ func TestDiscoverLoader_Discover(t *testing.T) {
 		{
 			name:  "action mode puts action files first with solution alternate",
 			opts:  []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeAction)},
-			files: map[string]string{"scafctl/solution.yaml": "", "actions.yml": ""},
+			files: map[string]string{"scafctl/solution.yaml": "", "actions.yml": solutionTaskfile},
 			want: []Discovery{
 				{Path: "actions.yml", IsActionFile: true, AlternatePath: "scafctl/solution.yaml"},
 				{Path: "scafctl/solution.yaml"},
@@ -142,7 +148,7 @@ func TestDiscoverLoader_Discover(t *testing.T) {
 		{
 			name:  "action mode without solution file has no alternate",
 			opts:  []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeAction)},
-			files: map[string]string{"actions.yaml": ""},
+			files: map[string]string{"actions.yaml": solutionTaskfile},
 			want:  []Discovery{{Path: "actions.yaml", IsActionFile: true}},
 		},
 		{
@@ -154,7 +160,7 @@ func TestDiscoverLoader_Discover(t *testing.T) {
 		{
 			name:    "action mode excludes taskfiles",
 			opts:    []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeAction)},
-			files:   map[string]string{"taskfile.yaml": ""},
+			files:   map[string]string{"taskfile.yaml": solutionTaskfile},
 			wantErr: ErrNoSolutionFound,
 		},
 		{
@@ -163,17 +169,23 @@ func TestDiscoverLoader_Discover(t *testing.T) {
 				WithDiscoveryMode(settings.DiscoveryModeAction),
 				WithCustomActionFiles([]string{"deploy.yaml"}),
 			},
-			files: map[string]string{"deploy.yaml": "", "actions.yaml": "", "taskfile.yaml": solutionTaskfile},
+			files: map[string]string{"deploy.yaml": solutionTaskfile, "actions.yaml": solutionTaskfile, "taskfile.yaml": solutionTaskfile},
 			want: []Discovery{
 				{Path: "deploy.yaml", IsActionFile: true, AlternatePath: "taskfile.yaml"},
 				{Path: "taskfile.yaml"},
 			},
 		},
 		{
-			name:  "solution mode reports adjacent actions file",
+			name:  "solution mode reports highest-priority actions file across folders",
 			opts:  []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeSolution)},
-			files: map[string]string{"scafctl/solution.yaml": "", "scafctl/actions.yml": "", "actions.yaml": ""},
+			files: map[string]string{"scafctl/solution.yaml": "", "scafctl/actions.yml": solutionTaskfile, "actions.yaml": solutionTaskfile},
 			want:  []Discovery{{Path: "scafctl/solution.yaml", AlternatePath: "scafctl/actions.yml"}},
+		},
+		{
+			name:  "solution mode finds actions file in another discovery folder",
+			opts:  []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeSolution)},
+			files: map[string]string{"scafctl/solution.yaml": "", "actions.yaml": solutionTaskfile},
+			want:  []Discovery{{Path: "scafctl/solution.yaml", AlternatePath: "actions.yaml"}},
 		},
 		{
 			name:  "solution mode without actions file has no alternate",
@@ -182,28 +194,32 @@ func TestDiscoverLoader_Discover(t *testing.T) {
 			want:  []Discovery{{Path: "solution.yaml"}},
 		},
 		{
-			name:  "resolver mode prefers solution over higher-folder actions without ambiguity",
+			name:  "resolver mode prefers solution over higher-folder actions and records alternate without ambiguity",
 			opts:  []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeResolver)},
-			files: map[string]string{"scafctl/actions.yaml": "", "solution.yaml": ""},
-			want:  []Discovery{{Path: "solution.yaml"}},
+			files: map[string]string{"scafctl/actions.yaml": solutionTaskfile, "solution.yaml": ""},
+			want:  []Discovery{{Path: "solution.yaml", AlternatePath: "scafctl/actions.yaml"}},
 		},
 		{
 			name:  "resolver mode falls back to actions.yaml when no solution exists",
 			opts:  []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeResolver)},
-			files: map[string]string{"actions.yaml": ""},
+			files: map[string]string{"actions.yaml": solutionTaskfile},
 			want:  []Discovery{{Path: "actions.yaml", IsActionFile: true}},
 		},
 		{
 			name:  "resolver mode skips go-task taskfile and falls back to actions.yaml",
 			opts:  []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeResolver)},
-			files: map[string]string{"taskfile.yaml": goTaskfile, "actions.yaml": ""},
-			want:  []Discovery{{Path: "actions.yaml", IsActionFile: true}},
+			files: map[string]string{"taskfile.yaml": goTaskfile, "actions.yaml": solutionTaskfile},
+			want: []Discovery{{
+				Path:         "actions.yaml",
+				IsActionFile: true,
+				SkippedPaths: []string{"taskfile.yaml"},
+			}},
 		},
 		{
 			name:  "resolver mode keeps solution taskfile over actions.yaml",
 			opts:  []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeResolver)},
-			files: map[string]string{"taskfile.yaml": solutionTaskfile, "actions.yaml": ""},
-			want:  []Discovery{{Path: "taskfile.yaml"}},
+			files: map[string]string{"taskfile.yaml": solutionTaskfile, "actions.yaml": solutionTaskfile},
+			want:  []Discovery{{Path: "taskfile.yaml", AlternatePath: "actions.yaml"}},
 		},
 		{
 			name:       "resolver mode custom binary and custom action files prefers solution",
@@ -212,8 +228,8 @@ func TestDiscoverLoader_Discover(t *testing.T) {
 				WithDiscoveryMode(settings.DiscoveryModeResolver),
 				WithCustomActionFiles([]string{"deploy.yaml"}),
 			},
-			files: map[string]string{".mycli/mycli.yaml": "", "mycli/deploy.yaml": "", "actions.yaml": ""},
-			want:  []Discovery{{Path: ".mycli/mycli.yaml"}},
+			files: map[string]string{".mycli/mycli.yaml": "", "mycli/deploy.yaml": solutionTaskfile, "actions.yaml": solutionTaskfile},
+			want:  []Discovery{{Path: ".mycli/mycli.yaml", AlternatePath: "mycli/deploy.yaml"}},
 		},
 		{
 			name:       "resolver mode custom binary and custom action files fallback",
@@ -222,7 +238,7 @@ func TestDiscoverLoader_Discover(t *testing.T) {
 				WithDiscoveryMode(settings.DiscoveryModeResolver),
 				WithCustomActionFiles([]string{"deploy.yaml"}),
 			},
-			files: map[string]string{"mycli/deploy.yaml": "", "actions.yaml": ""},
+			files: map[string]string{"mycli/deploy.yaml": solutionTaskfile, "actions.yaml": solutionTaskfile},
 			want:  []Discovery{{Path: "mycli/deploy.yaml", IsActionFile: true}},
 		},
 		{
@@ -232,7 +248,7 @@ func TestDiscoverLoader_Discover(t *testing.T) {
 			wantErrText: "actions.yaml",
 		},
 		{
-			name:  "default mode never sets alternate",
+			name:  "zero-value solution mode skips empty actions.yaml as alternate",
 			files: map[string]string{"solution.yaml": "", "actions.yaml": ""},
 			want:  []Discovery{{Path: "solution.yaml"}},
 		},
@@ -244,7 +260,10 @@ func TestDiscoverLoader_Discover(t *testing.T) {
 		{
 			name:  "go-task taskfile is skipped in favor of a later match",
 			files: map[string]string{"scafctl/taskfile.yml": goTaskfile, "solution.yaml": ""},
-			want:  []Discovery{{Path: "solution.yaml"}},
+			want: []Discovery{{
+				Path:         "solution.yaml",
+				SkippedPaths: []string{"scafctl/taskfile.yml"},
+			}},
 		},
 		{
 			name:  "taskfile with only a kind is kept",
@@ -311,7 +330,7 @@ func TestDiscoverLoader_Discover(t *testing.T) {
 				"pipeline.yaml":     "apiVersion: scafctl.io/v1\n",
 			},
 			want: []Discovery{
-				{Path: "pipeline.yaml"},
+				{Path: "pipeline.yaml", AlternatePath: "mycli/deploy.yaml"},
 			},
 		},
 		{
@@ -491,7 +510,7 @@ func TestNewDiscoverLoader(t *testing.T) {
 		dl := NewDiscoverLoader(nil, "")
 		assert.NotNil(t, dl.files)
 		assert.NotNil(t, dl.statFunc)
-		assert.Equal(t, settings.DiscoveryModeDefault, dl.mode)
+		assert.Equal(t, settings.DiscoveryModeSolution, dl.mode)
 		assert.Equal(t, DiscoveryRiskLow, dl.risk)
 		assert.Equal(t, settings.SolutionFoldersFor(settings.CliBinaryName), dl.folders)
 		assert.Equal(t, settings.SolutionFileNamesFor(settings.CliBinaryName), dl.fileNames)
@@ -717,7 +736,7 @@ func TestDiscoverPath(t *testing.T) {
 	t.Run("resolver mode uses custom action files from context when no solution exists", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
-		writeTree(t, dir, map[string]string{"mycli/deploy.yaml": ""})
+		writeTree(t, dir, map[string]string{"mycli/deploy.yaml": solutionTaskfile})
 		ctx := settings.IntoContext(provider.WithWorkingDirectory(t.Context(), dir), &settings.Run{
 			BinaryName:               "mycli",
 			ActionDiscoveryFileNames: []string{"deploy.yaml"},
@@ -1002,7 +1021,7 @@ func TestDiscoverLoader_Discover_VerboseSkipNote(t *testing.T) {
 	_, err := NewDiscoverLoader(nil, "scafctl").Discover(ctx)
 	require.NoError(t, err)
 	assert.Contains(t, errOut.String(), "Skipping "+filepath.Join(dir, "taskfile.yaml"))
-	assert.Contains(t, errOut.String(), "no recognized solution headers")
+	assert.Contains(t, errOut.String(), "not a scafctl file")
 }
 
 func TestDiscoverLoader_Discover_WalkParents(t *testing.T) {
@@ -1022,7 +1041,7 @@ func TestDiscoverLoader_Discover_WalkParents(t *testing.T) {
 		{
 			name:        "walks up nested folders to actions.yaml",
 			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeAction), WithWalkParents(true)},
-			files:       map[string]string{"actions.yaml": ""},
+			files:       map[string]string{"actions.yaml": solutionTaskfile},
 			dirs:        []string{"pkg/lint/sub"},
 			startSubdir: "pkg/lint/sub",
 			want:        []Discovery{{Path: "actions.yaml", IsActionFile: true, ProjectRoot: "."}},
@@ -1030,7 +1049,7 @@ func TestDiscoverLoader_Discover_WalkParents(t *testing.T) {
 		{
 			name:        "walks up to actions.yml",
 			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeAction), WithWalkParents(true)},
-			files:       map[string]string{"actions.yml": ""},
+			files:       map[string]string{"actions.yml": solutionTaskfile},
 			dirs:        []string{"cmd/app"},
 			startSubdir: "cmd/app",
 			want:        []Discovery{{Path: "actions.yml", IsActionFile: true, ProjectRoot: "."}},
@@ -1038,7 +1057,7 @@ func TestDiscoverLoader_Discover_WalkParents(t *testing.T) {
 		{
 			name:        "walks up to scafctl/actions.yaml and sets project root to parent",
 			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeAction), WithWalkParents(true)},
-			files:       map[string]string{"scafctl/actions.yaml": ""},
+			files:       map[string]string{"scafctl/actions.yaml": solutionTaskfile},
 			dirs:        []string{"pkg/lint"},
 			startSubdir: "pkg/lint",
 			want:        []Discovery{{Path: "scafctl/actions.yaml", IsActionFile: true, ProjectRoot: "."}},
@@ -1046,7 +1065,7 @@ func TestDiscoverLoader_Discover_WalkParents(t *testing.T) {
 		{
 			name:        "walks up to .scafctl/actions.yaml and sets project root to parent",
 			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeAction), WithWalkParents(true)},
-			files:       map[string]string{".scafctl/actions.yaml": ""},
+			files:       map[string]string{".scafctl/actions.yaml": solutionTaskfile},
 			dirs:        []string{"pkg/lint"},
 			startSubdir: "pkg/lint",
 			want:        []Discovery{{Path: ".scafctl/actions.yaml", IsActionFile: true, ProjectRoot: "."}},
@@ -1054,7 +1073,7 @@ func TestDiscoverLoader_Discover_WalkParents(t *testing.T) {
 		{
 			name:        "starting inside .scafctl/templates/sub sets project root to enclosing root",
 			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeAction), WithWalkParents(true)},
-			files:       map[string]string{".scafctl/actions.yaml": ""},
+			files:       map[string]string{".scafctl/actions.yaml": solutionTaskfile},
 			dirs:        []string{".scafctl/templates/sub"},
 			startSubdir: ".scafctl/templates/sub",
 			want:        []Discovery{{Path: ".scafctl/actions.yaml", IsActionFile: true, ProjectRoot: "."}},
@@ -1062,7 +1081,7 @@ func TestDiscoverLoader_Discover_WalkParents(t *testing.T) {
 		{
 			name:        "starting inside scafctl/templates/sub without .git sets project root to enclosing root",
 			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeAction), WithWalkParents(true)},
-			files:       map[string]string{"scafctl/actions.yaml": ""},
+			files:       map[string]string{"scafctl/actions.yaml": solutionTaskfile},
 			dirs:        []string{"scafctl/templates/sub"},
 			startSubdir: "scafctl/templates/sub",
 			want:        []Discovery{{Path: "scafctl/actions.yaml", IsActionFile: true, ProjectRoot: "."}},
@@ -1070,14 +1089,14 @@ func TestDiscoverLoader_Discover_WalkParents(t *testing.T) {
 		{
 			name:        "starting directly inside .scafctl sets project root to enclosing root",
 			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeAction), WithWalkParents(true)},
-			files:       map[string]string{".scafctl/actions.yaml": ""},
+			files:       map[string]string{".scafctl/actions.yaml": solutionTaskfile},
 			startSubdir: ".scafctl",
 			want:        []Discovery{{Path: ".scafctl/actions.yaml", IsActionFile: true, ProjectRoot: "."}},
 		},
 		{
 			name:        "starting directly inside .scafctl with both actions.yaml and scafctl/solution.yaml sets project root to enclosing root",
 			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeAction), WithWalkParents(true)},
-			files:       map[string]string{".scafctl/actions.yaml": "", ".scafctl/scafctl/solution.yaml": ""},
+			files:       map[string]string{".scafctl/actions.yaml": solutionTaskfile, ".scafctl/scafctl/solution.yaml": ""},
 			startSubdir: ".scafctl",
 			want: []Discovery{
 				{Path: ".scafctl/actions.yaml", IsActionFile: true, ProjectRoot: ".", AlternatePath: ".scafctl/scafctl/solution.yaml"},
@@ -1092,7 +1111,7 @@ func TestDiscoverLoader_Discover_WalkParents(t *testing.T) {
 				WithCustomActionFiles([]string{"deploy.yaml"}),
 				WithWalkParents(true),
 			},
-			files:       map[string]string{".mycli/deploy.yaml": ""},
+			files:       map[string]string{".mycli/deploy.yaml": solutionTaskfile},
 			dirs:        []string{".mycli/templates/sub"},
 			startSubdir: ".mycli/templates/sub",
 			want:        []Discovery{{Path: ".mycli/deploy.yaml", IsActionFile: true, ProjectRoot: "."}},
@@ -1100,7 +1119,7 @@ func TestDiscoverLoader_Discover_WalkParents(t *testing.T) {
 		{
 			name:        "repository named scafctl with .git keeps scafctl as project root",
 			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeAction), WithWalkParents(true)},
-			files:       map[string]string{"scafctl/actions.yaml": ""},
+			files:       map[string]string{"scafctl/actions.yaml": solutionTaskfile},
 			dirs:        []string{"scafctl/.git", "scafctl/pkg/sub"},
 			startSubdir: "scafctl/pkg/sub",
 			want:        []Discovery{{Path: "scafctl/actions.yaml", IsActionFile: true, ProjectRoot: "scafctl"}},
@@ -1114,9 +1133,9 @@ func TestDiscoverLoader_Discover_WalkParents(t *testing.T) {
 				WithWalkParents(true),
 			},
 			files: map[string]string{
-				"actions.yaml":       "",
+				"actions.yaml":       solutionTaskfile,
 				"mycli.yaml":         "",
-				".mycli/deploy.yaml": "",
+				".mycli/deploy.yaml": solutionTaskfile,
 			},
 			dirs:        []string{"services/api"},
 			startSubdir: "services/api",
@@ -1143,14 +1162,14 @@ func TestDiscoverLoader_Discover_WalkParents(t *testing.T) {
 		{
 			name:        "cwd match wins over ancestor actions.yaml and leaves project root empty",
 			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeAction), WithWalkParents(true)},
-			files:       map[string]string{"actions.yaml": "", "pkg/sub/solution.yaml": ""},
+			files:       map[string]string{"actions.yaml": solutionTaskfile, "pkg/sub/solution.yaml": ""},
 			startSubdir: "pkg/sub",
 			want:        []Discovery{{Path: "pkg/sub/solution.yaml"}},
 		},
 		{
 			name:        "nearest ancestor wins when multiple ancestors have actions.yaml",
 			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeAction), WithWalkParents(true)},
-			files:       map[string]string{"actions.yaml": "", "apps/web/actions.yaml": ""},
+			files:       map[string]string{"actions.yaml": solutionTaskfile, "apps/web/actions.yaml": solutionTaskfile},
 			dirs:        []string{"apps/web/src/components"},
 			startSubdir: "apps/web/src/components",
 			want:        []Discovery{{Path: "apps/web/actions.yaml", IsActionFile: true, ProjectRoot: "apps/web"}},
@@ -1158,7 +1177,7 @@ func TestDiscoverLoader_Discover_WalkParents(t *testing.T) {
 		{
 			name:        "stops at .git directory boundary after checking that directory",
 			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeAction), WithWalkParents(true)},
-			files:       map[string]string{"outer/actions.yaml": ""},
+			files:       map[string]string{"outer/actions.yaml": solutionTaskfile},
 			dirs:        []string{"outer/repo/.git", "outer/repo/pkg/sub"},
 			startSubdir: "outer/repo/pkg/sub",
 			wantErr:     ErrNoSolutionFound,
@@ -1167,7 +1186,7 @@ func TestDiscoverLoader_Discover_WalkParents(t *testing.T) {
 		{
 			name:        "finds actions.yaml in the .git boundary directory itself",
 			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeAction), WithWalkParents(true)},
-			files:       map[string]string{"outer/actions.yaml": "", "outer/repo/actions.yaml": ""},
+			files:       map[string]string{"outer/actions.yaml": solutionTaskfile, "outer/repo/actions.yaml": solutionTaskfile},
 			dirs:        []string{"outer/repo/.git", "outer/repo/pkg/sub"},
 			startSubdir: "outer/repo/pkg/sub",
 			want:        []Discovery{{Path: "outer/repo/actions.yaml", IsActionFile: true, ProjectRoot: "outer/repo"}},
@@ -1175,7 +1194,7 @@ func TestDiscoverLoader_Discover_WalkParents(t *testing.T) {
 		{
 			name:        "stops at .git regular file boundary for worktrees and submodules",
 			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeAction), WithWalkParents(true)},
-			files:       map[string]string{"outer/actions.yaml": "", "outer/wt/.git": "gitdir: ../.git/worktrees/wt\n"},
+			files:       map[string]string{"outer/actions.yaml": solutionTaskfile, "outer/wt/.git": "gitdir: ../.git/worktrees/wt\n"},
 			dirs:        []string{"outer/wt/pkg"},
 			startSubdir: "outer/wt/pkg",
 			wantErr:     ErrNoSolutionFound,
@@ -1183,7 +1202,7 @@ func TestDiscoverLoader_Discover_WalkParents(t *testing.T) {
 		{
 			name:        "does not escape when starting directory itself contains .git",
 			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeAction), WithWalkParents(true)},
-			files:       map[string]string{"outer/actions.yaml": ""},
+			files:       map[string]string{"outer/actions.yaml": solutionTaskfile},
 			dirs:        []string{"outer/repo/.git"},
 			startSubdir: "outer/repo",
 			wantErr:     ErrNoSolutionFound,
@@ -1191,15 +1210,7 @@ func TestDiscoverLoader_Discover_WalkParents(t *testing.T) {
 		{
 			name:        "disabled when WithWalkParents is false",
 			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeAction)},
-			files:       map[string]string{"actions.yaml": ""},
-			dirs:        []string{"pkg/lint"},
-			startSubdir: "pkg/lint",
-			wantErr:     ErrNoSolutionFound,
-		},
-		{
-			name:        "ignored in DiscoveryModeDefault",
-			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeDefault), WithWalkParents(true)},
-			files:       map[string]string{"actions.yaml": "", "solution.yaml": ""},
+			files:       map[string]string{"actions.yaml": solutionTaskfile},
 			dirs:        []string{"pkg/lint"},
 			startSubdir: "pkg/lint",
 			wantErr:     ErrNoSolutionFound,
@@ -1207,18 +1218,42 @@ func TestDiscoverLoader_Discover_WalkParents(t *testing.T) {
 		{
 			name:        "ignored in DiscoveryModeSolution",
 			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeSolution), WithWalkParents(true)},
-			files:       map[string]string{"actions.yaml": "", "solution.yaml": ""},
+			files:       map[string]string{"actions.yaml": solutionTaskfile, "solution.yaml": ""},
 			dirs:        []string{"pkg/lint"},
 			startSubdir: "pkg/lint",
 			wantErr:     ErrNoSolutionFound,
 		},
 		{
-			name:        "ignored in DiscoveryModeResolver",
-			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeResolver), WithWalkParents(true)},
-			files:       map[string]string{"actions.yaml": "", "solution.yaml": ""},
+			name:        "resolver mode disabled when WithWalkParents is false",
+			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeResolver)},
+			files:       map[string]string{"actions.yaml": solutionTaskfile, "solution.yaml": ""},
 			dirs:        []string{"pkg/lint"},
 			startSubdir: "pkg/lint",
 			wantErr:     ErrNoSolutionFound,
+		},
+		{
+			name:        "resolver mode walks up to parent solution.yaml and sets AlternatePath",
+			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeResolver), WithWalkParents(true)},
+			files:       map[string]string{"actions.yaml": solutionTaskfile, "solution.yaml": ""},
+			dirs:        []string{"pkg/lint"},
+			startSubdir: "pkg/lint",
+			want:        []Discovery{{Path: "solution.yaml", ProjectRoot: ".", AlternatePath: "actions.yaml"}},
+		},
+		{
+			name:        "resolver mode walks up to parent actions.yaml when no solution exists",
+			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeResolver), WithWalkParents(true)},
+			files:       map[string]string{"actions.yaml": solutionTaskfile},
+			dirs:        []string{"pkg/lint"},
+			startSubdir: "pkg/lint",
+			want:        []Discovery{{Path: "actions.yaml", IsActionFile: true, ProjectRoot: "."}},
+		},
+		{
+			name:        "resolver mode stops at nearest ancestor with either file",
+			opts:        []DiscoverOption{WithDiscoveryMode(settings.DiscoveryModeResolver), WithWalkParents(true)},
+			files:       map[string]string{"solution.yaml": "", "apps/web/actions.yaml": solutionTaskfile},
+			dirs:        []string{"apps/web/src"},
+			startSubdir: "apps/web/src",
+			want:        []Discovery{{Path: "apps/web/actions.yaml", IsActionFile: true, ProjectRoot: "apps/web"}},
 		},
 	}
 
@@ -1273,7 +1308,7 @@ func TestDiscoverLoader_Discover_WalkParents(t *testing.T) {
 		t.Parallel()
 		root, err := filepath.EvalSymlinks(t.TempDir())
 		require.NoError(t, err)
-		writeTree(t, root, map[string]string{"outer/actions.yaml": ""}, "outer/repo/.git", "outer/repo/pkg/sub")
+		writeTree(t, root, map[string]string{"outer/actions.yaml": solutionTaskfile}, "outer/repo/.git", "outer/repo/pkg/sub")
 
 		shortcut := filepath.Join(root, "outer", "shortcut")
 		target := filepath.Join(root, "outer", "repo", "pkg", "sub")
@@ -1287,9 +1322,10 @@ func TestDiscoverLoader_Discover_WalkParents(t *testing.T) {
 			WithWalkParents(true),
 		).Discover(ctx)
 		require.ErrorIs(t, err, ErrNoSolutionFound)
+		assert.False(t, HasSkippedFiles(err))
 
 		// Adding actions.yaml inside the real repository root is discovered via the resolved path.
-		writeTree(t, root, map[string]string{"outer/repo/actions.yaml": ""})
+		writeTree(t, root, map[string]string{"outer/repo/actions.yaml": solutionTaskfile})
 		got, err := NewDiscoverLoader(nil, "scafctl",
 			WithDiscoveryMode(settings.DiscoveryModeAction),
 			WithWalkParents(true),
@@ -1306,7 +1342,7 @@ func TestDiscoverLoader_Discover_WalkParents(t *testing.T) {
 		t.Parallel()
 		root, err := filepath.EvalSymlinks(t.TempDir())
 		require.NoError(t, err)
-		writeTree(t, root, map[string]string{"outer/actions.yaml": ""}, "outer")
+		writeTree(t, root, map[string]string{"outer/actions.yaml": solutionTaskfile}, "outer")
 
 		broken := filepath.Join(root, "outer", "broken")
 		if err := os.Symlink(filepath.Join(root, "outer", "missing", "sub"), broken); err != nil {
@@ -1319,26 +1355,30 @@ func TestDiscoverLoader_Discover_WalkParents(t *testing.T) {
 			WithWalkParents(true),
 		).Discover(ctx)
 		require.ErrorIs(t, err, ErrNoSolutionFound)
+		assert.False(t, HasSkippedFiles(err))
 	})
 
 	t.Run("stops walk-up when context is cancelled", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
-		writeTree(t, root, map[string]string{"actions.yaml": ""}, "a/b")
+		writeTree(t, root, map[string]string{"actions.yaml": solutionTaskfile, "solution.yaml": validSolutionYAML}, "a/b")
 		ctx, cancel := context.WithCancel(provider.WithWorkingDirectory(t.Context(), filepath.Join(root, "a", "b")))
 		cancel()
 
-		_, err := NewDiscoverLoader(nil, "scafctl",
-			WithDiscoveryMode(settings.DiscoveryModeAction),
-			WithWalkParents(true),
-		).Discover(ctx)
-		require.ErrorIs(t, err, ErrNoSolutionFound)
+		for _, mode := range []settings.DiscoveryMode{settings.DiscoveryModeAction, settings.DiscoveryModeResolver} {
+			_, err := NewDiscoverLoader(nil, "scafctl",
+				WithDiscoveryMode(mode),
+				WithWalkParents(true),
+			).Discover(ctx)
+			require.ErrorIs(t, err, ErrNoSolutionFound)
+			assert.False(t, HasSkippedFiles(err))
+		}
 	})
 }
 
 func BenchmarkDiscoverLoader_Discover_WalkParents(b *testing.B) {
 	root := b.TempDir()
-	writeTree(b, root, map[string]string{"actions.yaml": ""}, ".git", "pkg/lint/sub")
+	writeTree(b, root, map[string]string{"actions.yaml": solutionTaskfile}, ".git", "pkg/lint/sub")
 	ctx := provider.WithWorkingDirectory(b.Context(), filepath.Join(root, "pkg", "lint", "sub"))
 	dl := NewDiscoverLoader(nil, "scafctl",
 		WithDiscoveryMode(settings.DiscoveryModeAction),
@@ -1352,4 +1392,203 @@ func BenchmarkDiscoverLoader_Discover_WalkParents(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+func TestDiscoverLoader_UnrelatedActionFilesSkipped(t *testing.T) {
+	t.Parallel()
+
+	const foreignActions = "apiVersion: example.io/v1\nkind: Custom\nspec:\n  workflow:\n    actions: {}\n"
+
+	t.Run("only unrelated actions.yaml returns ErrNoSolutionFound naming skipped file", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		writeTree(t, dir, map[string]string{"actions.yaml": foreignActions})
+		ctx := provider.WithWorkingDirectory(t.Context(), dir)
+
+		_, err := NewDiscoverLoader(nil, "scafctl", WithDiscoveryMode(settings.DiscoveryModeResolver)).Discover(ctx)
+		require.ErrorIs(t, err, ErrNoSolutionFound)
+		assert.True(t, HasSkippedFiles(err))
+		assert.Contains(t, err.Error(), "skipped actions.yaml (not a scafctl file)")
+	})
+
+	t.Run("custom binary and custom action file names skipped file with custom binary", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		writeTree(t, dir, map[string]string{"deploy.yaml": foreignActions})
+		ctx := provider.WithWorkingDirectory(t.Context(), dir)
+
+		_, err := NewDiscoverLoader(nil, "mycli",
+			WithDiscoveryMode(settings.DiscoveryModeResolver),
+			WithCustomActionFiles([]string{"deploy.yaml"}),
+		).Discover(ctx)
+		require.ErrorIs(t, err, ErrNoSolutionFound)
+		assert.True(t, HasSkippedFiles(err))
+		assert.Contains(t, err.Error(), "skipped deploy.yaml (not a mycli file)")
+	})
+
+	t.Run("unrelated actions.yaml beside solution.yaml is excluded from AlternatePath and recorded in SkippedPaths", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		writeTree(t, dir, map[string]string{
+			"actions.yaml":  foreignActions,
+			"solution.yaml": validSolutionYAML,
+		})
+		ctx := provider.WithWorkingDirectory(t.Context(), dir)
+
+		resResolver, err := NewDiscoverLoader(nil, "scafctl", WithDiscoveryMode(settings.DiscoveryModeResolver)).Discover(ctx)
+		require.NoError(t, err)
+		require.Len(t, resResolver, 1)
+		assert.Equal(t, filepath.Join(dir, "solution.yaml"), resResolver[0].Path)
+		assert.Empty(t, resResolver[0].AlternatePath)
+
+		resAction, err := NewDiscoverLoader(nil, "scafctl", WithDiscoveryMode(settings.DiscoveryModeAction)).Discover(ctx)
+		require.NoError(t, err)
+		require.Len(t, resAction, 1)
+		assert.Equal(t, filepath.Join(dir, "solution.yaml"), resAction[0].Path)
+		assert.False(t, resAction[0].IsActionFile)
+		assert.Equal(t, []string{filepath.Join(dir, "actions.yaml")}, resAction[0].SkippedPaths)
+	})
+
+	t.Run("built-in solution.yaml with wrong header is never skipped", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		writeTree(t, dir, map[string]string{"solution.yaml": foreignActions})
+		ctx := provider.WithWorkingDirectory(t.Context(), dir)
+
+		got, err := NewDiscoverLoader(nil, "scafctl", WithDiscoveryMode(settings.DiscoveryModeResolver)).Discover(ctx)
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Equal(t, filepath.Join(dir, "solution.yaml"), got[0].Path)
+	})
+}
+
+func TestReportDiscoveryNotice_AndHelpers(t *testing.T) {
+	t.Parallel()
+
+	newWriterCtx := func(baseDir string, quiet bool) (context.Context, *bytes.Buffer, *bytes.Buffer) {
+		outBuf := &bytes.Buffer{}
+		errBuf := &bytes.Buffer{}
+		cliParams := settings.NewCliParams()
+		cliParams.IsQuiet = quiet
+		cliParams.NoColor = true
+		w := writer.New(&terminal.IOStreams{Out: outBuf, ErrOut: errBuf}, cliParams)
+		ctx := writer.WithWriter(context.Background(), w)
+		if baseDir != "" {
+			ctx = provider.WithWorkingDirectory(ctx, baseDir)
+		}
+		return ctx, outBuf, errBuf
+	}
+
+	t.Run("solution in cwd without alternate prints nothing", func(t *testing.T) {
+		t.Parallel()
+		ctx, outBuf, errBuf := newWriterCtx("/repo", false)
+		ReportDiscoveryNotice(ctx, &Discovery{Path: "/repo/solution.yaml"})
+		assert.Empty(t, outBuf.String())
+		assert.Empty(t, errBuf.String())
+	})
+
+	t.Run("action fallback in cwd prints Using on stderr only", func(t *testing.T) {
+		t.Parallel()
+		ctx, outBuf, errBuf := newWriterCtx("/repo", false)
+		ReportDiscoveryNotice(ctx, &Discovery{Path: "/repo/actions.yaml", IsActionFile: true})
+		assert.Empty(t, outBuf.String())
+		assert.Equal(t, "Using actions.yaml\n", errBuf.String())
+	})
+
+	t.Run("solution with alternate in cwd prints one-line Also found hint on stderr", func(t *testing.T) {
+		t.Parallel()
+		ctx, outBuf, errBuf := newWriterCtx("/repo", false)
+		ReportDiscoveryNotice(ctx, &Discovery{
+			Path:          "/repo/solution.yaml",
+			AlternatePath: "/repo/actions.yaml",
+		})
+		assert.Empty(t, outBuf.String())
+		assert.Equal(t, "Also found actions.yaml; use -f actions.yaml to target it.\n", errBuf.String())
+	})
+
+	t.Run("parent-walk match uses InvokingDirectory relative path and prints both lines when alternate exists", func(t *testing.T) {
+		t.Parallel()
+		ctx, outBuf, errBuf := newWriterCtx("/repo", false)
+		ctx = provider.WithInvokingDirectory(ctx, "/repo/pkg/sub")
+		ReportDiscoveryNotice(ctx, &Discovery{
+			Path:          "/repo/solution.yaml",
+			ProjectRoot:   "/repo",
+			AlternatePath: "/repo/actions.yaml",
+		})
+		assert.Empty(t, outBuf.String())
+		assert.Equal(t, "Using ../../solution.yaml\nAlso found ../../actions.yaml; use -f ../../actions.yaml to target it.\n", errBuf.String())
+	})
+
+	t.Run("quiet suppresses all notices", func(t *testing.T) {
+		t.Parallel()
+		ctx, outBuf, errBuf := newWriterCtx("/repo", true)
+		ReportDiscoveryNotice(ctx, &Discovery{
+			Path:          "/repo/solution.yaml",
+			ProjectRoot:   "/repo",
+			AlternatePath: "/repo/actions.yaml",
+		})
+		assert.Empty(t, outBuf.String())
+		assert.Empty(t, errBuf.String())
+	})
+
+	t.Run("nil discovery or missing writer is a no-op", func(t *testing.T) {
+		t.Parallel()
+		ctx, outBuf, errBuf := newWriterCtx("/repo", false)
+		ReportDiscoveryNotice(ctx, nil)
+		assert.Empty(t, outBuf.String())
+		assert.Empty(t, errBuf.String())
+		ReportDiscoveryNotice(context.Background(), &Discovery{Path: "/repo/actions.yaml", IsActionFile: true})
+	})
+
+	t.Run("HasExplicitWorkingDirectory and FormatSkippedFiles", func(t *testing.T) {
+		t.Parallel()
+		assert.False(t, HasExplicitWorkingDirectory(context.Background()))
+		assert.True(t, HasExplicitWorkingDirectory(provider.WithWorkingDirectory(context.Background(), "/repo")))
+		assert.Empty(t, FormatSkippedFiles("/repo", nil, "scafctl"))
+		assert.Equal(
+			t,
+			"skipped actions.yaml, taskfile.yaml (not a scafctl file)",
+			FormatSkippedFiles("/repo", []string{"/repo/actions.yaml", "/repo/actions.yaml", "/repo/taskfile.yaml"}, ""),
+		)
+	})
+
+	t.Run("Selection SkippedPaths and Local Discovery", func(t *testing.T) {
+		t.Parallel()
+		assert.Nil(t, (Selection{}).SkippedPaths())
+		sel := Selection{Discovered: []Discovery{{Path: "/repo/solution.yaml", SkippedPaths: []string{"/repo/actions.yaml"}}}}
+		assert.Equal(t, []string{"/repo/actions.yaml"}, sel.SkippedPaths())
+
+		dir := t.TempDir()
+		writeTree(t, dir, map[string]string{"actions.yaml": validSolutionYAML})
+		rCtx := provider.WithWorkingDirectory(t.Context(), dir)
+		r := NewRouter("scafctl", WithDiscoverOptions(WithDiscoveryMode(settings.DiscoveryModeResolver)))
+		loc, err := Local(rCtx, r, "", DiscoveryRiskLow)
+		require.NoError(t, err)
+		defer func() { _ = loc.Close() }()
+		require.NotNil(t, loc.Discovery)
+		assert.True(t, loc.Discovery.IsActionFile)
+	})
+
+	t.Run("displayRelativePath handles shallow symlinks, non-depth-preserving symlinks, and unrelated trees", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "/other/actions.yaml", displayRelativePath("/repo/sub", "/other/actions.yaml"))
+		assert.Equal(t, "../../actions.yaml", displayRelativePath("/repo/a/b", "/repo/actions.yaml"))
+		assert.Equal(t, "/repo/actions.yaml", displayRelativePath("/repo/a/b/c/d/e", "/repo/actions.yaml"))
+
+		rawRoot := t.TempDir()
+		realRoot, err := filepath.EvalSymlinks(rawRoot)
+		require.NoError(t, err)
+		writeTree(t, realRoot, map[string]string{"repo/actions.yaml": validSolutionYAML}, "repo/a/b/c")
+
+		aliasParent := filepath.Join(realRoot, "alias-repo")
+		if err := os.Symlink(filepath.Join(realRoot, "repo"), aliasParent); err != nil {
+			t.Skipf("symlinks unsupported: %v", err)
+		}
+		assert.Equal(t, "../actions.yaml", displayRelativePath(filepath.Join(aliasParent, "a"), filepath.Join(realRoot, "repo", "actions.yaml")))
+
+		shortcut := filepath.Join(realRoot, "shortcut")
+		require.NoError(t, os.Symlink(filepath.Join(realRoot, "repo", "a", "b", "c"), shortcut))
+		target := filepath.Join(realRoot, "repo", "actions.yaml")
+		assert.Equal(t, filepath.ToSlash(target), displayRelativePath(shortcut, target))
+	})
 }

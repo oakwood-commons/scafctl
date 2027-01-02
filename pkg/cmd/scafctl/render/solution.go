@@ -100,7 +100,8 @@ type SolutionOptions struct {
 	TestName string
 
 	// Track which flags were explicitly set by user
-	flagsChanged map[string]bool
+	flagsChanged  map[string]bool
+	lastDiscovery *load.Discovery
 
 	// For dependency injection in tests
 	loader   load.Loader
@@ -213,127 +214,129 @@ func newSolutionRunE(options *SolutionOptions, cliParams *settings.Run, ioStream
 			ctx = writer.WithWriter(ctx, writer.New(ioStreams, cliParams))
 		}
 
-		options.IOStreams = ioStreams
-		options.CliParams = cliParams
-		options.writer = writer.FromContext(ctx)
+		runOpts := *options
+		opts := &runOpts
+		opts.IOStreams = ioStreams
+		opts.CliParams = cliParams
+		opts.writer = writer.FromContext(ctx)
 
 		bin := settings.CliBinaryName
 		if cliParams != nil && cliParams.BinaryName != "" {
 			bin = cliParams.BinaryName
 		}
 		cmdUsage := bin + " " + cmdSubpath
-		if _, err := source.ValidateFileFlagPositional(options.File, cmdUsage); err != nil {
-			writeSolutionErr(options, err)
+		if _, err := source.ValidateFileFlagPositional(opts.File, cmdUsage); err != nil {
+			writeSolutionErr(opts, err)
 			return exitcode.WithCode(err, exitcode.InvalidInput)
 		}
 
 		if len(args) > 0 {
-			if _, err := source.ValidatePositionalRef(args[0], options.File, cmdUsage); err != nil {
-				writeSolutionErr(options, err)
+			if _, err := source.ValidatePositionalRef(args[0], opts.File, cmdUsage); err != nil {
+				writeSolutionErr(opts, err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
-			options.File = args[0]
+			opts.File = args[0]
 		}
 
 		modeCount := 0
-		if options.ActionGraph {
+		if opts.ActionGraph {
 			modeCount++
 		}
-		if options.Snapshot {
+		if opts.Snapshot {
 			modeCount++
 		}
-		if options.Effective {
+		if opts.Effective {
 			modeCount++
 		}
 		if modeCount > 1 {
 			err := fmt.Errorf("--action-graph, --snapshot, and --effective are mutually exclusive")
-			writeSolutionErr(options, err)
+			writeSolutionErr(opts, err)
 			return exitcode.WithCode(err, exitcode.InvalidInput)
 		}
 
-		if options.flagsChanged["section"] && !options.Effective {
+		if opts.flagsChanged["section"] && !opts.Effective {
 			err := fmt.Errorf("--section is only applicable with --effective")
-			writeSolutionErr(options, err)
+			writeSolutionErr(opts, err)
 			return exitcode.WithCode(err, exitcode.InvalidInput)
 		}
 
-		if options.Snapshot && options.SnapshotFile == "" {
+		if opts.Snapshot && opts.SnapshotFile == "" {
 			err := fmt.Errorf("--snapshot-file is required when using --snapshot")
-			writeSolutionErr(options, err)
+			writeSolutionErr(opts, err)
 			return exitcode.WithCode(err, exitcode.InvalidInput)
 		}
 
-		if options.ActionGraph && options.flagsChanged["output"] {
+		if opts.ActionGraph && opts.flagsChanged["output"] {
 			err := fmt.Errorf("--output is not applicable with --action-graph; use --graph-format to control the output format")
-			writeSolutionErr(options, err)
+			writeSolutionErr(opts, err)
 			return exitcode.WithCode(err, exitcode.InvalidInput)
 		}
-		if options.ActionGraph && options.flagsChanged["output-file"] {
+		if opts.ActionGraph && opts.flagsChanged["output-file"] {
 			err := fmt.Errorf("--output-file is not applicable with --action-graph; graph output is written directly to stdout")
-			writeSolutionErr(options, err)
+			writeSolutionErr(opts, err)
 			return exitcode.WithCode(err, exitcode.InvalidInput)
 		}
-		if options.ActionGraph {
-			switch strings.ToLower(strings.TrimSpace(options.GraphFormat)) {
+		if opts.ActionGraph {
+			switch strings.ToLower(strings.TrimSpace(opts.GraphFormat)) {
 			case "", "ascii", "graph", "dot", "mermaid", "json":
 			default:
-				err := fmt.Errorf("unsupported graph format: %s (supported: ascii, graph, dot, mermaid, json)", options.GraphFormat)
-				writeSolutionErr(options, err)
+				err := fmt.Errorf("unsupported graph format: %s (supported: ascii, graph, dot, mermaid, json)", opts.GraphFormat)
+				writeSolutionErr(opts, err)
 				return exitcode.WithCode(err, exitcode.ValidationFailed)
 			}
 		}
-		if options.Output != "" && !options.ActionGraph {
-			err := output.ValidateOutputType(options.Output, ValidOutputTypes)
+		if opts.Output != "" && !opts.ActionGraph {
+			err := output.ValidateOutputType(opts.Output, ValidOutputTypes)
 			if err != nil {
-				writeSolutionErr(options, err)
+				writeSolutionErr(opts, err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 		}
-		if !options.ActionGraph && options.OutputFile != "" && (strings.EqualFold(options.Output, "graph") || options.Interactive) {
+		if !opts.ActionGraph && opts.OutputFile != "" && (strings.EqualFold(opts.Output, "graph") || opts.Interactive) {
 			err := fmt.Errorf("--output-file is not applicable with -o graph or --interactive")
-			writeSolutionErr(options, err)
+			writeSolutionErr(opts, err)
 			return exitcode.WithCode(err, exitcode.InvalidInput)
 		}
 
-		if options.Interactive {
-			if options.Snapshot || options.Effective {
+		if opts.Interactive {
+			if opts.Snapshot || opts.Effective {
 				err := fmt.Errorf("--interactive is not applicable with --snapshot or --effective")
-				writeSolutionErr(options, err)
+				writeSolutionErr(opts, err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
-			if options.ActionGraph {
-				gf := strings.ToLower(strings.TrimSpace(options.GraphFormat))
+			if opts.ActionGraph {
+				gf := strings.ToLower(strings.TrimSpace(opts.GraphFormat))
 				if gf != "" && gf != "ascii" && gf != "graph" {
-					err := fmt.Errorf("--interactive is not supported with --graph-format=%s; use ascii or graph format", options.GraphFormat)
-					writeSolutionErr(options, err)
+					err := fmt.Errorf("--interactive is not supported with --graph-format=%s; use ascii or graph format", opts.GraphFormat)
+					writeSolutionErr(opts, err)
 					return exitcode.WithCode(err, exitcode.InvalidInput)
 				}
-			} else if options.flagsChanged["output"] && !strings.EqualFold(options.Output, "graph") {
+			} else if opts.flagsChanged["output"] && !strings.EqualFold(opts.Output, "graph") {
 				err := fmt.Errorf("--interactive requires --action-graph or -o graph")
-				writeSolutionErr(options, err)
+				writeSolutionErr(opts, err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 			if ioStreams == nil || ioStreams.Out == nil || !kvx.IsTerminal(ioStreams.Out) {
 				err := fmt.Errorf("%w; use -o json or -o yaml for piped output", kvx.ErrNonInteractive)
-				writeSolutionErr(options, err)
+				writeSolutionErr(opts, err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 		}
 
-		if options.Effective {
-			if strings.EqualFold(options.Output, "test") || strings.EqualFold(options.Output, "graph") {
-				err := fmt.Errorf("--output %s is not applicable with --effective; use json or yaml", options.Output)
-				writeSolutionErr(options, err)
+		if opts.Effective {
+			if strings.EqualFold(opts.Output, "test") || strings.EqualFold(opts.Output, "graph") {
+				err := fmt.Errorf("--output %s is not applicable with --effective; use json or yaml", opts.Output)
+				writeSolutionErr(opts, err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
-			if err := output.ValidateOutputType(options.Section, effective.ValidSections); err != nil {
+			if err := output.ValidateOutputType(opts.Section, effective.ValidSections); err != nil {
 				err = fmt.Errorf("invalid --section: %w", err)
-				writeSolutionErr(options, err)
+				writeSolutionErr(opts, err)
 				return exitcode.WithCode(err, exitcode.InvalidInput)
 			}
 		}
 
-		return options.Run(ctx)
+		return opts.Run(ctx)
 	}
 }
 
@@ -378,6 +381,8 @@ func (o *SolutionOptions) getEffectiveResolverConfig(ctx context.Context) solren
 
 // Run executes the render solution command
 func (o *SolutionOptions) Run(ctx context.Context) error {
+	runOpts := *o
+	o = &runOpts
 	if w := writer.FromContext(ctx); w != nil {
 		o.writer = w
 	}
@@ -869,17 +874,25 @@ func (o *SolutionOptions) runSnapshot(ctx context.Context, lgr logr.Logger) erro
 // discovered path is recorded in o.File so -o test places testdata/ next to
 // it. An injected test loader receives the classified -f value as-is.
 func (o *SolutionOptions) selectSource(ctx context.Context) (load.Loader, source.Classification, error) {
+	o.lastDiscovery = nil
 	if o.loader != nil {
 		c, err := source.Classify(o.File, source.WithCatalog(o.Catalog))
 		return o.loader, c, err
 	}
 
-	router := load.NewRouterFromContext(ctx, *logger.FromContext(ctx),
-		load.CLIRouterOptions(o.stdin(), o.NoCache, settings.DiscoveryModeDefault)...)
+	routerOpts := load.CLIRouterOptions(o.stdin(), o.NoCache, settings.DiscoveryModeResolver)
+	if o.File == "" && !load.HasExplicitWorkingDirectory(ctx) {
+		routerOpts = append(routerOpts, load.WithDiscoverOptions(load.WithWalkParents(true)))
+	}
+	router := load.NewRouterFromContext(ctx, *logger.FromContext(ctx), routerOpts...)
 
 	sel, err := router.Select(ctx, o.File, nil, load.ArgsAreNames, source.WithCatalog(o.Catalog))
 	if err != nil {
 		return nil, source.Classification{}, err
+	}
+	if len(sel.Discovered) > 0 {
+		d := sel.Discovered[0]
+		o.lastDiscovery = &d
 	}
 	// Low risk never fails: the first match wins.
 	if path, _ := sel.DiscoveredPath(load.DiscoveryRiskLow); path != "" {
@@ -910,6 +923,7 @@ func (o *SolutionOptions) loadSolution(ctx context.Context) (*solution.Solution,
 		return nil, err
 	}
 	load.ReportDiscovery(ctx, ms)
+	load.ReportDiscoveryNotice(ctx, ms.Discovery)
 
 	sol := ms.Solution
 	if w := writer.FromContext(ctx); w != nil && w.VerboseEnabled() {
@@ -958,10 +972,17 @@ func (o *SolutionOptions) prepareForExecution(ctx context.Context) (context.Cont
 		return ctx, nil, nil, noop, err
 	}
 
+	callerCtx := ctx
 	loader, c, err := o.selectSource(ctx)
 	if err != nil {
 		return ctx, nil, nil, noop, err
 	}
+	disc := o.lastDiscovery
+	if disc != nil && disc.ProjectRoot != "" {
+		ctx = provider.WithWorkingDirectory(ctx, disc.ProjectRoot)
+		originalCwd = disc.ProjectRoot
+	}
+	effectiveCwd, effectiveWdErr := provider.GetWorkingDirectory(ctx)
 
 	w := prepare.NewCLIWiring(o.CliParams)
 	w.Registry = o.registry
@@ -975,8 +996,26 @@ func (o *SolutionOptions) prepareForExecution(ctx context.Context) (context.Cont
 	if err != nil {
 		return ctx, nil, nil, noop, err
 	}
+	load.ReportDiscoveryNotice(callerCtx, disc)
 
 	ctx = result.ProviderCtx(ctx)
+	if result.BundleDir != "" {
+		ctx = provider.WithWorkingDirectory(ctx, "")
+		if result.SolutionDir != "" {
+			ctx = provider.WithSolutionDirectory(ctx, result.SolutionDir)
+		}
+	} else {
+		if effectiveWdErr == nil && effectiveCwd != "" {
+			if existingWd, ok := provider.WorkingDirectoryFromContext(ctx); !ok || existingWd == "" {
+				ctx = provider.WithWorkingDirectory(ctx, effectiveCwd)
+			}
+		}
+		if result.SolutionDir != "" {
+			if _, ok := provider.SolutionDirectoryFromContext(ctx); !ok {
+				ctx = provider.WithSolutionDirectory(ctx, result.SolutionDir)
+			}
+		}
+	}
 	if (!hasInvDir || existingInvDir == "") && wdErr == nil && originalCwd != "" {
 		ctx = provider.WithInvokingDirectory(ctx, originalCwd)
 	}

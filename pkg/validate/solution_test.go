@@ -243,3 +243,52 @@ spec:
 	assert.Equal(t, "-", res.File)
 	assert.True(t, res.Passed(false))
 }
+
+func TestValidateSolution_ActionsFallbackAndParentWalk(t *testing.T) {
+	raw := t.TempDir()
+	rootDir, err := filepath.EvalSymlinks(raw)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(rootDir, ".git"), 0o750))
+	subDir := filepath.Join(rootDir, "pkg", "sub")
+	require.NoError(t, os.MkdirAll(subDir, 0o750))
+
+	content := `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: actions-only
+  version: 1.0.0
+  description: Validated from actions.yaml
+spec:
+  workflow:
+    actions:
+      check:
+        description: Check action
+        provider: message
+        inputs:
+          message: ok
+`
+	actPath := filepath.Join(rootDir, "actions.yaml")
+	require.NoError(t, os.WriteFile(actPath, []byte(content), 0o600))
+
+	reg, err := builtin.DefaultRegistry(context.Background())
+	require.NoError(t, err)
+
+	// Explicit working directory at rootDir discovers actions.yaml via resolver mode.
+	rootCtx := provider.WithWorkingDirectory(context.Background(), rootDir)
+	resRoot, err := Solution(rootCtx, "", reg, nil)
+	require.NoError(t, err)
+	assert.Equal(t, actPath, resRoot.File)
+	assert.True(t, resRoot.Passed(false))
+
+	// Explicit working directory at subDir disables parent walk.
+	subExplicitCtx := provider.WithWorkingDirectory(context.Background(), subDir)
+	_, err = Solution(subExplicitCtx, "", reg, nil)
+	require.ErrorIs(t, err, load.ErrNoSolutionFound)
+
+	// Implicit working directory from subDir walks up to rootDir/actions.yaml.
+	t.Chdir(subDir)
+	resWalk, err := Solution(context.Background(), "", reg, nil)
+	require.NoError(t, err)
+	assert.Equal(t, actPath, resWalk.File)
+	assert.True(t, resWalk.Passed(false))
+}

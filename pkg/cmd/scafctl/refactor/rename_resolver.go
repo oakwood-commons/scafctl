@@ -194,11 +194,14 @@ func runRename(ctx context.Context, opts *renameOptions, kind refindex.SymbolKin
 	if resolvedPath == "" {
 		// Rename mutates files, so ambiguous auto-discovery must error (high
 		// risk) rather than silently pick one of several matches.
-		var err error
-		resolvedPath, err = load.DiscoverPath(ctx, load.DiscoveryRiskHigh)
+		disc, err := load.DiscoverFirst(ctx, load.DiscoveryRiskHigh, load.WithDiscoveryMode(settings.DiscoveryModeResolver))
 		if err != nil {
 			return fail(w, exitcode.FileNotFound, fmt.Errorf("failed to resolve solution: %w", err))
 		}
+		if !kvx.IsQuietFormat(kvx.OutputFormat(opts.Output)) {
+			load.ReportDiscoveryNotice(ctx, &disc)
+		}
+		resolvedPath = disc.Path
 	}
 	if resolvedPath == "-" {
 		return fail(w, exitcode.ValidationFailed, errors.New("refactor rename requires a file path; stdin ('-') is not supported"))

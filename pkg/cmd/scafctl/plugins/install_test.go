@@ -1331,3 +1331,89 @@ spec: {}
 		assert.Equal(t, exitcode.ConfigError, exitcode.GetCode(err))
 	})
 }
+
+func TestRunInstall_ActionsYAMLAndParentLock(t *testing.T) {
+	const pluginActionsYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: repo-tasks
+  version: 1.0.0
+bundle:
+  plugins:
+    - name: custom-ext
+      kind: provider
+      version: "^1.0.0"
+spec: {}
+`
+
+	t.Run("walks parent directory to actions.yaml and checks adjacent solution.lock", func(t *testing.T) {
+		rawRoot := t.TempDir()
+		rootDir, err := filepath.EvalSymlinks(rawRoot)
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(filepath.Join(rootDir, ".git"), 0o750))
+		subDir := filepath.Join(rootDir, "pkg", "sub")
+		require.NoError(t, os.MkdirAll(subDir, 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(rootDir, "actions.yaml"), []byte(pluginActionsYAML), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(rootDir, bundler.DefaultLockFileName), []byte("version: [\n"), 0o600))
+
+		t.Chdir(subDir)
+		var outBuf, errBuf bytes.Buffer
+		ioStreams := terminal.NewIOStreams(nil, &outBuf, &errBuf, false)
+		cliParams := &settings.Run{NoColor: true}
+		lgr := logr.Discard()
+		ctx := logger.WithLogger(writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams)), &lgr)
+
+		// Corrupt lock next to parent actions.yaml fails.
+		err = runInstall(ctx, &InstallOptions{
+			CliParams: cliParams,
+			IOStreams: ioStreams,
+			DryRun:    true,
+		}, nil)
+		require.Error(t, err)
+		assert.Contains(t, errBuf.String(), "Using ../../actions.yaml")
+		assert.Contains(t, errBuf.String(), "failed to load lock file")
+
+		// Valid lock next to parent actions.yaml succeeds in dry-run.
+		require.NoError(t, bundler.WriteLockFile(filepath.Join(rootDir, bundler.DefaultLockFileName), &bundler.LockFile{
+			Version: bundler.LockFileVersion,
+			Plugins: []bundler.LockPlugin{{
+				Name:       "custom-ext",
+				Kind:       "provider",
+				Version:    "1.2.0",
+				Constraint: "^1.0.0",
+			}},
+		}))
+		outBuf.Reset()
+		errBuf.Reset()
+		require.NoError(t, runInstall(ctx, &InstallOptions{
+			CliParams: cliParams,
+			IOStreams: ioStreams,
+			DryRun:    true,
+		}, nil))
+		assert.Contains(t, errBuf.String(), "Using ../../actions.yaml")
+		assert.Contains(t, outBuf.String(), "custom-ext")
+	})
+
+	t.Run("skipped unrelated actions.yaml returns FileNotFound naming skipped file", func(t *testing.T) {
+		dir := t.TempDir()
+		foreign := "apiVersion: example.io/v1\nkind: Pipeline\nspec:\n  steps: []\n"
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "actions.yaml"), []byte(foreign), 0o600))
+
+		var outBuf, errBuf bytes.Buffer
+		ioStreams := terminal.NewIOStreams(nil, &outBuf, &errBuf, false)
+		cliParams := &settings.Run{NoColor: true}
+		lgr := logr.Discard()
+		ctx := provider.WithWorkingDirectory(
+			logger.WithLogger(writer.WithWriter(context.Background(), writer.New(ioStreams, cliParams)), &lgr),
+			dir,
+		)
+
+		err := runInstall(ctx, &InstallOptions{
+			CliParams: cliParams,
+			IOStreams: ioStreams,
+		}, nil)
+		require.Error(t, err)
+		assert.Equal(t, exitcode.FileNotFound, exitcode.GetCode(err))
+		assert.Contains(t, errBuf.String(), "skipped actions.yaml (not a scafctl file)")
+	})
+}
