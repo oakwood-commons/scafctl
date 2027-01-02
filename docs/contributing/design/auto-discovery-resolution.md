@@ -50,7 +50,7 @@ All commands pick the solution source with `Router.Select()` from
 
 ~~~go
 router := load.NewRouterFromContext(ctx, lgr,
-    load.CLIRouterOptions(stdin, noCache, settings.DiscoveryModeDefault)...)
+    load.CLIRouterOptions(stdin, noCache, settings.DiscoveryModeResolver)...)
 sel, err := router.Select(ctx, file, args, load.ArgsAreNamesOrCatalog)
 if err != nil {
     return err
@@ -67,8 +67,8 @@ The `DiscoveryRisk` type (set with `load.WithDiscoveryRisk`, or passed to
 
 | Risk Level | Behavior | Commands |
 |------------|----------|----------|
-| `DiscoveryRiskLow` | Use first match, emit warning about others to stderr | `run`, `lint`, `test`, `render` |
-| `DiscoveryRiskHigh` | Return `load.ErrAmbiguousSolution` listing all matches, require `-f` | `build` |
+| `DiscoveryRiskLow` | Use first match, emit warning about others to stderr | `run`, `validate`, `test`, `render`, `plugins install`, `lock update` |
+| `DiscoveryRiskHigh` | Return `load.ErrAmbiguousSolution` listing all matches, require `-f` | `package solution`, `validate --fix`, `refactor rename` |
 
 This ensures read-only or easily-reversible commands remain convenient while
 destructive operations require explicit intent.
@@ -102,28 +102,58 @@ Action file names (`actions.yaml`, `actions.yml`, `discovery.actionFiles`, or
 embedder-configured `ActionDiscoveryFileNames`) are not included in the default
 solution candidate list:
 
-- **`DiscoveryModeDefault` / `DiscoveryModeSolution`** (e.g., `lint`, `render`,
-  `run solution`) -- Searches only the 24 solution/taskfile candidate paths.
+- **`DiscoveryModeSolution`** (the zero-value default; used by `run solution`
+  and `package solution`) -- Searches only the 24 solution/taskfile candidate
+  paths (plus any configured `additionalFileNames`). Sets `AlternatePath` to the
+  highest-priority valid action file across all discovery folders when one
+  exists.
 - **`DiscoveryModeAction`** (`run action`, `run resolver --action`,
-  `validate resolver --action`) -- Searches action files first across all
-  folders, with solution files as fallback (taskfiles excluded).
-- **`DiscoveryModeResolver`** (`run resolver`, `validate resolver`) -- Searches
-  the 24 solution/taskfile candidate paths first across all folders; only when
-  zero solution files exist does it fall back to searching action files across
-  the 3 folders. Coexisting `solution.yaml` and `actions.yaml` files therefore
-  never trigger multi-match ambiguity warnings.
+  `validate resolver --action`, `get schema --action`) -- Searches action files
+  first across all folders, with solution files as fallback (taskfiles
+  excluded). With `WithWalkParents(true)` (used by `run action`,
+  `run resolver --action`, `validate resolver --action`, and
+  `get schema --action` when `--cwd` is not set), walks parent directories up
+  to the `.git` boundary looking for action files.
+- **`DiscoveryModeResolver`** -- Searches the solution/taskfile candidate paths
+  first across all folders; only when zero solution files exist in that
+  directory does it fall back to searching action files across the 3 folders.
+  When both a solution file and an action file exist, only the solution file is
+  returned as a match and `AlternatePath` records the action file, so coexisting
+  `solution.yaml` and `actions.yaml` files never trigger `ErrAmbiguousSolution`
+  or multi-match warnings.
+  - **With parent walk (`WithWalkParents(true)` when `--cwd` is not set)**:
+    `validate`, `test`, `render`, `plugins install`, and `get schema` search
+    the current directory first and, if neither file is found, walk parent
+    directories up to the `.git` boundary (stopping at the first ancestor with
+    either a solution file or an action file and recording `ProjectRoot`).
+  - **Current directory only**: `validate --fix`, `lock update`, `refactor
+    rename`, `get solution .`, `doctor`, `run resolver`, and `validate
+    resolver`.
 
-### Taskfile Content Check
+### Action File and Taskfile Content Check
 
-`taskfile.yaml`/`taskfile.yml` are also the default file names of other task
-runners (go-task), so discovery reads each taskfile candidate and skips it when
-it parses as YAML but carries none of the recognized solution headers:
-`apiVersion: scafctl.io/v1`, `kind: Solution`, or a non-null `spec`. Files
-that fail to parse, or that carry a recognized header (even only
-`kind: Solution` or a non-null `spec`), are kept so a broken solution still
-loads and reports its real validation error. The skip is reported under
-`--verbose`. An explicit `-f` skips discovery entirely and keeps the strict
-error.
+`actions.yaml`/`actions.yml` (including custom `discovery.actionFiles`) and
+`taskfile.yaml`/`taskfile.yml` are shared with other tools (go-task, Ansible,
+Argo, Drone), so auto-discovery (and directory/glob expansion for action and
+taskfile names in `validate -f <dir|glob>`) parses each candidate into a
+`yaml.Node` and applies these rules in order:
+
+1. Keep the file if its YAML is broken (so syntax errors surface); skip it if it
+   is empty or its root is not a mapping (e.g., a YAML list).
+2. Keep it if `apiVersion` starts with `scafctl.io/` or `scafctl/`, or `kind` is
+   `Solution` in any casing.
+3. Skip it if it has any other `apiVersion`.
+4. If only `kind` is set, keep it when `compose`, `spec.workflow`, or
+   `spec.resolvers` is present.
+5. If neither `apiVersion` nor `kind` is set, keep it when a `spec` or `compose`
+   key is present (even if empty).
+
+These rules are never applied to `solution.yaml`, `<binary>.yaml`, or
+`additionalFileNames` so mistyped headers on solution files are always reported,
+and an explicit `-f <file>` target is always used without content filtering.
+When nothing else is discovered (or when `run action` cannot find a named action
+after skipping an action file), the error names the skipped file; otherwise
+skips are logged under `--verbose`.
 
 ### Discover vs Load
 
@@ -144,8 +174,13 @@ solutions in a workspace.
 
 ## Behavior Examples
 
-The `Using ...` and multi-match messages below are emitted via `writer.Verbosef`
-and only appear when `--verbose` is enabled.
+Verbose discovery diagnostics (`Using ...` and multi-match details) are emitted
+via `writer.Verbosef` when `--verbose` is enabled. Authoring commands using
+`DiscoveryModeResolver` also emit concise stderr notices via
+`load.ReportDiscoveryNotice` (suppressed by `--quiet`) whenever auto-discovery
+falls back to an action file or parent directory (`Using <path>`) or chooses a
+solution file alongside a coexisting action file
+(`Also found <alt>; use -f <alt> to target it.`).
 
 ### Single match (common case)
 
@@ -155,7 +190,27 @@ Using solution.yaml
 ...
 ~~~
 
-### Multiple matches, low-risk command
+### Action file fallback or subdirectory walk
+
+~~~
+$ scafctl validate
+Using actions.yaml
+...
+
+$ (cd pkg/sub && scafctl validate)
+Using ../../actions.yaml
+...
+~~~
+
+### Coexisting solution.yaml and actions.yaml
+
+~~~
+$ scafctl validate
+Also found actions.yaml; use -f actions.yaml to target it.
+...
+~~~
+
+### Multiple solution matches, low-risk command
 
 ~~~
 $ scafctl validate --verbose
@@ -187,6 +242,8 @@ type Discovery struct {
     Path          string
     IsActionFile  bool
     AlternatePath string
+    ProjectRoot   string
+    SkippedPaths  []string
 }
 
 func NewDiscoverLoader(files *FileLoader, binaryName string, opts ...DiscoverOption) *DiscoverLoader
@@ -194,8 +251,14 @@ func WithDiscoveryMode(mode settings.DiscoveryMode) DiscoverOption
 func WithCustomActionFiles(names []string) DiscoverOption
 func WithAdditionalSolutionFiles(names []string) DiscoverOption
 func WithDiscoveryRisk(risk DiscoveryRisk) DiscoverOption
+func WithWalkParents(walk bool) DiscoverOption
 func DiscoveryOptionsFromContext(ctx context.Context) []DiscoverOption
+func DiscoverFirst(ctx context.Context, risk DiscoveryRisk, opts ...DiscoverOption) (Discovery, error)
 func DiscoverPath(ctx context.Context, risk DiscoveryRisk, opts ...DiscoverOption) (string, error)
+func HasExplicitWorkingDirectory(ctx context.Context) bool
+func HasSkippedFiles(err error) bool
+func FormatSkippedFiles(baseDir string, skipped []string, binaryName string) string
+func ReportDiscoveryNotice(ctx context.Context, d *Discovery)
 
 func (l *DiscoverLoader) Discover(ctx context.Context) ([]Discovery, error)
 func (l *DiscoverLoader) Load(ctx context.Context, c source.Classification) (*MaterializedSolution, error)
@@ -203,12 +266,17 @@ func (l *DiscoverLoader) Load(ctx context.Context, c source.Classification) (*Ma
 func (r *Router) Select(ctx context.Context, explicit string, args []string, policy ArgPolicy, opts ...source.Option) (Selection, error)
 func (r *Router) SelectionLoader(s Selection) Loader
 func (s Selection) DiscoveredPath(risk DiscoveryRisk) (string, error)
+func (s Selection) DiscoveredProjectRoot() string
+func (s Selection) SkippedPaths() []string
 ~~~
 
 ## Testing
 
-- Unit tests in `pkg/solution/load/discover_test.go` and
-  `pkg/solution/load/select_test.go` cover the resolution chain, risk levels,
-  and edge cases (no files, single match, multi-match).
-- Integration tests in `tests/integration/cli_test.go` verify end-to-end
-  discovery of `taskfile.yaml` and multi-match warning output.
+- Unit tests in `pkg/solution/sniff_test.go`, `pkg/solution/load/discover_test.go`,
+  and `pkg/solution/load/router_test.go` cover the content-sniffing rules,
+  resolution chain, parent-directory walking, risk levels, and edge cases.
+- Integration tests in `tests/integration/cli_test.go`,
+  `tests/integration/cli_action_discovery_test.go`, and
+  `tests/integration/cli_actions_discovery_test.go` verify end-to-end discovery
+  across solution files, `actions.yaml`, `taskfile.yaml`, parent-directory
+  walks, and skipped foreign files.

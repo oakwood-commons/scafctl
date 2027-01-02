@@ -51,6 +51,10 @@ func TestCommandTest_DefaultsToFunctional(t *testing.T) {
 }
 
 func TestCommandTest_RunE_NoSolutionFile(t *testing.T) {
+	emptyRepo := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(emptyRepo, ".git"), 0o750))
+	t.Chdir(emptyRepo)
+
 	cliParams := settings.NewCliParams()
 	cliParams.BinaryName = "mycli"
 	ioStreams, _, _ := terminal.NewTestIOStreams()

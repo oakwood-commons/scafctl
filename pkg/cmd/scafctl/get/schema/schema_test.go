@@ -541,3 +541,81 @@ func BenchmarkCommandSchema(b *testing.B) {
 		CommandSchema(cliParams, ioStreams, "scafctl/get")
 	}
 }
+
+func TestCommandSchema_ActionsDiscoveryAndParentWalk(t *testing.T) {
+	rawRoot := t.TempDir()
+	rootDir, err := filepath.EvalSymlinks(rawRoot)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(rootDir, ".git"), 0o750))
+	subDir := filepath.Join(rootDir, "pkg", "sub")
+	require.NoError(t, os.MkdirAll(subDir, 0o750))
+
+	const actionsOnlyYAML = `apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: schema-tasks
+  version: 1.0.0
+spec:
+  resolvers:
+    taskParam:
+      type: string
+      resolve:
+        with:
+          - provider: parameter
+            inputs:
+              key: taskParam
+  workflow:
+    actions:
+      verify:
+        provider: message
+        inputs:
+          message:
+            rslvr: taskParam
+`
+	require.NoError(t, os.WriteFile(filepath.Join(rootDir, "actions.yaml"), []byte(actionsOnlyYAML), 0o600))
+
+	t.Chdir(subDir)
+	cliParams := settings.NewCliParams()
+	cliParams.NoColor = true
+
+	// Plain get schema from subDir walks up to ../../actions.yaml and prints Using notice.
+	io1, out1, err1 := terminal.NewTestIOStreams()
+	cmd1 := CommandSchema(cliParams, io1, "scafctl/get")
+	cmd1.SetArgs([]string{"-o", "json"})
+	require.NoError(t, cmd1.Execute())
+	assert.Contains(t, out1.String(), "taskParam")
+	assert.Contains(t, err1.String(), "Using ../../actions.yaml")
+
+	// When solution.yaml also exists at rootDir, get schema --action from subDir still walks up to actions.yaml.
+	require.NoError(t, os.WriteFile(filepath.Join(rootDir, "solution.yaml"), []byte(testSolutionYAML), 0o600))
+	io2, out2, err2 := terminal.NewTestIOStreams()
+	cmd2 := CommandSchema(cliParams, io2, "scafctl/get")
+	cmd2.SetArgs([]string{"--action", "verify", "-o", "json"})
+	require.NoError(t, cmd2.Execute())
+	assert.Contains(t, out2.String(), "taskParam")
+	assert.Empty(t, err2.String())
+
+	// Positional directory target formats Using notice relative to caller CWD.
+	nestedDir := filepath.Join(subDir, "nested")
+	require.NoError(t, os.MkdirAll(nestedDir, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(nestedDir, "actions.yaml"), []byte(actionsOnlyYAML), 0o600))
+	io3, out3, err3 := terminal.NewTestIOStreams()
+	cmd3 := CommandSchema(cliParams, io3, "scafctl/get")
+	cmd3.SetArgs([]string{"./nested", "-o", "json"})
+	require.NoError(t, cmd3.Execute())
+	assert.Contains(t, out3.String(), "taskParam")
+	assert.Contains(t, err3.String(), "Using nested/actions.yaml")
+
+	// Bare get schema with only an unrelated actions.yaml surfaces the skip error instead of help.
+	foreignRoot, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(foreignRoot, ".git"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(foreignRoot, "actions.yaml"), []byte("apiVersion: example.io/v1\nkind: Custom\n"), 0o600))
+	t.Chdir(foreignRoot)
+	io4, _, err4 := terminal.NewTestIOStreams()
+	cmd4 := CommandSchema(cliParams, io4, "scafctl/get")
+	cmd4.SetArgs([]string{})
+	execErr := cmd4.Execute()
+	require.Error(t, execErr)
+	assert.Contains(t, err4.String(), "skipped actions.yaml (not a scafctl file)")
+}

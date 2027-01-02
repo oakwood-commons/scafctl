@@ -1334,8 +1334,11 @@ type PluginSignaturesConfig struct {
 // DiscoveryConfig holds auto-discovery preferences.
 type DiscoveryConfig struct {
 	// ActionFiles overrides the action file names searched during auto-discovery
-	// in action mode ("run action", "run resolver --action", "validate resolver --action")
-	// and as the fallback in resolver mode ("run resolver", "validate resolver").
+	// in action mode ("run action", "run resolver --action",
+	// "validate resolver --action", "get schema --action") and as the fallback in
+	// resolver mode ("validate", "test", "render", "plugins install",
+	// "get schema", "get solution .", "lock update", "refactor rename", "doctor",
+	// "run resolver", "validate resolver").
 	// When empty, the built-in defaults ("actions.yaml", "actions.yml") are used.
 	ActionFiles []string `json:"actionFiles,omitempty" yaml:"actionFiles,omitempty" mapstructure:"actionFiles" doc:"Action file names for action-mode and resolver-fallback auto-discovery" maxItems:"20"`
 

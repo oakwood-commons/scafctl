@@ -449,7 +449,14 @@ func RunSolution(ctx context.Context, opts *SolutionOptions) error {
 	}
 	load.ReportSource(ctx, c)
 
-	routerOpts := []load.RouterOption{load.WithLenient()}
+	discoverOpts := []load.DiscoverOption{load.WithDiscoveryMode(settings.DiscoveryModeResolver)}
+	if c.Kind == source.KindAutoDiscover && !load.HasExplicitWorkingDirectory(ctx) {
+		discoverOpts = append(discoverOpts, load.WithWalkParents(true))
+	}
+	routerOpts := []load.RouterOption{
+		load.WithLenient(),
+		load.WithDiscoverOptions(discoverOpts...),
+	}
 	if opts.IOStreams != nil && opts.IOStreams.In != nil {
 		routerOpts = append(routerOpts, load.WithStdin(opts.IOStreams.In))
 	}
@@ -459,6 +466,9 @@ func RunSolution(ctx context.Context, opts *SolutionOptions) error {
 		return exitcode.WithCode(err, prepare.ErrorExitCode(err))
 	}
 	load.ReportDiscovery(ctx, ms)
+	if !opts.isQuietOutput() {
+		load.ReportDiscoveryNotice(ctx, ms.Discovery)
+	}
 	if ms.Discovery != nil {
 		opts.File = ms.Discovery.Path
 	}

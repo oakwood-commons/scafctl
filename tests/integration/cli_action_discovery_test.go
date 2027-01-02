@@ -225,7 +225,6 @@ func TestIntegration_ActionParentDiscovery_CLI(t *testing.T) {
 
 		for _, args := range [][]string{
 			{"run", "solution"},
-			{"render", "solution"},
 			{"package", "solution", "--dry-run"},
 		} {
 			stdout, stderr, exitCode := runScafctlInDir(t, subDir, args...)

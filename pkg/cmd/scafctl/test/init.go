@@ -21,9 +21,10 @@ import (
 
 // InitOptions holds configuration for the test init command.
 type InitOptions struct {
-	IOStreams *terminal.IOStreams
-	CliParams *settings.Run
-	File      string
+	IOStreams     *terminal.IOStreams
+	CliParams     *settings.Run
+	File          string
+	positionalRef string
 
 	// selector overrides the solution source router; tests inject a fake.
 	selector load.Selector
@@ -59,14 +60,18 @@ Examples:
   %[1]s test init -f solution.yaml >> solution-tests.yaml`, cliParams.BinaryName),
 		Args:         cobra.MaximumNArgs(1),
 		SilenceUsage: true,
-		PreRunE:      newVersionedPositionalPreRunE(&opts.File, cliParams, ioStreams, "test init"),
+		PreRunE:      newVersionedPositionalPreRunE(&opts.File, &opts.positionalRef, cliParams, ioStreams, "test init"),
 		RunE: func(cCmd *cobra.Command, _ []string) error {
 			ctx := settings.IntoContext(cCmd.Context(), cliParams)
 
-			opts.IOStreams = ioStreams
-			opts.CliParams = cliParams
+			runOpts := *opts
+			if runOpts.File == "" && runOpts.positionalRef != "" {
+				runOpts.File = runOpts.positionalRef
+			}
+			runOpts.IOStreams = ioStreams
+			runOpts.CliParams = cliParams
 
-			return runInit(ctx, opts)
+			return runInit(ctx, &runOpts)
 		},
 	}
 

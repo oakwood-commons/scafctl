@@ -1021,3 +1021,140 @@ spec:
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "~/out")
 }
+
+func TestCommandSolution_ActionsDiscoveryAndOptionIsolation(t *testing.T) {
+	zkeyring.MockInit()
+	t.Cleanup(zkeyring.MockRestore)
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	rawRoot := t.TempDir()
+	rootDir, err := filepath.EvalSymlinks(rawRoot)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(rootDir, ".git"), 0o750))
+	subDir := filepath.Join(rootDir, "sub")
+	require.NoError(t, os.MkdirAll(subDir, 0o750))
+
+	require.NoError(t, os.MkdirAll(filepath.Join(rootDir, ".scafctl"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(rootDir, "marker.txt"), []byte("root-data"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(rootDir, ".scafctl", "marker.txt"), []byte("wrong-nested-marker"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(rootDir, ".scafctl", "local-asset.txt"), []byte("solution-dir-data"), 0o600))
+	nestedSolutionBody := []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: parent-render-tasks
+  version: 1.0.0
+spec:
+  resolvers:
+    info:
+      type: any
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: marker.txt
+    solAsset:
+      type: any
+      resolve:
+        with:
+          - provider: file
+            inputs:
+              operation: read
+              path: local-asset.txt
+              relativeTo: solution
+  workflow:
+    actions:
+      emit:
+        provider: message
+        inputs:
+          message:
+            expr: '_.info.content + "|" + _.solAsset.content'
+`)
+	require.NoError(t, os.WriteFile(filepath.Join(rootDir, ".scafctl", "actions.yaml"), nestedSolutionBody, 0o600))
+
+	otherSol := filepath.Join(subDir, "explicit.yaml")
+	require.NoError(t, os.WriteFile(otherSol, []byte(`apiVersion: scafctl.io/v1
+kind: Solution
+metadata:
+  name: explicit-sol
+  version: 1.0.0
+spec:
+  workflow:
+    actions:
+      say:
+        provider: message
+        inputs:
+          message: explicit-msg
+`), 0o600))
+
+	t.Chdir(subDir)
+	ioStreams, outBuf, errBuf := terminal.NewTestIOStreams()
+	cliParams := &settings.Run{NoColor: true}
+	cmd := CommandSolution(cliParams, ioStreams, "render")
+
+	baseCtx := logger.WithLogger(context.Background(), logger.GetNoopLogger())
+
+	// First execution from subDir: auto-discovers ../.scafctl/actions.yaml, resolves marker.txt at rootDir
+	// and local-asset.txt via relativeTo: solution without a state block, and writes output-file in subDir.
+	cmd.SetContext(writer.WithWriter(baseCtx, writer.New(ioStreams, cliParams)))
+	cmd.SetArgs([]string{"--output-file", "sub-out.json"})
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, errBuf.String(), "Using ../.scafctl/actions.yaml")
+	subRoot, err := os.OpenRoot(subDir)
+	require.NoError(t, err)
+	defer func() { _ = subRoot.Close() }()
+	written, err := subRoot.ReadFile("sub-out.json")
+	require.NoError(t, err)
+	assert.Contains(t, string(written), "root-data|solution-dir-data")
+
+	// Execution from rootDir with .scafctl/actions.yaml also reads rootDir/marker.txt (relativeTo: auto)
+	// and .scafctl/local-asset.txt (relativeTo: solution).
+	t.Chdir(rootDir)
+	outBuf.Reset()
+	errBuf.Reset()
+	require.NoError(t, cmd.Flags().Set("output-file", ""))
+	cmd.SetContext(writer.WithWriter(baseCtx, writer.New(ioStreams, cliParams)))
+	cmd.SetArgs([]string{})
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, errBuf.String(), "Using .scafctl/actions.yaml")
+	assert.Contains(t, outBuf.String(), "root-data|solution-dir-data")
+
+	// With .scafctl/solution.yaml present, both rootDir and subDir resolve marker.txt at rootDir
+	// and local-asset.txt at .scafctl/ identically.
+	require.NoError(t, os.WriteFile(filepath.Join(rootDir, ".scafctl", "solution.yaml"), nestedSolutionBody, 0o600))
+	for _, invokeDir := range []string{rootDir, subDir} {
+		t.Chdir(invokeDir)
+		outBuf.Reset()
+		errBuf.Reset()
+		cmd.SetContext(writer.WithWriter(baseCtx, writer.New(ioStreams, cliParams)))
+		cmd.SetArgs([]string{})
+		require.NoError(t, cmd.Execute(), "invokeDir=%s", invokeDir)
+		assert.Contains(t, outBuf.String(), "root-data|solution-dir-data", "invokeDir=%s", invokeDir)
+	}
+	require.NoError(t, os.Remove(filepath.Join(rootDir, ".scafctl", "solution.yaml")))
+
+	// Snapshot execution from subDir also resolves relativeTo: solution without a state block.
+	t.Chdir(subDir)
+	outBuf.Reset()
+	errBuf.Reset()
+	require.NoError(t, cmd.Flags().Set("output-file", ""))
+	cmd.SetContext(writer.WithWriter(baseCtx, writer.New(ioStreams, cliParams)))
+	cmd.SetArgs([]string{"--snapshot", "--snapshot-file", "sub-snap.json"})
+	require.NoError(t, cmd.Execute())
+	snapWritten, err := subRoot.ReadFile("sub-snap.json")
+	require.NoError(t, err)
+	assert.Contains(t, string(snapWritten), "solution-dir-data")
+	require.NoError(t, cmd.Flags().Set("snapshot", "false"))
+	require.NoError(t, cmd.Flags().Set("snapshot-file", ""))
+
+	// Repeated execution on the same command with explicit -f does not inherit mutated OutputFile or File.
+	outBuf.Reset()
+	errBuf.Reset()
+	require.NoError(t, cmd.Flags().Set("output-file", ""))
+	cmd.SetContext(writer.WithWriter(baseCtx, writer.New(ioStreams, cliParams)))
+	cmd.SetArgs([]string{"-f", otherSol})
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, outBuf.String(), "explicit-msg")
+	assert.NotContains(t, errBuf.String(), "Using ../actions.yaml")
+}

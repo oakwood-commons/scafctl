@@ -137,11 +137,12 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, pat
 				bin = cliParams.BinaryName
 			}
 
-			options.IOStreams = ioStreams
-			options.CliParams = cliParams
-			options.BinaryName = bin
-			options.AppName = bin
-			options.Dir = ""
+			runOpts := *options
+			runOpts.IOStreams = ioStreams
+			runOpts.CliParams = cliParams
+			runOpts.BinaryName = bin
+			runOpts.AppName = bin
+			runOpts.Dir = ""
 
 			w := writer.FromContext(ctx)
 			if w == nil && ioStreams != nil {
@@ -150,9 +151,9 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, pat
 			}
 
 			cmdUsage := bin + " get solution"
-			if options.Local {
+			if runOpts.Local {
 				switch {
-				case options.File != "":
+				case runOpts.File != "":
 					err := fmt.Errorf("cannot use both --local and -f/--file")
 					if w != nil {
 						w.Errorf("%v", err)
@@ -164,7 +165,7 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, pat
 						w.Errorf("%v", err)
 					}
 					return exitcode.WithCode(err, exitcode.InvalidInput)
-				case options.Catalog != "":
+				case runOpts.Catalog != "":
 					err := fmt.Errorf("cannot use both --local and -c/--catalog")
 					if w != nil {
 						w.Errorf("%v", err)
@@ -173,7 +174,7 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, pat
 				}
 			}
 
-			if _, err := source.ValidateFileFlagPositional(options.File, cmdUsage); err != nil {
+			if _, err := source.ValidateFileFlagPositional(runOpts.File, cmdUsage); err != nil {
 				if w != nil {
 					w.Errorf("%v", err)
 				}
@@ -181,14 +182,14 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, pat
 			}
 
 			if len(args) > 0 {
-				if options.File != "" {
+				if runOpts.File != "" {
 					if w != nil {
 						w.Errorf("%v", source.ErrFileAndPositional)
 					}
 					return exitcode.WithCode(source.ErrFileAndPositional, exitcode.InvalidInput)
 				}
 
-				isDir, absTarget, dirErr := cmdutil.ResolveDirectoryTarget(ctx, args[0], options.Catalog)
+				isDir, absTarget, dirErr := cmdutil.ResolveDirectoryTarget(ctx, args[0], runOpts.Catalog)
 				if dirErr != nil {
 					if w != nil {
 						w.Errorf("%v", dirErr)
@@ -200,23 +201,23 @@ func CommandSolution(cliParams *settings.Run, ioStreams *terminal.IOStreams, pat
 					return exitcode.WithCode(dirErr, code)
 				}
 				if isDir {
-					options.Dir = absTarget
+					runOpts.Dir = absTarget
 				} else {
-					if _, err := source.ValidatePositionalRef(args[0], options.File, cmdUsage); err != nil {
+					if _, err := source.ValidatePositionalRef(args[0], runOpts.File, cmdUsage); err != nil {
 						if w != nil {
 							w.Errorf("%v", err)
 						}
 						return exitcode.WithCode(err, exitcode.InvalidInput)
 					}
-					options.File = args[0]
+					runOpts.File = args[0]
 				}
 			}
 
-			if len(args) == 0 && options.File == "" && options.Dir == "" && !options.Local && !options.Usage && !options.All && options.Action == "" {
-				return options.ListSolutions(ctx)
+			if len(args) == 0 && runOpts.File == "" && runOpts.Dir == "" && !runOpts.Local && !runOpts.Usage && !runOpts.All && runOpts.Action == "" {
+				return runOpts.ListSolutions(ctx)
 			}
 
-			return options.GetSolution(ctx)
+			return runOpts.GetSolution(ctx)
 		},
 		SilenceUsage: true,
 	}
@@ -297,6 +298,7 @@ func (o *CmdOptionsVersion) GetSolution(ctx context.Context) error {
 		runCmdOpts = append(runCmdOpts, inspect.WithAction(o.Action))
 	}
 
+	callerCtx := ctx
 	if o.Dir != "" {
 		ctx = provider.WithWorkingDirectory(ctx, o.Dir)
 	}
@@ -305,7 +307,7 @@ func (o *CmdOptionsVersion) GetSolution(ctx context.Context) error {
 		return o.runInteractiveSolutionForm(ctx, w, invPrefix, runCmdOpts)
 	}
 
-	sol, err := o.loadSolution(ctx)
+	sol, err := o.loadSolution(ctx, callerCtx)
 	if err != nil {
 		if w != nil {
 			w.Errorf("%v", err)
@@ -374,7 +376,7 @@ func (o *CmdOptionsVersion) GetSolution(ctx context.Context) error {
 }
 
 // loadSolution loads the solution from file, stdin, URL, catalog, or auto-discovery.
-func (o *CmdOptionsVersion) loadSolution(ctx context.Context) (*solution.Solution, error) {
+func (o *CmdOptionsVersion) loadSolution(ctx, noticeCtx context.Context) (*solution.Solution, error) {
 	loader, c, err := o.selectSource(ctx)
 	if err != nil {
 		return nil, err
@@ -386,6 +388,9 @@ func (o *CmdOptionsVersion) loadSolution(ctx context.Context) (*solution.Solutio
 		return nil, err
 	}
 	load.ReportDiscovery(ctx, ms)
+	if !kvx.IsQuietFormat(kvx.OutputFormat(o.Output)) {
+		load.ReportDiscoveryNotice(noticeCtx, ms.Discovery)
+	}
 	return ms.Solution, nil
 }
 
@@ -399,7 +404,7 @@ func (o *CmdOptionsVersion) selectSource(ctx context.Context) (load.Loader, sour
 	}
 
 	lgr := *logger.FromContext(ctx)
-	routerOpts := load.CLIRouterOptions(o.stdin(), o.NoCache, settings.DiscoveryModeDefault)
+	routerOpts := load.CLIRouterOptions(o.stdin(), o.NoCache, settings.DiscoveryModeResolver)
 	if o.Catalog != "" && catalog.LooksLikeCatalogURL(o.Catalog) {
 		routerOpts = append(routerOpts, load.WithCatalog(
 			cmdutil.NewURLFallbackCatalogAliases(catalogindex.FromContext(ctx)),

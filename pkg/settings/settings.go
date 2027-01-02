@@ -553,12 +553,11 @@ const (
 type DiscoveryMode int
 
 const (
-	// DiscoveryModeDefault searches solution and taskfile names (excludes action files).
-	DiscoveryModeDefault DiscoveryMode = iota
+	// DiscoveryModeSolution searches solution and taskfile names (excludes action files).
+	// It is the zero value so callers that set no mode search solution files only.
+	DiscoveryModeSolution DiscoveryMode = iota
 	// DiscoveryModeAction searches action files first, then falls back to solution files.
 	DiscoveryModeAction
-	// DiscoveryModeSolution searches only solution files (excludes actions.yaml/yml).
-	DiscoveryModeSolution
 	// DiscoveryModeResolver searches solution and taskfile names first across all
 	// folders, falling back to action files only when no solution file exists.
 	DiscoveryModeResolver
@@ -567,12 +566,10 @@ const (
 // String returns a human-readable label for the discovery mode.
 func (m DiscoveryMode) String() string {
 	switch m {
-	case DiscoveryModeDefault:
-		return "default"
-	case DiscoveryModeAction:
-		return "action"
 	case DiscoveryModeSolution:
 		return "solution"
+	case DiscoveryModeAction:
+		return "action"
 	case DiscoveryModeResolver:
 		return "resolver"
 	default:
@@ -723,7 +720,7 @@ func ActionFileNamesFor(binaryName string) []string {
 // default action file names.
 func FileNamesForMode(mode DiscoveryMode, binaryName string, customActionFiles []string) []string {
 	switch mode {
-	case DiscoveryModeDefault, DiscoveryModeSolution:
+	case DiscoveryModeSolution:
 		return SolutionFileNamesFor(binaryName)
 	case DiscoveryModeAction:
 		if valid := sanitizeDiscoveryFileNames(customActionFiles); len(valid) > 0 {
@@ -806,8 +803,10 @@ type Run struct {
 
 	// ActionDiscoveryFileNames overrides the action file names used by
 	// auto-discovery in DiscoveryModeAction ("run action", "run resolver --action",
-	// "validate resolver --action") and as the fallback in DiscoveryModeResolver
-	// ("run resolver", "validate resolver"). When empty, defaults ("actions.yaml",
+	// "validate resolver --action", "get schema --action") and as the fallback in
+	// DiscoveryModeResolver ("validate", "test", "render", "plugins install",
+	// "get schema", "get solution .", "lock update", "refactor rename", "doctor",
+	// "run resolver", "validate resolver"). When empty, defaults ("actions.yaml",
 	// "actions.yml") are used.
 	ActionDiscoveryFileNames []string `json:"-" yaml:"-"`
 

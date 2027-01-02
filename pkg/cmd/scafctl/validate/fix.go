@@ -95,7 +95,11 @@ func RunSolutionFix(ctx context.Context, opts *SolutionOptions) error {
 	if lgr := logger.FromContext(ctx); lgr != nil {
 		logVal = *lgr
 	}
-	sel, err := load.NewRouterFromContext(ctx, logVal).Select(ctx, opts.File, nil, load.ArgsAreNames)
+	sel, err := load.NewRouterFromContext(
+		ctx,
+		logVal,
+		load.WithDiscoverOptions(load.WithDiscoveryMode(settings.DiscoveryModeResolver)),
+	).Select(ctx, opts.File, nil, load.ArgsAreNames)
 	if err != nil {
 		code := exitcode.FileNotFound
 		if errors.Is(err, source.ErrInvalidRef) {
@@ -112,7 +116,13 @@ func RunSolutionFix(ctx context.Context, opts *SolutionOptions) error {
 		if err != nil {
 			return failFix(ctx, opts, exitcode.FileNotFound, fmt.Errorf("failed to resolve solution: %w", err))
 		}
-		if w != nil {
+		if len(sel.Discovered) > 0 {
+			d := sel.Discovered[0]
+			load.ReportDiscovery(ctx, &load.MaterializedSolution{Discovery: &d})
+			if !opts.isQuietOutput() {
+				load.ReportDiscoveryNotice(ctx, &d)
+			}
+		} else if w != nil {
 			w.Verbosef("Using %s", resolvedPath)
 		}
 	case source.KindLocalFile:

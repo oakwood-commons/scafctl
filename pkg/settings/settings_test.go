@@ -345,8 +345,8 @@ func TestFileNamesForMode(t *testing.T) {
 		wantNotContains   string
 	}{
 		{
-			name:            "default mode excludes actions",
-			mode:            DiscoveryModeDefault,
+			name:            "zero-value mode equals solution mode and excludes actions",
+			mode:            DiscoveryMode(0),
 			binaryName:      "scafctl",
 			wantFirst:       "solution.yaml",
 			wantContains:    "taskfile.yaml",
@@ -413,9 +413,8 @@ func TestDiscoveryMode_String(t *testing.T) {
 		mode DiscoveryMode
 		want string
 	}{
-		{DiscoveryModeDefault, "default"},
-		{DiscoveryModeAction, "action"},
 		{DiscoveryModeSolution, "solution"},
+		{DiscoveryModeAction, "action"},
 		{DiscoveryModeResolver, "resolver"},
 		{DiscoveryMode(99), "unknown(99)"},
 	}

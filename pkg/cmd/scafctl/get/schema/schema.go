@@ -288,14 +288,15 @@ func (o *Options) Run(ctx context.Context, cmd *cobra.Command, showHelpOnMissing
 		}
 	}
 
+	callerCtx := ctx
 	solCtx := ctx
 	if o.Dir != "" {
 		solCtx = provider.WithWorkingDirectory(ctx, o.Dir)
 	}
 
-	sol, err := o.loadSolution(solCtx)
+	sol, err := o.loadSolution(solCtx, callerCtx)
 	if err != nil {
-		if showHelpOnMissingAutoDiscover && cmd != nil && errors.Is(err, load.ErrNoSolutionFound) {
+		if showHelpOnMissingAutoDiscover && cmd != nil && errors.Is(err, load.ErrNoSolutionFound) && !load.HasSkippedFiles(err) {
 			return cmd.Help()
 		}
 		code := prepare.ErrorExitCode(err)
@@ -487,7 +488,7 @@ func (o *Options) stdin() io.Reader {
 	return o.IOStreams.In
 }
 
-func (o *Options) loadSolution(ctx context.Context) (*solution.Solution, error) {
+func (o *Options) loadSolution(ctx, noticeCtx context.Context) (*solution.Solution, error) {
 	ldr, c, err := o.selectSource(ctx)
 	if err != nil {
 		return nil, err
@@ -499,6 +500,9 @@ func (o *Options) loadSolution(ctx context.Context) (*solution.Solution, error) 
 		return nil, err
 	}
 	load.ReportDiscovery(ctx, ms)
+	if o.Action == "" && !kvx.IsQuietFormat(kvx.OutputFormat(o.Output)) {
+		load.ReportDiscoveryNotice(noticeCtx, ms.Discovery)
+	}
 	return ms.Solution, nil
 }
 
@@ -508,13 +512,16 @@ func (o *Options) selectSource(ctx context.Context) (load.Loader, source.Classif
 		return o.loader, c, err
 	}
 
-	discoveryMode := settings.DiscoveryModeDefault
+	discoveryMode := settings.DiscoveryModeResolver
 	if o.Action != "" {
 		discoveryMode = settings.DiscoveryModeAction
 	}
 
 	lgr := *logger.FromContext(ctx)
 	routerOpts := load.CLIRouterOptions(o.stdin(), o.NoCache, discoveryMode)
+	if o.File == "" && o.Catalog == "" && !load.HasExplicitWorkingDirectory(ctx) {
+		routerOpts = append(routerOpts, load.WithDiscoverOptions(load.WithWalkParents(true)))
+	}
 	if o.Catalog != "" && catalog.LooksLikeCatalogURL(o.Catalog) {
 		routerOpts = append(routerOpts, load.WithCatalog(
 			cmdutil.NewURLFallbackCatalogAliases(catalogindex.FromContext(ctx)),

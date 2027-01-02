@@ -276,8 +276,10 @@ type RootOptions struct {
 
 	// ActionDiscoveryFileNames overrides the action file names used by
 	// auto-discovery in DiscoveryModeAction ("run action", "run resolver --action",
-	// "validate resolver --action") and as the fallback in DiscoveryModeResolver
-	// ("run resolver", "validate resolver"). When empty, the defaults
+	// "validate resolver --action", "get schema --action") and as the fallback in
+	// DiscoveryModeResolver ("validate", "test", "render", "plugins install",
+	// "get schema", "get solution .", "lock update", "refactor rename", "doctor",
+	// "run resolver", "validate resolver"). When empty, the defaults
 	// ("actions.yaml", "actions.yml") are used.
 	ActionDiscoveryFileNames []string
 
